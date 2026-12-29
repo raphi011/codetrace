@@ -24,7 +24,9 @@ If the notes have a story, the page opens on it: a guided tour in short steps, w
 
 Arguments and results are in the **Values** panel beside the code, which follows the call you are reading.
 
-The agent's notes also say which functions are noise, such as id parsing, and the page hides their calls. Hover a call and press **Hide**, or press `h`, to hide more; the button above the code lists every function. A hidden call leaves a small link on its line. Your choices stay in the browser.
+The agent's notes also say which functions are noise, such as id parsing, and the page hides their calls. Hover a call and press **Hide**, or press `h`, to hide more; **Options** lists every function. A hidden call leaves a small link on its line. Your choices stay in the browser.
+
+Press `Ctrl K` or `/` to find a call, a value or an action, and `n` to go on to the next match. `j` and `k` step through the calls, `b` goes back to where you jumped from. The timeline shows the calls in the order of events: scroll to zoom, drag to move.
 
 Notes on functions are kept in your user cache folder and reused until the function's source changes. Set `CODETRACE_CACHE` to use another file.
 
@@ -43,5 +45,10 @@ In a large module, `record -skip REGEXP` leaves out files such as test helpers, 
 
 Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once.
 
-The viewer's source is `tool/viewer/Main.dc.html`, the Claude Design file. Replace it with a newer version of the design and rebuild.
-Includes Preact (MIT) and IBM Plex (SIL Open Font License 1.1).
+The viewer is a Svelte app in `tool/viewer`, built into the one file `dist/index.html`, which is checked in so that `go install` needs no Node. To work on it:
+
+    cd tool/viewer && pnpm install
+    TRACE=/path/to/trace.json pnpm dev
+    pnpm check && pnpm build
+
+Includes Svelte, Bits UI and virtua (MIT), Lucide (ISC) and IBM Plex (SIL Open Font License 1.1).

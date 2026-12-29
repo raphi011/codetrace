@@ -16,8 +16,12 @@ func recorded(t *testing.T, args ...string) *Trace {
 	record(append(args, "-o", out))
 	tr, _, _ := open("test", []string{"-t", out}, nil)
 	view([]string{"-t", out, "-no-open"})
-	if s, err := os.Stat(filepath.Join(filepath.Dir(out), "trace.html")); err != nil || s.Size() == 0 {
-		t.Errorf("no page: %v", err)
+	page, err := os.ReadFile(filepath.Join(filepath.Dir(out), "trace.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(page); !strings.Contains(s, `id="trace">{"version":`) || strings.Contains(s, ">%TRACE%<") || strings.Contains(s, "<title>%TITLE%") {
+		t.Error("the page doesn't hold the trace")
 	}
 	return tr
 }

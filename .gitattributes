@@ -1,0 +1,2 @@
+tool/viewer/dist/** linguist-generated -diff
+tool/viewer/pnpm-lock.yaml linguist-generated

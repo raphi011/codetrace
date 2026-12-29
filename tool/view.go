@@ -1,7 +1,7 @@
 package main
 
 import (
-	"embed"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -12,8 +12,12 @@ import (
 	"strings"
 )
 
-//go:embed viewer
-var assets embed.FS
+// The page is built from viewer/src and checked in, so that go install needs no Node.
+//
+//go:generate pnpm --dir viewer install --frozen-lockfile
+//go:generate pnpm --dir viewer build
+//go:embed viewer/dist/index.html
+var viewer string
 
 // view writes one self-contained page. It loads nothing from the network, so the trace stays on this machine.
 func view(args []string) {
@@ -25,33 +29,19 @@ func view(args []string) {
 	if out == "" {
 		out = strings.TrimSuffix(path, ".json") + ".html"
 	}
-	get := func(n string) string {
-		b, err := assets.ReadFile("viewer/" + n)
-		must(err)
-		return string(b)
-	}
-	part := func(s, a, b string) string {
-		_, s, ok := strings.Cut(s, a)
-		s, _, ok2 := strings.Cut(s, b)
-		if !ok || !ok2 {
-			die("the built-in viewer is damaged: %s", a)
-		}
-		return s
-	}
-	design := get("Main.dc.html")
-	_, logic, _ := strings.Cut(design, "data-dc-script")
 	b, err := json.Marshal(t) // escapes <, > and &, so it can't end the script tag
 	must(err)
-	page := strings.NewReplacer(
-		"%TITLE%", strings.NewReplacer("&", "&amp;", "<", "&lt;").Replace(t.Title),
-		"%FONTS%", get("fonts.css"),
-		"%STYLE%", part(design, "<style>", "</style>"),
-		"%TEMPLATE%", part(design, "</helmet>", "</x-dc>"),
-		"%PREACT%", get("preact.min.js"),
-		"%LOGIC%", part(logic, ">", "</script>"),
-		"%RUNTIME%", get("mini.js"),
-		"%TRACE%", string(b),
-	).Replace(get("page.html"))
+	page := viewer
+	for _, x := range [][2]string{
+		{"<title>%TITLE%", "<title>" + strings.NewReplacer("&", "&amp;", "<", "&lt;").Replace(t.Title)},
+		{`id="trace">%TRACE%`, `id="trace">` + string(b)},
+	} {
+		before, after, ok := strings.Cut(page, x[0])
+		if !ok {
+			die("the built-in viewer is damaged: %s", x[0])
+		}
+		page = before + x[1] + after
+	}
 	must(os.WriteFile(out, []byte(page), 0o600))
 	abs, _ := filepath.Abs(out)
 	fmt.Println("wrote", abs)
