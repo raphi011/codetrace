@@ -39,6 +39,7 @@ body{margin:0}
     <div style="font-size: 14px; color: var(--mut); margin-top: 1px">{{summary}} <span title="{{checkTip}}" style="{{checkStyle}}"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px; vertical-align: -1px"><path d="{{checkIcon}}"></path></svg>{{check}}</span></div>
   </div>
   <div style="flex: none; display: flex; border: 1px solid var(--ink); border-radius: 6px; overflow: hidden">
+    <sc-if value="{{hasStory}}" hint-placeholder-val="{{ false }}"><button onClick="{{toStory}}" aria-pressed="{{isStory}}" style="{{storyTab}}">Story</button></sc-if>
     <button onClick="{{toRead}}" aria-pressed="{{isRead}}" style="{{readTab}}">Read</button>
     <button onClick="{{toCalls}}" aria-pressed="{{isCalls}}" style="{{callsTab}}">Call tree</button>
   </div>
@@ -50,6 +51,7 @@ body{margin:0}
   <label class="hov" style="position: relative; display: flex; align-items: center; height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap">{{openLabel}}<input type="file" accept=".json" onChange="{{onFile}}" style="position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer"></label>
 </header>
 
+<sc-if value="{{hasBar}}" hint-placeholder-val="{{ true }}">
 <div class="bare" style="{{barStyle}}">
   <sc-for list="{{pkgs}}" as="p" hint-placeholder-count="6">
     <button onClick="{{p.toggle}}" aria-pressed="{{p.shown}}" title="{{p.hint}}" style="{{p.style}}"><span aria-hidden="true" style="{{p.dot}}"></span>{{p.name}}</button>
@@ -59,6 +61,7 @@ body{margin:0}
   <label style="flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 8px; cursor: pointer"><input type="checkbox" checked="{{notesOn}}" onChange="{{flipNotes}}" style="width: 17px; height: 17px; accent-color: var(--ink)">Explanations</label>
   <label style="flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 8px; cursor: pointer"><input type="checkbox" checked="{{skipOn}}" onChange="{{flipSkip}}" style="width: 17px; height: 17px; accent-color: var(--ink)">Code that didn't run</label>
 </div>
+</sc-if>
 
 <sc-if value="{{map}}" hint-placeholder-val="{{ false }}">
 <div class="map" aria-hidden="true" style="{{mapStyle}}">
@@ -87,6 +90,7 @@ body{margin:0}
       <div aria-label="Current call stack" style="flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; white-space: nowrap">
         <sc-for list="{{crumbs}}" as="c" hint-placeholder-count="3"><button onClick="{{c.go}}" style="{{c.style}}">{{c.name}}</button><span aria-hidden="true" style="color: var(--mut); padding: 0 7px">{{c.sep}}</span></sc-for>
       </div>
+      <sc-if value="{{backToStory}}" hint-placeholder-val="{{ false }}"><button class="hov" onClick="{{backToStory}}" style="flex: none; height: 32px; padding: 0 12px; border-radius: 5px; font-size: 13px; font-weight: 600; box-shadow: inset 0 0 0 1px var(--ink)">Back to story</button></sc-if>
       <button class="hov" onClick="{{flipVals}}" aria-pressed="{{valsOn}}" title="Show what the current call was given and returned" style="{{valsStyle}}">Values</button>
       <button class="hov" onClick="{{ask}}" title="Copies a prompt about this call for Claude Code" style="{{askStyle}}">{{askText}}</button>
       <button class="hov" onClick="{{prevCall}}" title="Previous call (k)" aria-label="Previous call" style="flex: none; width: 40px; height: 40px; display: grid; place-items: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10l5-5 5 5"></path></svg></button>
@@ -154,6 +158,39 @@ body{margin:0}
           <button class="hov" onClick="{{r.more}}" style="flex: 1; min-height: 40px; padding: 4px 12px 4px 27px; font-size: 14px; font-weight: 500">{{r.moreText}}</button>
           </sc-if>
         </div>
+      </sc-for>
+    </div>
+  </main>
+  </sc-if>
+
+  <sc-if value="{{story}}" hint-placeholder-val="{{ false }}">
+  <main style="{{story.box}}">
+    <article ref="{{proseRef}}" style="{{story.prose}}">
+      <div style="font-size: 14px; color: var(--mut)">{{story.count}}</div>
+      <h2 style="margin: 2px 0 12px; font-size: 26px; line-height: 1.2; font-weight: 700; text-wrap: balance">{{story.title}}</h2>
+      <p style="margin: 0; font-size: 17px; line-height: 1.6; text-wrap: pretty; white-space: pre-line"><sc-for list="{{story.parts}}" as="w" hint-placeholder-count="1"><span>{{w.t}}</span><sc-if value="{{w.v}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{w.go}}" title="Show where this was recorded" style="display: inline; font-weight: 700; overflow-wrap: anywhere">{{w.v}}</button></sc-if></sc-for></p>
+      <sc-if value="{{story.why}}" hint-placeholder-val="{{ false }}">
+      <div style="display: flex; gap: 10px; margin-top: 16px; padding: 10px 14px 11px 12px; border-radius: 6px; background: var(--side)">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--mut)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="flex: none; margin-top: 4px"><path d="{{story.whyIcon}}"></path></svg>
+        <p style="margin: 0; flex: 1; min-width: 0; font-size: 15px; line-height: 1.55; text-wrap: pretty"><span style="font-weight: 600; color: var(--mut)">Likely reason </span><sc-for list="{{story.why}}" as="w" hint-placeholder-count="1"><span>{{w.t}}</span><sc-if value="{{w.v}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{w.go}}" title="Show where this was recorded" style="display: inline; font-weight: 700">{{w.v}}</button></sc-if></sc-for></p>
+      </div>
+      </sc-if>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 26px; font-size: 14px; font-weight: 600">
+        <sc-if value="{{story.prev}}" hint-placeholder-val="{{ false }}"><button class="hov" onClick="{{story.prev}}" title="Previous step (left arrow)" style="min-height: 42px; padding: 0 16px; border: 1px solid var(--line); border-radius: 6px">Back</button></sc-if>
+        <sc-if value="{{story.next}}" hint-placeholder-val="{{ false }}"><button onClick="{{story.next}}" title="Next step (right arrow)" style="min-height: 42px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--bg)">{{story.nextText}}</button></sc-if>
+        <button class="hov" onClick="{{ask}}" title="Copies a prompt about this step for Claude Code" style="min-height: 42px; padding: 0 16px; border: 1px solid var(--line); border-radius: 6px; font-weight: 500">{{askText}}</button>
+      </div>
+      <nav aria-label="Steps of the story">
+        <sc-for list="{{story.steps}}" as="q" hint-placeholder-count="9"><button class="hov" onClick="{{q.go}}" aria-current="{{q.on}}" style="{{q.style}}"><span style="flex: none; width: 18px; text-align: right; color: var(--mut); font-weight: 400">{{q.n}}</span><span>{{q.t}}</span></button></sc-for>
+      </nav>
+    </article>
+    <div ref="{{codeRef}}" style="{{story.codeBox}}">
+      <sc-for list="{{story.blocks}}" as="g" hint-placeholder-count="1">
+      <section aria-label="{{g.name}}" style="{{g.style}}">
+        <sc-if value="{{g.head}}" hint-placeholder-val="{{ true }}"><div style="{{g.headStyle}}"><span style="{{g.nameStyle}}">{{g.name}}</span><span style="font: 13px 'IBM Plex Mono', monospace; color: var(--mut)">{{g.where}}</span><span style="font-size: 13px; color: var(--mut)">{{g.bg}}</span><button class="hov" onClick="{{g.open}}" style="margin-left: auto; min-height: 28px; padding: 0 8px; border-radius: 5px; font-size: 13px; font-weight: 500">Open in Read</button></div></sc-if>
+        <sc-if value="{{g.gap}}" hint-placeholder-val="{{ false }}"><div aria-label="Lines left out" style="padding: 0 0 4px 24px; color: var(--mut); font-size: 15px; line-height: 20px">⋯</div></sc-if>
+        <sc-for list="{{g.lines}}" as="l" hint-placeholder-count="8"><div data-mark="{{l.mark}}" title="{{l.title}}" style="{{l.style}}"><span style="flex: none; width: 44px; padding-right: 10px; text-align: right; font-size: 13px; color: var(--mut)">{{l.n}}</span><div style="{{l.code}}"><sc-for list="{{l.toks}}" as="k" hint-placeholder-count="4"><sc-if value="{{k.go}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{k.go}}" title="{{k.tip}}" style="display: inline">{{k.t}}</button></sc-if><sc-if value="{{k.plain}}" hint-placeholder-val="{{ true }}"><span class="{{k.c}}">{{k.t}}</span></sc-if></sc-for><sc-for list="{{l.vals}}" as="v" hint-placeholder-count="0"><span style="margin-left: 12px; padding: 1px 7px; border-radius: 4px; background: var(--bg); font-size: 13px"><span class="m">{{v.n}} </span><sc-for list="{{v.v}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></span></sc-for></div></div></sc-for>
+      </section>
       </sc-for>
     </div>
   </main>
@@ -295,7 +332,7 @@ function prepare(T) {
   const code = {}; for (const f in T.files) code[f] = tokenize(T.files[f], T.refs[f]);
   const last = (s) => s.split('/').pop();
   const segsOf = {}; T.segs.forEach((s, i) => (segsOf[T.fns[s.fn].file] ||= []).push(i));
-  const old = T.notes && !T.notes.list, notes = { summary: (!old && T.notes && T.notes.summary) || null, functions: (old ? T.notes : T.notes && T.notes.functions) || {}, list: (!old && T.notes && T.notes.list) || [], hide: (T.notes && !old && T.notes.hide) || [] };
+  const old = T.notes && !T.notes.list, notes = { summary: (!old && T.notes && T.notes.summary) || null, functions: (old ? T.notes : T.notes && T.notes.functions) || {}, list: (!old && T.notes && T.notes.list) || [], hide: (T.notes && !old && T.notes.hide) || [], story: (T.notes && !old && T.notes.story) || [] };
   const byCall = T.nodes.map(() => []); notes.list.forEach((n) => byCall[n.call] && byCall[n.call].push(n));
   const top = (i) => { while (T.nodes[i].up >= 0) i = T.nodes[i].up; return i; }, setup = T.nodes.map((n, i) => top(i) !== main);
   // The run map: time runs left to right, depth goes down. Calls that overlap in time get rows of their own.
@@ -314,14 +351,17 @@ function prepare(T) {
 class Component extends DCLogic {
   constructor(props) {
     super(props);
-    this.state = { view: props.view || 'read', open: {}, folded: {}, iter: {}, all: {}, unf: {}, notes: true, skip: false, act: 0, sel: -1, q: '', hit: 0, panels: [], editor: 'hx', copied: false, w: 1320, error: '', tShut: {}, setup: false, flash: '', asked: false, hid: {}, peek: {}, reveal: false, vals: null };
-    this.rootRef = (e) => { this.root = e; }; this.boxRef = (e) => { this.box = e; }; this.panelRef = (e) => { this.pbox = e; };
+    this.state = { view: props.view || 'read', open: {}, folded: {}, iter: {}, all: {}, unf: {}, notes: true, skip: false, act: 0, sel: -1, q: '', hit: 0, panels: [], editor: 'hx', copied: false, w: 1320, error: '', tShut: {}, setup: false, flash: '', asked: false, hid: {}, peek: {}, reveal: false, vals: null, step: 0, detour: false };
+    this.rootRef = (e) => { this.root = e; }; this.boxRef = (e) => { this.box = e; }; this.panelRef = (e) => { this.pbox = e; }; this.proseRef = (e) => { this.sbox = e; }; this.codeRef = (e) => { this.cbox = e; };
+    // Keys work before anything on the page has the focus, too.
+    this.onDoc = (e) => { if (this.key && this.root && !this.root.contains(e.target)) this.key(e); };
   }
   data() {
-    if (!this.M) { const T = this.loaded || (typeof window !== 'undefined' && window.CODETRACE_SAMPLE); if (T) { this.M = prepare(T); this.state.hid = this.recall(T); } }
+    if (!this.M) { const T = this.loaded || (typeof window !== 'undefined' && window.CODETRACE_SAMPLE); if (T) { this.M = prepare(T); this.state.hid = this.recall(T); if (!this.props.view && this.M.notes.story.length) { this.state.view = 'story'; this.state.act = this.M.notes.story[0].show[0].call; } } }
     return this.M;
   }
   componentDidMount() {
+    if (typeof document !== 'undefined') document.addEventListener('keydown', this.onDoc);
     const M = this.data();
     if (M && !this.state.act) this.setState({ act: M.main });
     if (this.root) { this.ro = new ResizeObserver(() => { const w = this.root && this.root.clientWidth; if (w && w !== this.state.w) this.setState({ w }); }); this.ro.observe(this.root); }
@@ -329,7 +369,7 @@ class Component extends DCLogic {
     if (M && this.props.def) { const k = M.T.fns.find((f) => M.last(f.pkg) + '.' + f.name === this.props.def); if (k) this.show({ file: k.file, line: k.line }); }
     if (!M) this.poll = setTimeout(() => this.forceUpdate(), 400);
   }
-  componentWillUnmount() { this.ro && this.ro.disconnect(); clearTimeout(this.poll); clearTimeout(this.dim); }
+  componentWillUnmount() { if (typeof document !== 'undefined') document.removeEventListener('keydown', this.onDoc); this.ro && this.ro.disconnect(); clearTimeout(this.poll); clearTimeout(this.dim); }
   full(i) { const f = this.M.T.fns[this.M.T.nodes[i].fn]; return this.M.last(f.pkg) + '.' + f.name; }
   label(i) {
     const f = this.M.T.fns[this.M.T.nodes[i].fn];
@@ -374,7 +414,7 @@ class Component extends DCLogic {
     }
     const peek = { ...this.state.peek }; for (let u = i; u >= 0; u = T.nodes[u].up) if (this.off(u, this.state)) peek[u] = true;
     const flash = i + ':' + (line || 'head');
-    this.setState({ open, all, iter, peek, view: 'read', act: i, setup: this.state.setup || this.M.setup[i], flash }, () => setTimeout(() => {
+    this.setState({ open, all, iter, peek, view: 'read', detour: this.state.view === 'story' || this.state.detour, act: i, setup: this.state.setup || this.M.setup[i], flash }, () => setTimeout(() => {
       const b = this.box; if (!b) return;
       const e = b.querySelector(`[data-at="${flash}"]`) || b.querySelector(`[data-n="${i}"]`); if (!e) return;
       const y = Math.max(0, e.offsetTop - (line ? 90 : 6)), calm = Math.abs(y - b.scrollTop) > 1600 || (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -417,6 +457,58 @@ class Component extends DCLogic {
   words(n) { return this.parts(n).map((x) => x.t + (x.v || '')).join(''); }
   failed(i) { const n = this.M.T.nodes[i]; return !!n.panic || n.out.some((v) => /^error\(/.test(v)); }
 
+  raw(file) { return ((this.M.raw ||= {})[file] ||= this.M.T.files[file].split('\n')); }
+  // Whether a line ran: 'yes', 'no', or 'lit' for code of an inner function, which is shown where it runs.
+  status(i, L, lo, hi) {
+    const M = this.M, T = M.T, n = T.nodes[i], f = T.fns[n.fn], raw = this.raw(f.file), col = /^\t*/.exec(raw[L - 1])[0].length + 1; let best = -1;
+    for (const x of M.segsOf[f.file]) { const g = T.segs[x], a = g.a, b = g.b; if ((a[0] < L || (a[0] === L && a[1] <= col)) && (L < b[0] || (L === b[0] && col < b[1])) && (best < 0 || a[0] > T.segs[best].a[0] || (a[0] === T.segs[best].a[0] && a[1] >= T.segs[best].a[1]))) best = x; }
+    if (L === f.line || L === f.end || best < 0) return 'yes';
+    if (T.segs[best].fn !== n.fn) return L > f.line && L < f.end && T.fns[T.segs[best].fn].line >= f.line && T.fns[T.segs[best].fn].end <= f.end ? 'lit' : 'yes';
+    if (n.panic && L > n.panic) return 'no';
+    const stop = n.panic ? null : M.kids[i].map((k) => T.nodes[k]).find((k) => k.panic && !k.go);
+    if (stop && stop.line < L && stop.at >= lo && stop.at < hi) return 'no';
+    return n.segs.some((x) => x[0] === best && x[1] >= lo && x[1] < hi) ? 'yes' : 'no';
+  }
+
+  // ---- the story
+  toStep(k) {
+    const st = this.M.notes.story, step = Math.max(0, Math.min(st.length - 1, k));
+    this.setState({ view: 'story', step, act: st[step].show[0].call, panels: [], detour: false }, () => setTimeout(() => {
+      if (this.sbox) this.sbox.scrollTop = 0;
+      const b = this.cbox, e = b && b.querySelector('[data-mark="1"]'); if (b) b.scrollTop = e ? Math.max(0, e.offsetTop - b.clientHeight / 3) : 0;
+    }, 30));
+  }
+  story(small) {
+    const M = this.M, T = M.T, st = M.notes.story, k = this.state.step, x = st[k];
+    const blocks = x.show.map((w, j) => {
+      const n = T.nodes[w.call], f = T.fns[n.fn], c = this.hue(w.call), raw = this.raw(f.file), marks = w.mark || [], again = j > 0 && x.show[j - 1].call === w.call;
+      const tabs = (L) => /^\t*/.exec(raw[L - 1])[0].length, body = []; for (let L = w.from; L <= w.to; L++) if (raw[L - 1].trim()) body.push(L);
+      const base = Math.min(...body.map(tabs));
+      return {
+        head: !again, gap: again, name: this.label(w.call), where: `${f.file}:${w.from}`, bg: n.bg ? 'on a background goroutine' : '',
+        // Code of an inner function has its own place in Read, so go to the first line that is this call's.
+        open: () => this.go(w.call, [...marks, ...body].find((L) => this.status(w.call, L, n.from, n.to + 1) === 'yes') || w.from), nameStyle: `font: 600 15px ${MONO}; color: ${c}; overflow-wrap: anywhere`,
+        style: `border-left: 5px solid ${c}; background: ${mix(c, 4)}; ${again ? '' : j ? 'margin-top: 20px' : ''}`, headStyle: `display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; padding: 8px 12px; background: ${mix(c, 13)}`,
+        lines: Array.from({ length: w.to - w.from + 1 }, (_, d) => {
+          const L = w.from + d, on = marks.includes(L), ran = this.status(w.call, L, n.from, n.to + 1) !== 'no', o = {};
+          if (on) for (const v of n.vals) if (v.line === L) v.n.forEach((name, q) => { o[name] = v.v[q]; });
+          return { n: L, mark: on ? '1' : '', toks: this.toks(M.code[f.file][L - 1], true), title: ran ? '' : "Didn't run", style: `display: flex; font: ${small ? 13 : 14}px/24px ${MONO}; background: ${on ? mix(c, 17) : 'transparent'}${ran ? '' : '; opacity: .5'}`,
+            code: `flex: 1; min-width: 0; padding: 0 12px 0 ${Math.max(0, tabs(L) - base) * 2 + 2}ch; text-indent: -2ch; white-space: pre-wrap; overflow-wrap: anywhere`,
+            // Only values short enough to help: the full ones are in Read.
+            vals: Object.entries(o).filter(([, v]) => { const t = tidy(v); return t.length <= 40 && !/[{\[]|^nil$/.test(t); }).map(([name, v]) => ({ n: name, v: vt(tidy(v)) })) };
+        }),
+      };
+    });
+    return {
+      count: `${k + 1} of ${st.length}`, title: x.title, parts: this.parts(x), why: x.why ? this.parts({ text: x.why, evidence: x.evidence }) : null, blocks, whyIcon: ICON.why,
+      prev: k > 0 ? () => this.toStep(k - 1) : null, next: k < st.length - 1 ? () => this.toStep(k + 1) : null, nextText: k < st.length - 1 ? 'Next: ' + st[k + 1].title : '',
+      steps: small ? [] : st.map((y, j) => ({ n: j + 1, t: y.title, on: j === k ? 'step' : false, go: () => this.toStep(j), style: `display: flex; gap: 10px; width: 100%; min-height: 34px; align-items: center; padding: 3px 8px; margin-left: -8px; border-radius: 5px; font-size: 14px; font-weight: ${j === k ? 600 : 400}; color: ${j <= k ? 'var(--ink)' : 'var(--mut)'}; background: ${j === k ? 'var(--chip)' : 'transparent'}` })),
+      box: small ? 'flex: 1; min-width: 0; overflow-y: auto' : 'flex: 1; min-width: 0; display: flex',
+      prose: small ? 'padding: 18px 16px 20px' : 'flex: 0 0 clamp(340px, 40%, 540px); overflow-y: auto; padding: 28px 32px 40px; border-right: 1px solid var(--line); box-sizing: border-box',
+      codeBox: small ? 'padding: 0 0 80px' : 'flex: 1; min-width: 0; overflow-y: auto; position: relative; padding: 20px 20px 80px',
+    };
+  }
+
   build() {
     const M = this.M, T = M.T, s = this.state, rows = [], small = s.w < 700, told = new Set(), shown = new Set();
     const rail = (c, inner) => `flex: none; width: ${small ? 3 : 5}px; margin-right: ${small ? 1 : 2}px; background: ${inner ? c : mix(c, 45)}`;
@@ -445,19 +537,9 @@ class Component extends DCLogic {
       };
       if (!open) return;
       tell(0);
-      const raw = T.files[f.file].split('\n'), tabs = (L) => /^\t*/.exec(raw[L - 1])[0].length, base = tabs(f.line) + 1;
+      const raw = this.raw(f.file), tabs = (L) => /^\t*/.exec(raw[L - 1])[0].length, base = tabs(f.line) + 1;
       const kids = M.kids[i], used = new Set();
-      const stop = kids.map((k) => T.nodes[k]).find((k) => k.panic && !k.go);
-      // 'yes', 'no', or 'lit' for code of an inner function, which is shown where it runs.
-      const status = (L, lo, hi) => {
-        const col = tabs(L) + 1; let best = -1;
-        for (const x of segs) { const g = T.segs[x], a = g.a, b = g.b; if ((a[0] < L || (a[0] === L && a[1] <= col)) && (L < b[0] || (L === b[0] && col < b[1])) && (best < 0 || a[0] > T.segs[best].a[0] || (a[0] === T.segs[best].a[0] && a[1] >= T.segs[best].a[1]))) best = x; }
-        if (L === f.line || L === f.end || best < 0) return 'yes';
-        if (T.segs[best].fn !== n.fn) return L > f.line && L < f.end && T.fns[T.segs[best].fn].line >= f.line && T.fns[T.segs[best].fn].end <= f.end ? 'lit' : 'yes';
-        if (n.panic && L > n.panic) return 'no';
-        if (!n.panic && stop && stop.line < L && stop.at >= lo && stop.at < hi) return 'no';
-        return n.segs.some((x) => x[0] === best && x[1] >= lo && x[1] < hi) ? 'yes' : 'no';
-      };
+      const status = (L, lo, hi) => this.status(i, L, lo, hi);
       const vals = (L, lo, hi) => {
         const o = {}; for (const v of n.vals) if (v.line === L && v.q >= lo && v.q < hi) v.n.forEach((k, j) => { o[k] = v.v[j]; });
         return Object.entries(o);
@@ -557,7 +639,7 @@ class Component extends DCLogic {
       rootStyle: `height: ${this.props.h || '100vh'}; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-family: 'IBM Plex Sans', sans-serif; font-size: 16px; overflow: hidden`,
       headStyle: `flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: ${small ? '8px' : '10px 20px'}; padding: ${small ? '10px 12px' : '12px 20px'}; border-bottom: 1px solid var(--line)`,
       barStyle: `flex: none; display: flex; align-items: center; gap: ${small ? '0' : '4px 6px'}; padding: ${small ? '4px 6px' : '6px 20px'}; ${small ? 'overflow-x: auto; white-space: nowrap' : 'flex-wrap: wrap'}; border-bottom: 1px solid var(--line); background: var(--side); font-size: 14px`,
-      error: s.error, rows: [], tree: [], outline: [], crumbs: [], pkgs: [], panel: null, isRead: s.view === 'read', isCalls: s.view === 'calls', title: 'Loading trace', summary: '', check: '', map: null, intro: null, treeHead: false, hiddenText: '', toHidden: null, openLabel: small ? 'Open' : 'Open trace', findStyle: small ? 'flex: 1 1 110px; min-width: 0;' : 'flex: 1 1 170px; max-width: 250px; min-width: 0;',
+      error: s.error, rows: [], tree: [], outline: [], crumbs: [], pkgs: [], panel: null, isRead: s.view === 'read', isCalls: s.view === 'calls', isStory: s.view === 'story', hasBar: s.view !== 'story', story: null, hasStory: false, backToStory: null, title: 'Loading trace', summary: '', check: '', map: null, intro: null, treeHead: false, hiddenText: '', toHidden: null, openLabel: small ? 'Open' : 'Open trace', findStyle: small ? 'flex: 1 1 110px; min-width: 0;' : 'flex: 1 1 170px; max-width: 250px; min-width: 0;',
     };
     if (!M) return base;
     const T = M.T, tab = (on) => `min-height: 42px; padding: 0 ${small ? 10 : 16}px; font-size: 14px; font-weight: 600; background: ${on ? 'var(--ink)' : 'transparent'}; color: ${on ? 'var(--bg)' : 'var(--ink)'}`;
@@ -599,7 +681,7 @@ class Component extends DCLogic {
     }
     const cmd = p && p.file ? { hx: `hx ${T.root}/${p.file}:${p.line}`, code: `code -g ${T.root}/${p.file}:${p.line}`, goland: `goland --line ${p.line} ${T.root}/${p.file}` }[s.editor] : '';
     const actHue = this.hue(s.act), actName = this.label(s.act), row = small ? 7 : 10;
-    const map = live && M.map.length > 1 ? M.map.filter((g) => !gone[g.i]).map((g) => { const c = this.hue(g.i), on = chain.includes(g.i), bad = !!T.nodes[g.i].panic; return { go: () => this.go(g.i), tip: this.label(g.i), style: `position: absolute; left: ${g.l}%; width: max(2px, calc(${g.w}% - 1px)); top: ${g.row * row}px; height: ${row - 1}px; background: ${bad ? 'var(--bad)' : on ? c : mix(c, 48)}; border-radius: 1px` }; }) : null;
+    const map = s.view !== 'calls' && M.map.length > 1 ? M.map.filter((g) => !gone[g.i]).map((g) => { const c = this.hue(g.i), on = chain.includes(g.i), bad = !!T.nodes[g.i].panic; return { go: () => this.go(g.i), tip: this.label(g.i), style: `position: absolute; left: ${g.l}%; width: max(2px, calc(${g.w}% - 1px)); top: ${g.row * row}px; height: ${row - 1}px; background: ${bad ? 'var(--bad)' : on ? c : mix(c, 48)}; border-radius: 1px` }; }) : null;
     const risks = M.notes.list.filter((n) => n.kind === 'risk');
     const intro = s.notes && (M.notes.summary || risks.length) ? {
       style: `display: flex; flex-wrap: wrap; gap: 14px 40px; padding: ${small ? '14px 14px 12px' : '20px 24px 16px'}; border-bottom: 1px solid var(--line)`, parts: M.notes.summary ? this.parts(M.notes.summary) : [],
@@ -626,23 +708,25 @@ class Component extends DCLogic {
       M.roots.filter((r) => !gone[r]).forEach((r) => walk(r, []));
     }
     return {
-      ...base, title: T.title, summary: `${T.nodes.filter((n, i) => s.setup || !M.setup[i]).length} calls`, map, intro, treeHead: !live && !small,
+      ...base, title: T.title, summary: `${T.nodes.filter((n, i) => s.setup || !M.setup[i]).length} calls`, map, intro, treeHead: s.view === 'calls' && !small,
       check: bad ? `${bad} of ${T.check.blocks} counts differ from Go's coverage` : (T.check.outside || []).length ? 'Recording of this call is complete' : 'Recording is complete', checkIcon: bad ? 'M2 2l8 8M10 2l-8 8' : 'M2 6.5L5 9.500L10.500 3',
       checkTip: bad ? `${bad} of ${T.check.blocks} code blocks don't match Go's own coverage counts: ${T.check.mismatches.slice(0, 5).join('; ')}` : (T.check.outside || []).length ? `Every code block this call reached matches Go's own coverage counts. ${T.check.outside.length} elsewhere don't: ${T.check.outside.slice(0, 5).join('; ')}` : `All ${T.check.blocks} code blocks match Go's own coverage counts`,
       checkStyle: `margin-left: 8px; font-weight: 500; white-space: nowrap; color: ${bad ? 'var(--bad)' : 'var(--ink)'}`,
       mapStyle: `flex: none; height: ${Math.min(M.rows, 12) * row}px; padding: 6px ${small ? 12 : 20}px; border-bottom: 1px solid var(--line); overflow: hidden`,
       mapMark: `position: absolute; top: -6px; bottom: -6px; width: 2px; background: var(--ink); pointer-events: none; left: ${Math.max(0, ((T.nodes[s.act].from - T.nodes[M.main].from) / (T.nodes[M.main].to - T.nodes[M.main].from + 1)) * 100)}%; visibility: ${M.setup[s.act] ? 'hidden' : 'visible'}`,
       crumbStyle: `flex: none; display: flex; align-items: center; gap: 4px; min-height: 42px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); font-size: 13px; background: ${mix(actHue, 9)}`,
-      ask: () => copy(`In ${T.title}, look at call #${s.act} (${actName}). Run "codetrace show ${s.act}" to see what it did, then answer: `, () => { this.setState({ asked: true }); setTimeout(() => this.setState({ asked: false }), 1600); }),
+      ask: () => copy(s.view === 'story' ? `In ${T.title}, I'm at step ${s.step + 1} of the story, "${M.notes.story[s.step].title}". It shows ${M.notes.story[s.step].show.map((w) => `call #${w.call} (${this.full(w.call)}, lines ${w.from} to ${w.to})`).join(', ')}. Run "codetrace show ID" to see what a call did, then answer: ` : `In ${T.title}, look at call #${s.act} (${actName}). Run "codetrace show ${s.act}" to see what it did, then answer: `, () => { this.setState({ asked: true }); setTimeout(() => this.setState({ asked: false }), 1600); }),
       valsOn, flipVals: () => this.setState({ panels: [], vals: s.panels.length ? true : !valsOn }), valsStyle: `flex: none; height: 32px; padding: 0 12px; border-radius: 5px; font-size: 13px; font-weight: 500; box-shadow: inset 0 0 0 1px ${valsOn ? 'var(--ink)' : 'var(--line)'}`,
       askText: s.asked ? 'Copied' : 'Copy for Claude', askStyle: small ? 'display: none' : 'flex: none; height: 32px; padding: 0 12px; border-radius: 5px; font-size: 13px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--line)',
-      onKey: (e) => { if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey || !live) return; if (e.key === 'j') step(1)(); if (e.key === 'k') step(-1)(); if (e.key === 'h' && s.act !== M.main) this.hideFn(this.full(s.act), true, s.act); },
-      toRead: () => this.go(s.sel >= 0 ? s.sel : s.act), toCalls: () => this.setState({ view: 'calls', sel: s.act }), readTab: tab(live), callsTab: tab(!live),
+      onKey: this.key = (e) => { if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey) return; if (s.view === 'story') { const d = { ArrowRight: 1, j: 1, ArrowLeft: -1, k: -1 }[e.key]; if (d) { e.preventDefault(); this.toStep(s.step + d); } return; } if (!live) return; if (e.key === 'j') step(1)(); if (e.key === 'k') step(-1)(); if (e.key === 'h' && s.act !== M.main) this.hideFn(this.full(s.act), true, s.act); },
+      toRead: () => this.go(s.sel >= 0 ? s.sel : s.act), toCalls: () => this.setState({ view: 'calls', sel: s.act }), readTab: tab(live), callsTab: tab(s.view === 'calls'),
+      hasStory: M.notes.story.length > 0, toStory: () => this.toStep(s.step), storyTab: tab(s.view === 'story'), story: s.view === 'story' ? this.story(s.w < 900) : null, proseRef: this.proseRef, codeRef: this.codeRef,
+      backToStory: s.detour ? () => this.toStep(s.step) : null,
       query: s.q, onFind: (e) => this.setState({ q: e.target.value, hit: -1 }), found: q ? (hits.length ? (s.hit >= 0 ? `${s.hit + 1} of ${hits.length}` : `${hits.length} found`) : 'none') : '',
       onFindKey: (e) => { if (e.key === 'Enter' && hits.length) { const h = ((s.hit ?? -1) + (e.shiftKey ? -1 : 1) + hits.length) % hits.length; this.setState({ hit: h }); this.go(hits[h]); } },
       onFile: (e) => {
         const f = e.target.files[0]; if (!f) return;
-        f.text().then((t) => { const d = JSON.parse(t); if (![1, 2].includes(d.version) || !Array.isArray(d.nodes) || !d.nodes.length) throw 0; const m = prepare(d); this.loaded = d; this.M = m; this.setState({ error: '', open: {}, iter: {}, all: {}, unf: {}, tShut: {}, folded: {}, panels: [], sel: -1, act: m.main, q: '', setup: false, hid: this.recall(d), peek: {}, reveal: false }); })
+        f.text().then((t) => { const d = JSON.parse(t); if (![1, 2].includes(d.version) || !Array.isArray(d.nodes) || !d.nodes.length) throw 0; const m = prepare(d); this.loaded = d; this.M = m; this.setState({ error: '', open: {}, iter: {}, all: {}, unf: {}, tShut: {}, folded: {}, panels: [], sel: -1, act: m.main, step: 0, detour: false, view: m.notes.story.length ? 'story' : 'read', q: '', setup: false, hid: this.recall(d), peek: {}, reveal: false }); })
           .catch(() => this.setState({ error: `${f.name} isn't a trace this viewer can read. Record one with codetrace record.` }));
         e.target.value = '';
       },

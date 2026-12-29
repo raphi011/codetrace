@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +24,22 @@ type Notes struct {
 	Functions map[string]string `json:"functions"`
 	List      []Note            `json:"list"`
 	Hide      []string          `json:"hide,omitempty"` // functions the page leaves out at first, or pkg.*
+	Story     []Step            `json:"story,omitempty"`
+}
+
+// Step is one page of the story: what to understand, and the lines that show it.
+type Step struct {
+	Title    string `json:"title"`
+	Text     string `json:"text"`
+	Why      string `json:"why,omitempty"` // shown as interpretation
+	Evidence []Ev   `json:"evidence,omitempty"`
+	Show     []Show `json:"show"`
+}
+type Show struct {
+	Call int   `json:"call"`
+	From int   `json:"from"`
+	To   int   `json:"to"`
+	Mark []int `json:"mark,omitempty"`
 }
 type Note struct {
 	ID       string `json:"id,omitempty"`
@@ -934,6 +951,62 @@ func (t *Trace) checkNote(n *Note, summary bool) error {
 	return nil
 }
 
+// checkStep checks a step's code and values. Its text explains code, so it needs evidence only for values.
+func (t *Trace) checkStep(s *Step) error {
+	s.Title, s.Text, s.Why = strings.TrimSpace(s.Title), strings.TrimSpace(s.Text), strings.TrimSpace(s.Why)
+	for _, x := range []struct {
+		name, text string
+		min, max   int
+	}{{"title", s.Title, 1, 60}, {"text", s.Text, 1, 700}, {"why", s.Why, 0, 400}} {
+		if l := len([]rune(x.text)); l < x.min || l > x.max {
+			return fmt.Errorf("the %s has %d characters, it must have %d to %d", x.name, l, x.min, x.max)
+		}
+	}
+	if len(s.Show) == 0 {
+		return fmt.Errorf("it shows no code")
+	}
+	ok, src, lines := map[string]bool{}, "", 0
+	for _, w := range s.Show {
+		if w.Call < 0 || w.Call >= len(t.Nodes) {
+			return fmt.Errorf("there is no call %d", w.Call)
+		}
+		f := t.Fns[t.Nodes[w.Call].Fn]
+		if w.From < f.Line || w.To > f.End || w.From > w.To {
+			return fmt.Errorf("lines %d to %d aren't in call %d (%s), which spans lines %d to %d", w.From, w.To, w.Call, t.name(w.Call), f.Line, f.End)
+		}
+		for _, m := range w.Mark {
+			if m < w.From || m > w.To {
+				return fmt.Errorf("marked line %d isn't among the lines %d to %d", m, w.From, w.To)
+			}
+		}
+		lines += w.To - w.From + 1
+		src += strings.Join(t.source(f), "\n") + "\n"
+	}
+	if lines > 50 {
+		return fmt.Errorf("it shows %d lines, the limit is 50: show only what the text talks about", lines)
+	}
+	for i := range s.Evidence {
+		if err := t.prove(&s.Evidence[i]); err != nil {
+			return fmt.Errorf("evidence %d: %w", i+1, err)
+		}
+		for x := range numbers(string(s.Evidence[i].Value)) {
+			ok[x] = true
+		}
+	}
+	for _, m := range hole.FindAllStringSubmatch(s.Text+s.Why, -1) {
+		if !slices.ContainsFunc(s.Evidence, func(e Ev) bool { return e.As == m[1] || e.As == "" && e.Name == m[1] }) {
+			return fmt.Errorf("{%s} has no evidence with that name", m[1])
+		}
+	}
+	inSrc := numbers(src)
+	for x := range numbers(hole.ReplaceAllString(s.Text, "")) {
+		if !ok[x] && !inSrc[x] {
+			return fmt.Errorf("the number %s is in neither the evidence nor the source", x)
+		}
+	}
+	return nil
+}
+
 func annotate(args []string) {
 	drop, clear := "", false
 	t, path, rest := open("annotate", args, func(f *flag.FlagSet) {
@@ -980,6 +1053,7 @@ func annotate(args []string) {
 			} `json:"functions"`
 			Notes []Note    `json:"notes"`
 			Hide  *[]string `json:"hide"`
+			Story *[]Step   `json:"story"`
 		}
 		d := json.NewDecoder(strings.NewReader(string(b)))
 		d.DisallowUnknownFields()
@@ -1045,6 +1119,20 @@ func annotate(args []string) {
 				}
 			}
 		}
+		if in.Story != nil { // whole or not at all: a story with a gap doesn't hold together
+			was := bad
+			for i := range *in.Story {
+				if err := t.checkStep(&(*in.Story)[i]); err != nil {
+					reject(fmt.Sprintf("story[%d], %q", i, (*in.Story)[i].Title), err)
+				}
+			}
+			if bad == was {
+				t.Notes.Story = *in.Story
+				added += len(*in.Story)
+			} else {
+				fmt.Println("the story wasn't changed, all of its steps must hold")
+			}
+		}
 		for i := range in.Notes {
 			n := in.Notes[i]
 			if err := t.checkNote(&n, false); err != nil {
@@ -1099,6 +1187,9 @@ func listNotes(args []string) {
 	}
 	if len(t.Notes.Hide) > 0 {
 		fmt.Printf("hidden: %s\n", strings.Join(t.Notes.Hide, ", "))
+	}
+	for i, s := range t.Notes.Story {
+		fmt.Printf("story %d, %s: %s\n", i+1, s.Title, fill(Note{Text: s.Text, Evidence: s.Evidence}))
 	}
 	for _, n := range t.Notes.List {
 		fmt.Printf("%s  #%d %s line %d  %s: %s\n", n.ID, n.Call, t.name(n.Call), n.Line, n.Kind, fill(n))

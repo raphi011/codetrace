@@ -77,3 +77,32 @@ func TestFlow(t *testing.T) {
 		t.Errorf("note was called at line %d", n.Line)
 	}
 }
+
+// A story step shows lines of its call, and its values are checked.
+func TestStory(t *testing.T) {
+	tr := recorded(t, "-dir", "testdata/flow", "-run", "TestPay", "-focus", "flow.Bank.Pay")
+	i := slices.IndexFunc(tr.Nodes, func(n Node) bool { return n.Main })
+	f := tr.Fns[tr.Nodes[i].Fn]
+	step := func(change func(*Step)) error {
+		s := Step{Title: "Pay", Text: "It returned {out}.", Evidence: []Ev{{As: "out", Call: i, Name: "return", Value: "1"}},
+			Show: []Show{{Call: i, From: f.Line, To: f.Line + 1, Mark: []int{f.Line}}}}
+		change(&s)
+		return tr.checkStep(&s)
+	}
+	if err := step(func(*Step) {}); err != nil {
+		t.Error(err)
+	}
+	for what, change := range map[string]func(*Step){
+		"a wrong value":           func(s *Step) { s.Evidence[0].Value = "2" },
+		"a number from nowhere":   func(s *Step) { s.Text = "It took 98765 tries." },
+		"a hole without evidence": func(s *Step) { s.Why = "{gone}" },
+		"no code":                 func(s *Step) { s.Show = nil },
+		"another function's line": func(s *Step) { s.Show[0].To = f.End + 1 },
+		"a mark outside":          func(s *Step) { s.Show[0].Mark[0] = f.End },
+		"no such call":            func(s *Step) { s.Show[0].Call = len(tr.Nodes) },
+	} {
+		if step(change) == nil {
+			t.Errorf("%s was accepted", what)
+		}
+	}
+}

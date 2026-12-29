@@ -20,6 +20,8 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 
 `codetrace outline` lists only the focus of a trace that has one; `outline -all` lists every call.
 
+If the notes have a story, the page opens on it: a guided tour in short steps, with the lines each one talks about beside it. Go on with the arrow keys, open any of the code in **Read**, and come back with **Back to story**. `codetrace guide` tells an agent how to write one.
+
 Arguments and results are in the **Values** panel beside the code, which follows the call you are reading.
 
 The agent's notes also say which functions are noise, such as id parsing, and the page hides their calls. Hover a call and press **Hide**, or press `h`, to hide more; the button above the code lists every function. A hidden call leaves a small link on its line. Your choices stay in the browser.
@@ -36,7 +38,7 @@ In a large module, `record -skip REGEXP` leaves out files such as test helpers, 
 - `go f(x)` from the same line is matched by order, `go func() {...}()` is exact.
 - Large values are cut and marked with `…`. Of a library's struct only the name, identifying strings and what it carries of your module are recorded, such as the message in a `connect.Request`.
 - The order between goroutines is the order events were logged.
-- The checker proves the values in a fact, not its wording. Reasons and possible problems are the agent's opinion.
+- The checker proves the values in a fact or a story, not the wording. Reasons and possible problems are the agent's opinion.
 - If a test behaves differently from run to run, the coverage comparison can report a mismatch.
 
 Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once.
