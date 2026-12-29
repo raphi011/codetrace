@@ -20,6 +20,8 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 
 `codetrace outline` lists only the focus of a trace that has one; `outline -all` lists every call.
 
+Arguments and results are in the **Values** panel beside the code, which follows the call you are reading.
+
 The agent's notes also say which functions are noise, such as id parsing, and the page hides their calls. Hover a call and press **Hide**, or press `h`, to hide more; the button above the code lists every function. A hidden call leaves a small link on its line. Your choices stay in the browser.
 
 Notes on functions are kept in your user cache folder and reused until the function's source changes. Set `CODETRACE_CACHE` to use another file.
