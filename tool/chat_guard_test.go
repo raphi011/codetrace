@@ -160,13 +160,13 @@ func TestChatRoom(t *testing.T) {
 	c, s, dir := fakeChat(t)
 	type m = map[string]any
 	big := strings.Repeat("é", maxContext-1000)
-	got := answers(t, c, s, m{"agent": "claude", "text": "why?", "context": []m{{"name": "first", "text": big}, {"name": "second", "text": strings.Repeat("b", 5000)}, {"name": "third", "text": "ccc"}}})
+	got := answers(t, c, s, m{"agent": "claude", "text": "why?", "context": []m{{"name": "first", "text": big}, {"name": "second", "text": strings.Repeat("b", 5000)}, {"name": "third", "text": "zzz"}}})
 	g := given(t, dir)
 	if !slices.Contains(got, answer{"cut", "second, third"}) || got[len(got)-1].K != "done" {
 		t.Error("what was cut isn't told:", got)
 	}
-	if !strings.Contains(g.Stdin, big) || strings.Contains(g.Stdin, strings.Repeat("b", 1001)) || strings.Contains(g.Stdin, "ccc") || !strings.Contains(g.Stdin, "\n(cut, there is more)") || !strings.Contains(g.Stdin, "third\n\n(not sent") || !strings.HasSuffix(g.Stdin, "The question:\nwhy?") {
-		t.Errorf("%d bytes are sent", len(g.Stdin))
+	if !strings.Contains(g.Stdin, big) || strings.Contains(g.Stdin, strings.Repeat("b", 1001)) || strings.Contains(g.Stdin, "zzz") || !strings.Contains(g.Stdin, "\n(cut, there is more)") || !strings.Contains(g.Stdin, "third\n\n(not sent") || !strings.HasSuffix(g.Stdin, "The question:\nwhy?") {
+		t.Errorf("%d bytes are sent, ending in %q", len(g.Stdin), g.Stdin[max(0, len(g.Stdin)-1500):])
 	}
 	many := []m{}
 	for range 500 {
