@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -25,6 +27,24 @@ func TestShop(t *testing.T) {
 	tr := recorded(t, "-dir", "../shop", "-pkg", "./api", "-run", "TestCreateOrder")
 	if len(tr.Check.Mismatches) > 0 || len(tr.Nodes) == 0 {
 		t.Errorf("%d calls, mismatches %v", len(tr.Nodes), tr.Check.Mismatches)
+	}
+}
+
+// What the notes hide is kept for the next recording, until they say otherwise.
+func TestHide(t *testing.T) {
+	tr := recorded(t, "-dir", "testdata/flow", "-run", "TestPay", "-focus", "flow.Bank.Pay")
+	dir := t.TempDir()
+	trace, notes := filepath.Join(dir, "trace.json"), filepath.Join(dir, "notes.json")
+	tr.save(trace)
+	for _, hide := range []string{"flow.note", ""} {
+		os.WriteFile(notes, []byte(`{"hide": [`+strings.TrimSuffix(strconv.Quote(hide), `""`)+`]}`), 0o600)
+		annotate([]string{"-t", trace, notes})
+		tr, _, _ := open("test", []string{"-t", trace}, nil)
+		again := &Trace{Module: tr.Module, Files: tr.Files, Fns: tr.Fns, Nodes: tr.Nodes}
+		again.fromCache()
+		if tr.hides("flow.note") != (hide != "") || again.hides("flow.note") != (hide != "") || tr.hides("flow.book") {
+			t.Errorf("hide %q: %v, from the cache %v", hide, tr.Notes.Hide, again.Notes.Hide)
+		}
 	}
 }
 

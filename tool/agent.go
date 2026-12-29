@@ -22,6 +22,7 @@ type Notes struct {
 	Summary   *Note             `json:"summary,omitempty"`
 	Functions map[string]string `json:"functions"`
 	List      []Note            `json:"list"`
+	Hide      []string          `json:"hide,omitempty"` // functions the page leaves out at first, or pkg.*
 }
 type Note struct {
 	ID       string `json:"id,omitempty"`
@@ -104,6 +105,16 @@ func last(p string) string            { return p[strings.LastIndexByte(p, '/')+1
 func (t *Trace) fname(f Fn) string    { return last(f.Pkg) + "." + f.Name }
 func (t *Trace) name(i int) string    { return t.fname(t.Fns[t.Nodes[i].Fn]) }
 func (t *Trace) source(f Fn) []string { return strings.Split(t.Files[f.File], "\n")[f.Line-1 : f.End] }
+
+// hides tells whether the notes hide a function.
+func (t *Trace) hides(name string) bool {
+	for _, h := range t.Notes.Hide {
+		if h == name || strings.HasSuffix(h, ".*") && strings.HasPrefix(name, h[:len(h)-1]) {
+			return true
+		}
+	}
+	return false
+}
 
 func (t *Trace) kids(i int) (k []int) {
 	for j := range t.Nodes {
@@ -343,14 +354,16 @@ func (t *Trace) sig(i int) string {
 
 func outline(args []string) {
 	all := false
-	t, _, _ := open("outline", args, func(f *flag.FlagSet) { f.BoolVar(&all, "all", false, "with a focus: also the calls outside it") })
+	t, _, _ := open("outline", args, func(f *flag.FlagSet) {
+		f.BoolVar(&all, "all", false, "with a focus: also the calls outside it, and always: what hidden calls called")
+	})
 	fmt.Printf("%s: %d calls. ", t.Title, len(t.Nodes))
 	if len(t.Check.Mismatches) == 0 {
 		fmt.Printf("The recording is complete.\n")
 	} else {
 		fmt.Printf("WARNING, %d counts differ from Go's coverage: %s\n", len(t.Check.Mismatches), strings.Join(few(t.Check.Mismatches), "; "))
 	}
-	fmt.Print("Marks: [explain] needs a function note, [done] has one, [small] is trivial, [=N] took the same path as call N.\n\n")
+	fmt.Print("Marks: [explain] needs a function note, [done] has one, [small] is trivial, [hidden] is left out of the page, [=N] took the same path as call N.\n\n")
 	first, mark := map[string]int{}, map[string]bool{}
 	var walk func(i, d int)
 	group := func(k []int, d int) {
@@ -383,6 +396,7 @@ func outline(args []string) {
 			if !mark[nm] {
 				mark[nm] = true
 				switch {
+				case t.hides(nm):
 				case t.Notes.Functions[nm] != "":
 					m = " [done]"
 				case f.End-f.Line <= 3 && len(k) == 0:
@@ -402,7 +416,13 @@ func outline(args []string) {
 		} else if n.Via != "" {
 			g = " (via " + last(n.Via) + ")"
 		}
+		if t.hides(nm) {
+			m += " [hidden]"
+		}
 		fmt.Printf("%s#%d %s(%s)%s%s%s\n", strings.Repeat("  ", d), i, nm, t.args(i, 50), t.result(i, 60), g, m)
+		if t.hides(nm) && !all {
+			return
+		}
 		group(k, d+1)
 	}
 	roots := t.kids(-1)
@@ -646,18 +666,29 @@ func (t *Trace) fromCache() (n int) {
 			t.Notes.Functions[t.fname(f)] = s
 			n++
 		}
+		if c[t.hash(f)+"|hide"] != "" && !t.hides(t.fname(f)) {
+			t.Notes.Hide = append(t.Notes.Hide, t.fname(f))
+		}
 	}
 	return
 }
-func (t *Trace) toCache() {
+func (t *Trace) toCache(hide bool) {
 	p := cachePath()
 	if p == "" {
 		return
 	}
 	c := readCache()
 	for _, f := range t.Fns {
+		if t.Files[f.File] == "" {
+			continue // no call reached the file, so the trace leaves it out
+		}
 		if s := t.Notes.Functions[t.fname(f)]; s != "" {
 			c[t.hash(f)] = s
+		}
+		if hide && t.hides(t.fname(f)) {
+			c[t.hash(f)+"|hide"] = "1"
+		} else if hide {
+			delete(c, t.hash(f)+"|hide")
 		}
 	}
 	b, _ := json.MarshalIndent(c, "", " ")
@@ -909,7 +940,7 @@ func annotate(args []string) {
 		f.StringVar(&drop, "drop", "", "remove notes with these IDs, separated by commas")
 		f.BoolVar(&clear, "clear", false, "remove all notes first")
 	})
-	added, bad := 0, 0
+	added, bad, hide := 0, 0, false
 	if clear {
 		t.Notes = Notes{Functions: map[string]string{}}
 	}
@@ -947,7 +978,8 @@ func annotate(args []string) {
 				Fn   string `json:"fn"`
 				Text string `json:"text"`
 			} `json:"functions"`
-			Notes []Note `json:"notes"`
+			Notes []Note    `json:"notes"`
+			Hide  *[]string `json:"hide"`
 		}
 		d := json.NewDecoder(strings.NewReader(string(b)))
 		d.DisallowUnknownFields()
@@ -994,6 +1026,25 @@ func annotate(args []string) {
 			t.Notes.Functions[f.Fn] = strings.TrimSpace(f.Text)
 			added++
 		}
+		if in.Hide != nil {
+			hide, t.Notes.Hide = true, nil
+			for _, h := range *in.Hide {
+				one, known, main := &Trace{Notes: Notes{Hide: []string{h}}}, false, false
+				for _, n := range t.Nodes {
+					if one.hides(t.fname(t.Fns[n.Fn])) {
+						known, main = true, main || n.Main
+					}
+				}
+				if !known {
+					reject("hide, "+h, fmt.Errorf("no such function was called, use the names from outline, or pkg.*"))
+				} else if main {
+					reject("hide, "+h, fmt.Errorf("it is the call the page is about"))
+				} else {
+					t.Notes.Hide = append(t.Notes.Hide, h)
+					added++
+				}
+			}
+		}
 		for i := range in.Notes {
 			n := in.Notes[i]
 			if err := t.checkNote(&n, false); err != nil {
@@ -1015,7 +1066,7 @@ func annotate(args []string) {
 		return x.Call < y.Call || x.Call == y.Call && x.Line < y.Line
 	})
 	t.save(path)
-	t.toCache()
+	t.toCache(hide)
 	fmt.Printf("%d added, %d rejected\n", added, bad)
 	if bad > 0 {
 		os.Exit(1)
@@ -1045,6 +1096,9 @@ func listNotes(args []string) {
 	sort.Strings(ks)
 	for _, k := range ks {
 		fmt.Printf("%s: %s\n", k, t.Notes.Functions[k])
+	}
+	if len(t.Notes.Hide) > 0 {
+		fmt.Printf("hidden: %s\n", strings.Join(t.Notes.Hide, ", "))
 	}
 	for _, n := range t.Notes.List {
 		fmt.Printf("%s  #%d %s line %d  %s: %s\n", n.ID, n.Call, t.name(n.Call), n.Line, n.Kind, fill(n))

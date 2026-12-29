@@ -27,6 +27,7 @@ body{margin:0}
 .tv .flash{animation:tv-flash 1.6s ease-out}
 @media(prefers-reduced-motion:reduce){.tv .flash{animation:none;box-shadow:inset 0 0 0 2px var(--mut)}}
 .tv .hov:hover{background:var(--chip)}
+.tv .hide{opacity:0}.tv .row:hover .hide,.tv .hide:focus-visible{opacity:1}@media(hover:none){.tv .hide{opacity:1}}
 .tv a{color:inherit}.tv a:hover{color:var(--mut)}
 </style>
 </helmet>
@@ -54,6 +55,7 @@ body{margin:0}
     <button onClick="{{p.toggle}}" aria-pressed="{{p.shown}}" title="{{p.hint}}" style="{{p.style}}"><span aria-hidden="true" style="{{p.dot}}"></span>{{p.name}}</button>
   </sc-for>
   <span style="flex: 1 1 10px"></span>
+  <button class="hov" onClick="{{toHidden}}" title="Choose which functions to hide" style="flex: none; min-height: 36px; padding: 0 10px; border-radius: 5px; font-weight: 500">{{hiddenText}}</button>
   <label style="flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 8px; cursor: pointer"><input type="checkbox" checked="{{notesOn}}" onChange="{{flipNotes}}" style="width: 17px; height: 17px; accent-color: var(--ink)">Explanations</label>
   <label style="flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 8px; cursor: pointer"><input type="checkbox" checked="{{skipOn}}" onChange="{{flipSkip}}" style="width: 17px; height: 17px; accent-color: var(--ink)">Code that didn't run</label>
 </div>
@@ -111,6 +113,7 @@ body{margin:0}
               <button onClick="{{r.toggle}}" aria-expanded="{{r.open}}" style="{{r.nameStyle}}"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 11 11" style="{{r.caret}}"><path d="M2 1l7 4.5L2 10z" fill="currentColor"></path></svg>{{r.name}}</button>
               <button class="d" onClick="{{r.toDef}}" style="font: 13px 'IBM Plex Mono', monospace; color: var(--mut); min-height: 26px">{{r.where}}</button>
               <span style="{{r.tagStyle}}">{{r.tag}}</span>
+              <sc-if value="{{r.hide}}" hint-placeholder-val="{{ false }}"><button class="hov hide" onClick="{{r.hide}}" title="{{r.hideTip}}" style="margin-left: auto; min-height: 26px; padding: 0 8px; border-radius: 5px; font-size: 13px; color: var(--mut)">{{r.hideText}}</button></sc-if>
             </div>
             <sc-if value="{{r.brief}}" hint-placeholder-val="{{ false }}"><div style="font: 13px/1.5 'IBM Plex Mono', monospace; padding-left: 19px; overflow-wrap: anywhere"><sc-for list="{{r.brief}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></div></sc-if>
             <sc-if value="{{r.note}}" hint-placeholder-val="{{ false }}"><p style="margin: 1px 0 4px; padding-left: 19px; max-width: 68ch; font-size: 15px; line-height: 1.5; text-wrap: pretty">{{r.note}}</p></sc-if>
@@ -119,7 +122,7 @@ body{margin:0}
 
           <sc-if value="{{r.isCode}}" hint-placeholder-val="{{ true }}">
           <button class="ln" onClick="{{r.toLine}}" aria-label="{{r.lnLabel}}" style="{{r.lnStyle}}">{{r.ln}}</button>
-          <div style="{{r.codeStyle}}"><sc-for list="{{r.toks}}" as="k" hint-placeholder-count="4"><sc-if value="{{k.go}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{k.go}}" title="{{k.tip}}" style="display: inline">{{k.t}}</button></sc-if><sc-if value="{{k.plain}}" hint-placeholder-val="{{ true }}"><span class="{{k.c}}">{{k.t}}</span></sc-if></sc-for><sc-if value="{{r.fold}}" hint-placeholder-val="{{ false }}"><button onClick="{{r.unfold}}" style="display: inline; margin: 0 8px; padding: 1px 8px; border: 1px dashed var(--mut); border-radius: 10px; color: var(--mut); font: 13px 'IBM Plex Sans', sans-serif">{{r.fold}}</button><span>{{r.close}}</span></sc-if><sc-for list="{{r.vals}}" as="v" hint-placeholder-count="0"><button class="val" onClick="{{v.go}}" title="Show the full value" style="{{v.style}}"><span class="m">{{v.n}} </span><sc-for list="{{v.v}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></button></sc-for></div>
+          <div style="{{r.codeStyle}}"><sc-for list="{{r.toks}}" as="k" hint-placeholder-count="4"><sc-if value="{{k.go}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{k.go}}" title="{{k.tip}}" style="display: inline">{{k.t}}</button></sc-if><sc-if value="{{k.plain}}" hint-placeholder-val="{{ true }}"><span class="{{k.c}}">{{k.t}}</span></sc-if></sc-for><sc-if value="{{r.fold}}" hint-placeholder-val="{{ false }}"><button onClick="{{r.unfold}}" style="display: inline; margin: 0 8px; padding: 1px 8px; border: 1px dashed var(--mut); border-radius: 10px; color: var(--mut); font: 13px 'IBM Plex Sans', sans-serif">{{r.fold}}</button><span>{{r.close}}</span></sc-if><sc-for list="{{r.vals}}" as="v" hint-placeholder-count="0"><button class="val" onClick="{{v.go}}" title="Show the full value" style="{{v.style}}"><span class="m">{{v.n}} </span><sc-for list="{{v.v}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></button></sc-for><sc-for list="{{r.hid}}" as="h" hint-placeholder-count="0"><button class="hov" onClick="{{h.go}}" title="Show this hidden call" style="display: inline; margin-left: 10px; padding: 1px 6px; border-radius: 4px; color: var(--mut); font: 12px 'IBM Plex Mono', monospace">{{h.t}}</button></sc-for></div>
           </sc-if>
 
           <sc-if value="{{r.isRound}}" hint-placeholder-val="{{ false }}">
@@ -188,6 +191,14 @@ body{margin:0}
         <div style="color: var(--mut)">{{panel.callsTitle}}</div>
         <sc-for list="{{panel.calls}}" as="q" hint-placeholder-count="2"><button class="hov" onClick="{{q.go}}" style="display: block; width: 100%; min-height: 36px; padding: 6px 8px; margin: 0 -8px; box-sizing: content-box; font: 13px/1.45 'IBM Plex Mono', monospace; overflow-wrap: anywhere; border-radius: 5px">{{q.t}}</button></sc-for>
       </div>
+      </sc-if>
+      <sc-if value="{{panel.fns}}" hint-placeholder-val="{{ false }}">
+      <div style="padding: 12px 16px; font-size: 14px; line-height: 1.5">
+        <p style="margin: 0 0 8px; color: var(--mut)">A hidden call leaves a small link on its line. Calls that failed or have a note stay, unless you hide the function yourself. Press h to hide the current one.</p>
+        <button class="hov" onClick="{{panel.reveal}}" style="height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 5px; font-weight: 500">{{panel.revealText}}</button>
+        <sc-if value="{{panel.reset}}" hint-placeholder-val="{{ false }}"><button class="hov" onClick="{{panel.reset}}" style="height: 36px; padding: 0 12px; margin-left: 8px; border: 1px solid var(--line); border-radius: 5px; font-weight: 500">Undo my changes</button></sc-if>
+      </div>
+      <sc-for list="{{panel.fns}}" as="q" hint-placeholder-count="5"><button class="hov" onClick="{{q.go}}" aria-pressed="{{q.on}}" style="{{q.style}}"><span style="flex: 1; min-width: 0; overflow-wrap: anywhere">{{q.t}}</span><span style="flex: none; color: var(--mut)">{{q.n}}</span><span style="flex: none; width: 48px; text-align: right; font: 500 13px 'IBM Plex Sans', sans-serif">{{q.act}}</span></button></sc-for>
       </sc-if>
       <sc-if value="{{panel.full}}" hint-placeholder-val="{{ false }}"><pre style="margin: 0; padding: 14px 16px; font: 13px/1.6 'IBM Plex Mono', monospace; white-space: pre-wrap; overflow-wrap: anywhere">{{panel.full}}</pre></sc-if>
       <sc-for list="{{panel.lines}}" as="l" hint-placeholder-count="0"><div data-l="{{l.n}}" style="{{l.style}}"><span style="flex: none; width: 44px; padding-right: 10px; text-align: right; color: var(--mut)">{{l.n}}</span><div style="{{l.code}}"><sc-for list="{{l.toks}}" as="k" hint-placeholder-count="3"><sc-if value="{{k.go}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{k.go}}" title="{{k.tip}}" style="display: inline">{{k.t}}</button></sc-if><sc-if value="{{k.plain}}" hint-placeholder-val="{{ true }}"><span class="{{k.c}}">{{k.t}}</span></sc-if></sc-for></div></div></sc-for>
@@ -277,7 +288,7 @@ function prepare(T) {
   const code = {}; for (const f in T.files) code[f] = tokenize(T.files[f], T.refs[f]);
   const last = (s) => s.split('/').pop();
   const segsOf = {}; T.segs.forEach((s, i) => (segsOf[T.fns[s.fn].file] ||= []).push(i));
-  const old = T.notes && !T.notes.list, notes = { summary: (!old && T.notes && T.notes.summary) || null, functions: (old ? T.notes : T.notes && T.notes.functions) || {}, list: (!old && T.notes && T.notes.list) || [] };
+  const old = T.notes && !T.notes.list, notes = { summary: (!old && T.notes && T.notes.summary) || null, functions: (old ? T.notes : T.notes && T.notes.functions) || {}, list: (!old && T.notes && T.notes.list) || [], hide: (T.notes && !old && T.notes.hide) || [] };
   const byCall = T.nodes.map(() => []); notes.list.forEach((n) => byCall[n.call] && byCall[n.call].push(n));
   const top = (i) => { while (T.nodes[i].up >= 0) i = T.nodes[i].up; return i; }, setup = T.nodes.map((n, i) => top(i) !== main);
   // The run map: time runs left to right, depth goes down. Calls that overlap in time get rows of their own.
@@ -287,18 +298,20 @@ function prepare(T) {
     lanes[row].push([n.from, n.to]); if (map.length < 600) map.push({ i, row, l: ((n.from - m.from) / span) * 100, w: ((n.to - n.from + 1) / span) * 100 }); kids[i].forEach((k) => place(k, row + 1));
   };
   place(main, 0);
+  // A suggestion never hides a call that failed or has a note, in itself or below.
+  const keep = []; [...order].reverse().forEach((i) => { const n = T.nodes[i]; keep[i] = keep[i] || !!n.panic || n.out.some((v) => /^error\(/.test(v)) || byCall[i].length > 0; if (keep[i] && n.up >= 0) keep[n.up] = true; });
   const near = new Set(T.nodes.filter((n, i) => !setup[i]).map((n) => T.fns[n.fn].pkg));
-  return { T, near, kids, roots, main, same, order, depth, code, pk, last, segsOf, notes, byCall, setup, map, rows: lanes.length };
+  return { T, keep, near, kids, roots, main, same, order, depth, code, pk, last, segsOf, notes, byCall, setup, map, rows: lanes.length };
 }
 
 class Component extends DCLogic {
   constructor(props) {
     super(props);
-    this.state = { view: props.view || 'read', open: {}, folded: {}, iter: {}, all: {}, unf: {}, notes: true, skip: false, act: 0, sel: -1, q: '', hit: 0, panels: [], editor: 'hx', copied: false, w: 1320, error: '', tShut: {}, setup: false, flash: '', asked: false };
+    this.state = { view: props.view || 'read', open: {}, folded: {}, iter: {}, all: {}, unf: {}, notes: true, skip: false, act: 0, sel: -1, q: '', hit: 0, panels: [], editor: 'hx', copied: false, w: 1320, error: '', tShut: {}, setup: false, flash: '', asked: false, hid: {}, peek: {}, reveal: false };
     this.rootRef = (e) => { this.root = e; }; this.boxRef = (e) => { this.box = e; }; this.panelRef = (e) => { this.pbox = e; };
   }
   data() {
-    if (!this.M) { const T = this.loaded || (typeof window !== 'undefined' && window.CODETRACE_SAMPLE); if (T) { this.M = prepare(T); } }
+    if (!this.M) { const T = this.loaded || (typeof window !== 'undefined' && window.CODETRACE_SAMPLE); if (T) { this.M = prepare(T); this.state.hid = this.recall(T); } }
     return this.M;
   }
   componentDidMount() {
@@ -316,6 +329,24 @@ class Component extends DCLogic {
     return this.M.last(f.pkg) + '.' + f.name.replace(/(\.func\d+)+$/, f.defer ? ' (deferred)' : ' (inner)');
   }
   hue(i) { const M = this.M; return HUES[this.props.dark ? 'dark' : 'light'][M.pk.indexOf(M.T.fns[M.T.nodes[i].fn].pkg) % 8]; }
+  // What the reader hid or showed again is kept in this browser, by the trace's title.
+  recall(T) { try { return JSON.parse(localStorage.getItem('codetrace:' + T.title)) || {}; } catch (e) { return {}; } }
+  store(hid) { try { localStorage.setItem('codetrace:' + this.M.T.title, JSON.stringify(hid)); } catch (e) { /* not kept then */ } }
+  suggested(name) { return this.M.notes.hide.some((h) => h === name || (h.endsWith('.*') && name.startsWith(h.slice(0, -1)))); }
+  off(i, s) { const M = this.M, name = this.full(i), u = s.hid[name]; return i !== M.main && (u !== undefined ? u : !M.keep[i] && this.suggested(name)); }
+  hidden(i, s) { return !s.reveal && !s.peek[i] && this.off(i, s); }
+  // For every call: whether it or a caller of it is hidden.
+  gone(s) { const g = []; this.M.order.forEach((i) => { const u = this.M.T.nodes[i].up; g[i] = (u >= 0 && g[u]) || this.hidden(i, s); }); return g; }
+  // Changes what is hidden, and keeps the text above the pointer where it is.
+  setHidden(change, i) {
+    const s = { ...this.state, ...change }, g = this.gone(s), b = this.box, seen = []; let act = s.act; while (g[act] && this.M.T.nodes[act].up >= 0) act = this.M.T.nodes[act].up;
+    if (g[act]) act = this.M.main;
+    let e = b && ((i !== undefined && b.querySelector(`[data-at="${i}:head"]`)) || [...b.querySelectorAll('[data-at]')].find((x) => x.offsetTop >= b.scrollTop));
+    for (; e && seen.length < 4000; e = e.previousElementSibling) { const at = e.getAttribute('data-at'); if (at) seen.push([at, e.offsetTop - b.scrollTop]); }
+    if (change.hid) this.store(change.hid);
+    this.setState({ ...change, act }, () => setTimeout(() => { for (const [at, y] of seen) { const x = this.box && this.box.querySelector(`[data-at="${at}"]`); if (x) { this.box.scrollTop = x.offsetTop - y; return; } } }, 0));
+  }
+  hideFn(name, on, i) { const T = this.M.T, peek = { ...this.state.peek }; T.nodes.forEach((n, j) => { if (peek[j] && this.full(j) === name) delete peek[j]; }); this.setHidden({ hid: { ...this.state.hid, [name]: on }, peek, reveal: on ? false : this.state.reveal }, i); }
   isOpen(i) {
     const M = this.M, s = this.state;
     if (s.open[i] !== undefined) return s.open[i];
@@ -334,8 +365,9 @@ class Component extends DCLogic {
         if (!h.length) break; iter[n.up + ':' + l.line + ':' + lo] = k; lo = h[k]; hi = h[k + 1] ?? hi;
       }
     }
+    const peek = { ...this.state.peek }; for (let u = i; u >= 0; u = T.nodes[u].up) if (this.off(u, this.state)) peek[u] = true;
     const flash = i + ':' + (line || 'head');
-    this.setState({ open, all, iter, view: 'read', act: i, setup: this.state.setup || this.M.setup[i], flash }, () => setTimeout(() => {
+    this.setState({ open, all, iter, peek, view: 'read', act: i, setup: this.state.setup || this.M.setup[i], flash }, () => setTimeout(() => {
       const b = this.box; if (!b) return;
       const e = b.querySelector(`[data-at="${flash}"]`) || b.querySelector(`[data-n="${i}"]`); if (!e) return;
       const y = Math.max(0, e.offsetTop - (line ? 90 : 6)), calm = Math.abs(y - b.scrollTop) > 1600 || (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -391,6 +423,8 @@ class Component extends DCLogic {
         nameStyle: `font: 600 15px ${MONO}; color: ${c}; min-height: 28px; overflow-wrap: anywhere`, caret: `margin-right: 8px; transform: rotate(${open ? 90 : 0}deg)`,
         toggle: () => this.setState({ open: { ...this.state.open, [i]: !open } }), toDef: () => this.show({ file: f.file, line: f.line }),
         brief: open ? null : vt((this.args(i, 60) || 'no arguments') + (n.panic ? ' → panic' : res ? ' → ' + res : '')), note: s.notes && open && !told.has(n.fn) ? fnote || '' : '',
+        hide: i === M.main ? null : () => { if (this.off(i, this.state)) { const peek = { ...this.state.peek }; delete peek[i]; this.setHidden({ peek, reveal: false }, i); } else this.hideFn(this.full(i), true, i); },
+        hideText: this.off(i, s) ? 'Hide again' : 'Hide', hideTip: this.off(i, s) ? 'Hide this call again' : `Hide every call of ${this.full(i)} (h)`,
       });
       if (open && s.notes) told.add(n.fn);
       const tell = (L, round) => {
@@ -426,10 +460,14 @@ class Component extends DCLogic {
         isCode: true, at: i + ':' + L, ln: L, lnLabel: `Open ${f.file} at line ${L}`, toLine: () => this.show({ file: f.file, line: L }), toks: this.toks(code[L - 1], true),
         lnStyle: `flex: none; align-self: flex-start; width: ${small ? 34 : 48}px; padding-right: ${small ? 8 : 12}px; text-align: right; font: 13px/24px ${MONO}; color: var(--mut)`,
         codeStyle: `flex: 1; min-width: 0; padding: 0 12px 0 ${Math.max(0, tabs(L) - base) * 2 + 2}ch; text-indent: -2ch; font: ${small ? 13 : 14}px/24px ${MONO}; white-space: pre-wrap; overflow-wrap: anywhere${dim ? '; opacity: .62' : ''}`,
-        vals: vs.filter((x) => !dull(tidy(x[1]))).map(chip), fold: '', close: '',
+        vals: vs.filter((x) => !dull(tidy(x[1]))).map(chip), fold: '', close: '', hid: [],
       });
       const calls = (L, lo, hi) => {
-        const at = kids.filter((k) => T.nodes[k].line === L && T.nodes[k].at >= lo && T.nodes[k].at < hi); at.forEach((k) => used.add(k));
+        const all = kids.filter((k) => T.nodes[k].line === L && T.nodes[k].at >= lo && T.nodes[k].at < hi), at = all.filter((k) => !this.hidden(k, s)), host = rows[rows.length - 1]; all.forEach((k) => used.add(k));
+        if (host.isCode && at.length < all.length) {
+          const by = {}; all.filter((k) => this.hidden(k, s)).forEach((k) => (by[this.label(k)] ||= []).push(k));
+          host.hid = Object.entries(by).map(([name, ks]) => ({ t: '+ ' + name.replace(/^\w+\.(?=\w+\.)/, '') + (ks.length > 1 ? ` ×${ks.length}` : ''), go: () => { const peek = { ...this.state.peek }; ks.forEach((k) => { peek[k] = true; }); this.setState({ peek }); } }));
+        }
         const key = i + ':' + L, long = at.length > 5, many = long && !s.all[key];
         (many ? at.slice(0, 1) : at).forEach((k) => frame(k, rs));
         if (long) push(rs, 4, { isMore: true, moreText: many ? `Show ${at.length - 1} more calls from this line` : `Hide ${at.length - 1} of these calls`, more: () => this.setState({ all: { ...this.state.all, [key]: many } }) });
@@ -481,7 +519,7 @@ class Component extends DCLogic {
         }
       };
       body(f.line, f.end, n.from, n.to + 1);
-      kids.filter((k) => !used.has(k)).forEach((k) => frame(k, rs));
+      kids.filter((k) => !used.has(k) && !this.hidden(k, s)).forEach((k) => frame(k, rs));
       const caller = n.up >= 0 && T.fns[T.nodes[n.up].fn], df = [];
       n.in.forEach((v, j) => { if (n.post[j] !== undefined) diff(tidy(v), tidy(n.post[j]), f.params[j], df); });
       push(rs, 9, {
@@ -504,19 +542,25 @@ class Component extends DCLogic {
       rootStyle: `height: ${this.props.h || '100vh'}; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-family: 'IBM Plex Sans', sans-serif; font-size: 16px; overflow: hidden`,
       headStyle: `flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: ${small ? '8px' : '10px 20px'}; padding: ${small ? '10px 12px' : '12px 20px'}; border-bottom: 1px solid var(--line)`,
       barStyle: `flex: none; display: flex; align-items: center; gap: ${small ? '0' : '4px 6px'}; padding: ${small ? '4px 6px' : '6px 20px'}; ${small ? 'overflow-x: auto; white-space: nowrap' : 'flex-wrap: wrap'}; border-bottom: 1px solid var(--line); background: var(--side); font-size: 14px`,
-      error: s.error, rows: [], tree: [], outline: [], crumbs: [], pkgs: [], panel: null, isRead: s.view === 'read', isCalls: s.view === 'calls', title: 'Loading trace', summary: '', check: '', map: null, intro: null, treeHead: false, openLabel: small ? 'Open' : 'Open trace', findStyle: small ? 'flex: 1 1 110px; min-width: 0;' : 'flex: 1 1 170px; max-width: 250px; min-width: 0;',
+      error: s.error, rows: [], tree: [], outline: [], crumbs: [], pkgs: [], panel: null, isRead: s.view === 'read', isCalls: s.view === 'calls', title: 'Loading trace', summary: '', check: '', map: null, intro: null, treeHead: false, hiddenText: '', toHidden: null, openLabel: small ? 'Open' : 'Open trace', findStyle: small ? 'flex: 1 1 110px; min-width: 0;' : 'flex: 1 1 170px; max-width: 250px; min-width: 0;',
     };
     if (!M) return base;
     const T = M.T, tab = (on) => `min-height: 42px; padding: 0 ${small ? 10 : 16}px; font-size: 14px; font-weight: 600; background: ${on ? 'var(--ink)' : 'transparent'}; color: ${on ? 'var(--bg)' : 'var(--ink)'}`;
     const bad = T.check.mismatches.length, live = s.view === 'read';
     const q = s.q.trim().toLowerCase();
     const hits = q ? M.order.filter((i) => (this.label(i) + ' ' + this.args(i, 9999) + ' ' + this.outs(i, 9999)).toLowerCase().includes(q)) : [];
-    const line = M.order.filter((i) => s.setup || !M.setup[i]), step = (d) => () => this.go(line[Math.min(line.length - 1, Math.max(0, line.indexOf(s.act) + d))]);
+    const gone = this.gone(s), line = M.order.filter((i) => !gone[i] && (s.setup || !M.setup[i])), step = (d) => () => this.go(line[Math.min(line.length - 1, Math.max(0, line.indexOf(s.act) + d))]);
     const chain = []; for (let u = s.act; u >= 0; u = T.nodes[u].up) chain.unshift(u);
     const crumbs = chain.slice(small || (s.panels.length && s.w < 1500) ? -2 : -4);
     const p = s.panels[s.panels.length - 1];
     let panel = null;
-    if (p) {
+    const names = {}; M.order.forEach((i) => { if (i !== M.main && (s.setup || !M.setup[i])) { const e = (names[this.full(i)] ||= { n: 0, off: false, i }); e.n++; e.off = e.off || this.off(i, s); } });
+    const offs = Object.values(names).filter((e) => e.off).length;
+    if (p && p.hiding) {
+      const row = ([t, e]) => ({ t, n: e.n + '×', on: e.off, act: e.off ? 'Show' : 'Hide', go: () => this.hideFn(t, !e.off), style: `display: flex; gap: 10px; align-items: baseline; width: 100%; min-height: 34px; padding: 6px 16px; font: 13px/1.45 ${MONO}; color: ${e.off ? 'var(--mut)' : 'var(--ink)'}; text-decoration: none` });
+      panel = { title: 'Hide functions', sig: '', url: '', full: '', file: '', lines: [], calls: null, fns: Object.entries(names).sort((a, b) => b[1].off - a[1].off || b[1].n - a[1].n).map(row),
+        revealText: s.reveal ? 'Hide them again' : 'Show all for now', reveal: () => this.setHidden({ reveal: !s.reveal, peek: {} }), reset: Object.keys(s.hid).length ? () => this.setHidden({ hid: {}, peek: {} }) : null };
+    } else if (p) {
       panel = { title: p.file ? `${p.file}:${p.line}` : p.name, sig: p.sig || '', url: p.url || '', full: p.full || '', file: p.file || '', lines: [], calls: null, callsTitle: '' };
       if (p.file) {
         panel.lines = M.code[p.file].map((l, i) => ({ n: i + 1, toks: this.toks(l, false), style: `display: flex; font: 13px/22px ${MONO}; background: ${i + 1 === p.line ? 'var(--chip)' : 'transparent'}; box-shadow: ${i + 1 === p.line ? 'inset 0 0 0 1px var(--mut)' : 'none'}`, code: 'flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 12px' }));
@@ -527,7 +571,7 @@ class Component extends DCLogic {
     }
     const cmd = p && p.file ? { hx: `hx ${T.root}/${p.file}:${p.line}`, code: `code -g ${T.root}/${p.file}:${p.line}`, goland: `goland --line ${p.line} ${T.root}/${p.file}` }[s.editor] : '';
     const actHue = this.hue(s.act), actName = this.label(s.act), row = small ? 7 : 10;
-    const map = live && M.map.length > 1 ? M.map.map((g) => { const c = this.hue(g.i), on = chain.includes(g.i), bad = !!T.nodes[g.i].panic; return { go: () => this.go(g.i), tip: this.label(g.i), style: `position: absolute; left: ${g.l}%; width: max(2px, calc(${g.w}% - 1px)); top: ${g.row * row}px; height: ${row - 1}px; background: ${bad ? 'var(--bad)' : on ? c : mix(c, 48)}; border-radius: 1px` }; }) : null;
+    const map = live && M.map.length > 1 ? M.map.filter((g) => !gone[g.i]).map((g) => { const c = this.hue(g.i), on = chain.includes(g.i), bad = !!T.nodes[g.i].panic; return { go: () => this.go(g.i), tip: this.label(g.i), style: `position: absolute; left: ${g.l}%; width: max(2px, calc(${g.w}% - 1px)); top: ${g.row * row}px; height: ${row - 1}px; background: ${bad ? 'var(--bad)' : on ? c : mix(c, 48)}; border-radius: 1px` }; }) : null;
     const risks = M.notes.list.filter((n) => n.kind === 'risk');
     const intro = s.notes && (M.notes.summary || risks.length) ? {
       style: `display: flex; flex-wrap: wrap; gap: 14px 40px; padding: ${small ? '14px 14px 12px' : '20px 24px 16px'}; border-bottom: 1px solid var(--line)`, parts: M.notes.summary ? this.parts(M.notes.summary) : [],
@@ -536,7 +580,7 @@ class Component extends DCLogic {
     const tree = [];
     if (s.view === 'calls') {
       const walk = (i, outer) => {
-        const c = this.hue(i), rs = [...outer, c], n = T.nodes[i], shut = s.tShut[i] ?? !!s.folded[T.fns[n.fn].pkg], has = M.kids[i].length > 0, out = this.outs(i, 80);
+        const c = this.hue(i), rs = [...outer, c], n = T.nodes[i], shut = s.tShut[i] ?? !!s.folded[T.fns[n.fn].pkg], has = M.kids[i].some((k) => !gone[k]), out = this.outs(i, 80);
         tree.push({
           rails: rs.map((x, j) => `flex: none; width: ${j === rs.length - 1 ? 5 : 1}px; margin-left: ${small ? (j ? 6 : 8) : (j ? 13 : 16)}px; background: ${j === rs.length - 1 ? x : mix(x, 55)}`),
           style: `display: flex; align-items: stretch; background: ${s.sel === i ? mix(c, 14) : 'transparent'}`, name: this.label(i), nameStyle: `font: 600 14px ${MONO}; color: ${c}`,
@@ -549,9 +593,9 @@ class Component extends DCLogic {
           caretBox: `flex: none; width: 34px; display: grid; place-items: center; color: var(--mut); visibility: ${has ? 'visible' : 'hidden'}`, caret: `transform: rotate(${shut ? 0 : 90}deg)`,
           pick: () => { const f = T.fns[n.fn]; this.setState({ sel: i, panels: [] }, () => this.show({ file: f.file, line: f.line })); }, read: () => this.go(i),
         });
-        if (!shut) M.kids[i].forEach((k) => walk(k, rs));
+        if (!shut) M.kids[i].filter((k) => !gone[k]).forEach((k) => walk(k, rs));
       };
-      M.roots.forEach((r) => walk(r, []));
+      M.roots.filter((r) => !gone[r]).forEach((r) => walk(r, []));
     }
     return {
       ...base, title: T.title, summary: `${T.nodes.filter((n, i) => s.setup || !M.setup[i]).length} calls`, map, intro, treeHead: !live && !small,
@@ -563,17 +607,18 @@ class Component extends DCLogic {
       crumbStyle: `flex: none; display: flex; align-items: center; gap: 4px; min-height: 42px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); font-size: 13px; background: ${mix(actHue, 9)}`,
       ask: () => copy(`In ${T.title}, look at call #${s.act} (${actName}). Run "codetrace show ${s.act}" to see what it did, then answer: `, () => { this.setState({ asked: true }); setTimeout(() => this.setState({ asked: false }), 1600); }),
       askText: s.asked ? 'Copied' : 'Copy for Claude', askStyle: small ? 'display: none' : 'flex: none; height: 32px; padding: 0 12px; border-radius: 5px; font-size: 13px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--line)',
-      onKey: (e) => { if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey || !live) return; if (e.key === 'j') step(1)(); if (e.key === 'k') step(-1)(); },
+      onKey: (e) => { if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey || !live) return; if (e.key === 'j') step(1)(); if (e.key === 'k') step(-1)(); if (e.key === 'h' && s.act !== M.main) this.hideFn(this.full(s.act), true, s.act); },
       toRead: () => this.go(s.sel >= 0 ? s.sel : s.act), toCalls: () => this.setState({ view: 'calls', sel: s.act }), readTab: tab(live), callsTab: tab(!live),
       query: s.q, onFind: (e) => this.setState({ q: e.target.value, hit: -1 }), found: q ? (hits.length ? (s.hit >= 0 ? `${s.hit + 1} of ${hits.length}` : `${hits.length} found`) : 'none') : '',
       onFindKey: (e) => { if (e.key === 'Enter' && hits.length) { const h = ((s.hit ?? -1) + (e.shiftKey ? -1 : 1) + hits.length) % hits.length; this.setState({ hit: h }); this.go(hits[h]); } },
       onFile: (e) => {
         const f = e.target.files[0]; if (!f) return;
-        f.text().then((t) => { const d = JSON.parse(t); if (![1, 2].includes(d.version) || !Array.isArray(d.nodes) || !d.nodes.length) throw 0; const m = prepare(d); this.loaded = d; this.M = m; this.setState({ error: '', open: {}, iter: {}, all: {}, unf: {}, tShut: {}, folded: {}, panels: [], sel: -1, act: m.main, q: '', setup: false }); })
+        f.text().then((t) => { const d = JSON.parse(t); if (![1, 2].includes(d.version) || !Array.isArray(d.nodes) || !d.nodes.length) throw 0; const m = prepare(d); this.loaded = d; this.M = m; this.setState({ error: '', open: {}, iter: {}, all: {}, unf: {}, tShut: {}, folded: {}, panels: [], sel: -1, act: m.main, q: '', setup: false, hid: this.recall(d), peek: {}, reveal: false }); })
           .catch(() => this.setState({ error: `${f.name} isn't a trace this viewer can read. Record one with codetrace record.` }));
         e.target.value = '';
       },
       pkgs: M.pk.map((k, i) => { const c = HUES[dark ? 'dark' : 'light'][i % 8], off = !!s.folded[k]; return { name: M.last(k), near: s.setup || M.near.has(k), shown: !off, hint: off ? 'Unfold this package' : 'Fold this package', toggle: () => { const open = { ...s.open }; T.nodes.forEach((n, j) => { if (T.fns[n.fn].pkg === k) delete open[j]; }); this.setState({ open, folded: { ...s.folded, [k]: !off } }); }, style: `flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 10px; border-radius: 5px; font-weight: 500; color: ${off ? 'var(--mut)' : 'var(--ink)'}; text-decoration: ${off ? 'line-through' : 'none'}`, dot: `width: 12px; height: 12px; border-radius: 3px; background: ${off ? 'transparent' : c}; box-shadow: inset 0 0 0 2px ${c}` }; }).filter((p) => p.near),
+      toHidden: () => (p && p.hiding ? this.setState({ panels: [] }) : this.show({ hiding: true, name: 'Hide functions' })), hiddenText: s.reveal ? 'Hidden calls shown' : offs ? `${offs} ${offs === 1 ? 'function' : 'functions'} hidden` : 'Hide functions',
       notesOn: s.notes, flipNotes: () => this.setState({ notes: !s.notes }), skipOn: s.skip, flipSkip: () => this.setState({ skip: !s.skip, unf: {} }),
       showOutline: live && s.w > 1000,
       outline: live && s.w > 1000 ? line.reduce((o, i) => {
