@@ -2,4 +2,6 @@ trace.json
 trace.html
 *.trace.json
 *.trace.html
+review.json
+review.html
 /local/

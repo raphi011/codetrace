@@ -1,54 +1,141 @@
 # codetrace
 
-Records what one Go test really did, lets an agent explain it with checked notes, and shows it as one readable page. Your repository is never modified, and the page loads nothing from the network.
+Records what one test really did, lets an agent explain it with checked notes, and shows it as one readable page. Your repository is never modified, and the page loads nothing from the network.
 
     cd tool && go install . && cd ..
     codetrace record -dir shop -pkg ./api -run TestCreateOrder -title "POST /orders"
     codetrace annotate notes.json
     codetrace view
 
+Go, Java and Kotlin are built in, and the build file tells the language. Another one needs an adapter, a program named `codetrace-lang-NAME` in your PATH, and `record -lang NAME`. [tool/ADAPTERS.md](tool/ADAPTERS.md) describes what it has to write.
+
 In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.gitignore`: they hold your source and real values.
 
 | Command | What it does |
 |---|---|
-| `record -run TestName` | runs the test twice, once for Go's coverage counts and once recorded, and compares them |
+| `record -run TestName` | runs the test twice, once for the language's own coverage and once recorded, and compares them |
 | `view` | writes and opens the page |
+| `serve` | all recordings and reviews of a folder as a list, each with a chat, see below |
 | `outline`, `show ID` | the trace as text, for an agent or the terminal |
 | `annotate FILE` | checks notes against the recording and adds the valid ones |
 | `notes` | lists the notes, `annotate -drop ID` removes one |
-| `guide` | the note format |
+| `guide` | the skill for agents, `guide notes` one part of it |
+| `review` | findings about the code that were run, see below |
 
 `codetrace outline` lists only the focus of a trace that has one; `outline -all` lists every call.
 
-If the notes have a story, the page opens on it: a guided tour in short steps, with the lines each one talks about beside it. Go on with the arrow keys, open any of the code in **Read**, and come back with **Back to story**. `codetrace guide` tells an agent how to write one.
+If the notes have a story, the page opens on it: a guided tour in short steps, with the lines each one talks about beside it. Go on with the arrow keys, open any of the code in **Read**, and come back with **Back to story**. The links at the edges of a snippet show ten more lines above or below it. What isn't part of the call is marked as context. `codetrace guide` tells an agent how to write one.
 
+The page and `outline` name the commit that was checked out, and say when the traced directory had uncommitted changes, because then the commit alone isn't what ran.
+
+## Reviews
+A finding is a story of its own, and codetrace only takes it when a recording shows what it claims:
+
+    codetrace review start -dir shop -title "Review of the shop"
+    codetrace review run stock-leak -run TestStockComesBack -pkg ./orders -add tool/testdata/review/leak/add -fix tool/testdata/review/leak/fix
+    codetrace review add tool/testdata/review/leak.json
+    codetrace review view
+
+`run` copies the repository without ignored files, adds the test from `-add` and records it three times, then again with the files from `-fix`, each time in a fresh copy. `add` checks the claim: what was recorded, what was expected, and with a fix that the same call now gives it and the test passes. An improvement must also show a result that stayed the same. The same call is found in another run by its arguments, and its receiver may differ. `"ignore": ["requestID"]` in a finding lets a field differ too, unless it is what was measured. The list and the page tell the reader, and name what wasn't found again in which run. `tool/testdata/review` has two complete findings.
+
+The page opens on all findings, with what isn't proven apart from them. Each one has a page with the reviewer's words on one side and what was measured on the other, the fix and the test that was added, and then its story. **Read** and **Call tree** switch between the code as it is and with the fix, and mark what isn't in the repository. `[` and `]` go to the previous and next finding, `Escape` and the browser's back to all of them.
+
+The list and the page tell what was measured from what the reviewer says. They also say who expected it, a line of the repository or only the reviewer, what an added test does besides testing, how often a finding was run, and whether the code has changed since. `codetrace review verify` runs all proofs again.
+
+A review file from someone else can be made up, results and recordings too. So the list, the page and the chat say "not checked here" for each finding that this machine didn't run as it is in the file. `run` and `verify` note what they ran in the user's cache, next to `functions.json`. `verify` checks such a review by running the tests in it, which are programs that can do all that you can. It first tells what it would run: the code, the test, the options, the adapter and the files it adds. Read those first, then answer its question, or give `-yes` in a script. What the page shows of a test or a fix is always worked out from what would run.
+
+A review holds your source, real values and the names of uncommitted files. Add `review.json` and `review.html` to `.gitignore`.
+
+## The skill
+`tool/skill` is a skill for coding agents: recording, notes, stories and reviews. `codetrace guide` prints the same files. To have it in every repository, link it once, for Claude Code with
+
+    ln -s "$PWD/tool/skill" ~/.claude/skills/codetrace
+
+## Reading the page
 Arguments and results are in the **Values** panel beside the code, which follows the call you are reading.
 
 The agent's notes also say which functions are noise, such as id parsing, and the page hides their calls. Hover a call and press **Hide**, or press `h`, to hide more; **Options** lists every function. A hidden call leaves a small link on its line. Your choices stay in the browser.
 
-Press `Ctrl K` or `/` to find a call, a value or an action, and `n` to go on to the next match. `j` and `k` step through the calls, `b` goes back to where you jumped from. The timeline shows the calls in the order of events: scroll to zoom, drag to move.
+Press `Ctrl K` or `/` to find a call, a value or an action, and `n` to go on to the next match. `j` and `k` step through the calls, `b` goes back to where you jumped from. The browser's back and forward do the same for every click, with the panel and the scroll position, and the address can be reloaded or copied: it holds numbers, no code or values. Calls you step through quickly are one step back. The timeline shows the calls in the order of events: scroll to zoom, drag to move.
+
+`z` lets the part of the page that has the focus fill the window, or else the one under the pointer. So does the button in its corner. `Escape` puts it back. It closes by itself when a click leads to something it can't show.
+
+The button with an editor's name opens the line there, and the arrow beside it lists the editors that `view` found on this machine. A page can only follow links, so VS Code, VSCodium, Cursor, Windsurf and Zed open directly. For the others, such as Helix, Vim and the JetBrains ones, it copies the command. Under `codetrace serve` all of them open directly, those for the terminal in a new window. When a file wasn't as recorded at the time the page was made, the button says so first. The page names your editors and has a checksum of each file that is still as recorded, which you may want to know before you pass it on.
 
 Notes on functions are kept in your user cache folder and reused until the function's source changes. Set `CODETRACE_CACHE` to use another file.
 
 In a large module, `record -skip REGEXP` leaves out files such as test helpers, and `record -focus api.server.Create` opens the page on that call. Work that older goroutines did while it ran is shown inside it, marked as background: it was placed by time, so it isn't proven to belong to the call.
 
+A run of the test is stopped after 10 minutes, with the build that runs it. `record -timeout 30m` allows more. What it did until then is recorded, and the page says that it was stopped. The test runs twice, each time with this limit.
+
 `record -redact 'iban|token'` hides matching field and variable names. Values inside other strings are not caught, so use test data.
+
+## Ask an agent
+    codetrace serve
+    codetrace serve -t review.json
+
+The first lists the recordings and reviews in this folder and four levels below, the newest first, with what is in them and whether the code has changed since. Type to filter, and use the arrow keys and `Enter`. `serve FOLDER` or several files list those instead. Files are recognised by what is in them, if their name ends in `.json`. Links and folders such as `node_modules`, `vendor` and `build` are left out. What can't be opened is listed apart, with the reason and mostly the command that records it again. A new recording is there when you open the list again.
+
+`-t FILE` opens one directly. The books button in the top bar leads to the list, and `Ctrl K` to the other recordings. The browser's back returns to where you were in each.
+
+Each page has a chat that asks Claude Code (`claude`), which has to be installed and logged in. Select code with the mouse, or with `s` and shift with the arrows, and press `c` to ask about it. Without a selection `c` takes the current call or step. Values, notes, rounds of a loop, functions and packages have a small button for the same. In a review so do a finding, what was measured, a change and each changed line, and the agent is told which words are the reviewer's. Places and calls in an answer lead to the code, and the browser's back returns to where you were, with the chat still open.
+
+A question sends the call tree or the list of findings, what you added and what the agent reads to the agent's provider. Claude Code also sends your git user name, the branch, the status and the last commits. Nothing is sent before you ask. The agent can read secrets in the project, such as a `.env` file, even if you recorded with `-redact`. `.git` is closed to Claude Code and Antigravity, as it can hold passwords. A conversation is about one recording: it ends when you go to another one or reload the page, so open the other one in a new tab to keep it; the agents keep their own history on this machine.
+
+Claude Code has three tools that read files in the traced folder, and codetrace's own for the recordings. Hooks, MCP servers and settings, yours and the project's, are off. The other agents can do more, so you have to ask for them, as in `-agents claude,agy`:
+
+- **Antigravity** (`agy`) runs the hooks and MCP servers of the folder it is started in. So it starts in an empty one, and reads the project only through codetrace. Writing, commands and opening web pages are denied. It can still search the web, and so send out what it has read, and your own hooks, plugins, rules and MCP servers for it load.
+- **Codex** (`codex`) reads by running commands in its read-only sandbox, which can see files outside the project. This follows its documentation and is untested, and so is what a project can make it do.
+
+Agents may read the folder that was recorded, for each recording its own, and only if it is in the repository where you started the command, or in that folder if there is no repository. Others in the list can be read, but have no chat and no editors, and say why. For one of those, start the command in its project, or name the folder with `-t FILE -dir FOLDER`, also if the source has moved. Your home folder and `/` are refused. If files have changed since the recording, the chat names them and tells the agent. After a new recording, reload the page.
+
+The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The agents and all they started end with it, also when it is killed. On macOS a program that left the agent's process group stays, and on Windows an agent can. Its address holds a random key, so don't share it: whoever has it can ask the agent and open your editors. A page from `codetrace view` has no chat.
+
+## Java and Kotlin
+    codetrace record -run CheckoutTest.pays
+    codetrace record -pkg :core -run 'a cart describes itself'
+
+`-run` takes `TestClass`, `TestClass.method` or a method. Kotest has no methods, so give the class. `-pkg` names a module: `:core` for Gradle, `core` for Maven. The project's wrapper is used, or else `gradle` or `mvn` from your PATH.
+
+- An agent records the test while it runs, and a second run under JaCoCo checks it. JaCoCo only tells whether a line ran. It is fetched once from Maven Central, or from the mirror in `CODETRACE_MAVEN`, into your user cache folder. Without it nothing is checked.
+- Gradle builds into the user cache folder, and your project stays as it is, also with a `buildSrc` or included builds. Only a build script that works with a fixed path instead of `layout.buildDirectory` still writes there. Maven has no such switch, so it writes to `target/` as always.
+- Calls to an `inline` function aren't shown, but a lambda passed to one is shown as part of the code around it. Field initializers aren't recorded.
+- A coroutine started with `withContext` or `async` is shown as work of its own, below the call that started it.
+- A test records a function's first 1000 calls. Later ones and all they call are counted, not recorded: the numbers stay true, and `show`, the call tree and the page say at the line how many are missing. Leave out hot files with `-skip` to see more of the rest.
+- Where the compiled code doesn't tell the rounds of two nested loops apart, which a `break` or `continue` out of a `try` with `finally` can cause, the rounds aren't recorded, and the page names the loop.
+- Recording slows threads down, so it can bring out a race that the test rarely shows on its own.
+- When a test handles very much, later values are cut to a few words. A recording stops at 500 MB and names the largest functions.
+- The lambda of a `sortedBy` runs for both sides of a comparison, and is shown as two calls.
+- `-redact` also covers accessors such as `getToken` and functions with a matching name. It doesn't cover the text of exceptions or a secret under another name. When `-redact` is given, what the test prints is held back.
+- When the test passes alone and fails while it is recorded, `record` and the page say so.
+- After a change to `tool/jvm/src`, run `tool/jvm/build.sh`: the agent in the binary is built from it.
 
 ## Limits
 - Works on tests, not on a running server yet.
+- How sure a recording is depends on the coverage tool. Go's counts, another may only tell what ran, and without one nothing is checked. The page says which it was.
+- What follows about goroutines and cgo is about Go.
 - Only calls into your module are recorded. Generated files and files that use cgo are skipped.
 - `go f(x)` from the same line is matched by order, `go func() {...}()` is exact.
 - Large values are cut and marked with `…`. Of a library's struct only the name, identifying strings and what it carries of your module are recorded, such as the message in a `connect.Request`.
 - The order between goroutines is the order events were logged.
+- A finding is proven for the test that was run, not for every input. How bad it is and what was expected without a source are the reviewer's judgement.
+- The copy for a review has no `.git` and no ignored files, a build that needs them wants `-with` or fails. Only environment variables that programs and builds need are passed on.
+- The copy isn't a sandbox. A test that names an absolute path, or keeps files in your home directory, reaches them.
+- A test can still make the code look bad: with mocks, a strange setup or files outside of the copy. The review shows its source, and names what it can see in Go. Numbers written as words aren't checked.
 - The checker proves the values in a fact or a story, not the wording. Reasons and possible problems are the agent's opinion.
 - If a test behaves differently from run to run, the coverage comparison can report a mismatch.
 
-Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once.
+Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once, `testdata/toy` an adapter for a language that doesn't exist. The tests of `testdata/jvm-*` need JDK 21 with Maven and Gradle, and those of the page need Node and `pnpm install` in `tool/viewer`. They are skipped without.
 
 The viewer is a Svelte app in `tool/viewer`, built into the one file `dist/index.html`, which is checked in so that `go install` needs no Node. To work on it:
 
     cd tool/viewer && pnpm install
-    TRACE=/path/to/trace.json pnpm dev
+    TRACE=/path/to/trace.html pnpm dev
     pnpm check && pnpm build
 
-Includes Svelte, Bits UI and virtua (MIT), Lucide (ISC) and IBM Plex (SIL Open Font License 1.1).
+The tests fail when `dist/index.html` is older than its source. `test/page.ts` prints what the page says of a trace, for the tests in `tool`.
+
+## Works of others
+The page contains Svelte, Bits UI, virtua, Tailwind CSS and smaller packages (MIT), Lucide (ISC) and IBM Plex (SIL Open Font License 1.1). [tool/viewer/dist/THIRD-PARTY-NOTICES.txt](tool/viewer/dist/THIRD-PARTY-NOTICES.txt) names all with their licences. `pnpm build` writes it from what is really in the page, and stops at a package without a licence.
+
+`tool/jvm/agent.jar` contains ASM (BSD-3-Clause), see [tool/jvm/LICENSE-ASM.txt](tool/jvm/LICENSE-ASM.txt). JaCoCo (Eclipse Public License 2.0) isn't part of codetrace: the first recording of Java or Kotlin downloads it from Maven Central, to check against.
