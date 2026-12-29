@@ -87,7 +87,7 @@ func emit(e ev) {
 			}
 			pos := ""
 			if len(ls) > 1 {
-				pos = strings.Fields(strings.TrimSpace(ls[1]))[0]
+				pos, _ = inModule(strings.Fields(strings.TrimSpace(ls[1]))[0])
 			}
 			for k, p := range pend {
 				if p.g == pg && p.pos == pos {
@@ -106,6 +106,14 @@ func emit(e ev) {
 	w.Flush()
 }
 
+// inModule cuts the module's directory off a file's path, or with -trimpath its import path.
+func inModule(file string) (string, bool) {
+	if rel, ok := strings.CutPrefix(file, dir+"/"); ok {
+		return rel, true
+	}
+	return strings.CutPrefix(file, mod+"/")
+}
+
 // frames returns module call sites, and the library function in between, if any.
 func frames(skip int) (cs []string, via string, panicked bool) {
 	pc := make([]uintptr, 64)
@@ -115,8 +123,8 @@ func frames(skip int) (cs []string, via string, panicked bool) {
 		if first && f.Function == "runtime.gopanic" {
 			panicked = true
 		}
-		if strings.HasPrefix(f.File, dir+"/") && !strings.Contains(f.File, "/zztrace/") {
-			cs = append(cs, f.File[len(dir)+1:]+":"+strconv.Itoa(f.Line))
+		if rel, ok := inModule(f.File); ok && !strings.HasPrefix(rel, "zztrace/") {
+			cs = append(cs, rel+":"+strconv.Itoa(f.Line))
 		} else if len(cs) == 0 && !strings.HasPrefix(f.Function, "runtime.") {
 			via = f.Function
 		}
@@ -160,7 +168,7 @@ func Go(line int, pos string, joined bool) int {
 	toks++
 	t := toks
 	if !joined {
-		pend = append(pend, pending{t, g, dir + "/" + pos})
+		pend = append(pend, pending{t, g, pos})
 	}
 	mu.Unlock()
 	emit(ev{K: "g", ID: line, Tok: t})
@@ -299,9 +307,18 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 			b.WriteString(time.Duration(v.Int()).String())
 			return
 		}
-		fmt.Fprint(b, v.Int())
+		b.WriteString(strconv.FormatInt(v.Int(), 10))
+	// Not fmt.Fprint: it calls a type's own String, which is traced and would come back here.
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32:
+		b.WriteString(strconv.FormatInt(v.Int(), 10))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		b.WriteString(strconv.FormatUint(v.Uint(), 10))
+	case reflect.Bool:
+		b.WriteString(strconv.FormatBool(v.Bool()))
+	case reflect.Float32, reflect.Float64:
+		b.WriteString(strconv.FormatFloat(v.Float(), 'g', -1, t.Bits()))
 	default:
-		fmt.Fprint(b, v)
+		fmt.Fprint(b, v.Complex())
 	}
 }
 

@@ -269,7 +269,7 @@ function prepare(T) {
   const kids = T.nodes.map(() => []), roots = [], pk = [];
   T.nodes.forEach((n, i) => { (n.up < 0 ? roots : kids[n.up]).push(i); const p = T.fns[n.fn].pkg; if (!pk.includes(p)) pk.push(p); });
   kids.forEach((k) => k.sort((a, b) => T.nodes[a].at - T.nodes[b].at));
-  const main = roots.reduce((a, b) => (T.nodes[b].to - T.nodes[b].from > T.nodes[a].to - T.nodes[a].from ? b : a), roots[0]);
+  const named = T.nodes.findIndex((n) => n.main), main = named >= 0 ? named : roots.reduce((a, b) => (T.nodes[b].to - T.nodes[b].from > T.nodes[a].to - T.nodes[a].from ? b : a), roots[0]);
   const sig = (i) => T.nodes[i].fn + '(' + [...new Set(T.nodes[i].segs.map((s) => s[0]))].join() + (T.nodes[i].panic ? '!' : '') + kids[i].map(sig).join('') + ')';
   const order = []; const walk = (i) => { order.push(i); kids[i].forEach(walk); }; roots.forEach(walk);
   const seen = new Set(), same = []; order.forEach((i) => { const s = sig(i); same[i] = seen.has(s); seen.add(s); });
@@ -358,7 +358,7 @@ class Component extends DCLogic {
   }
   tag(i) {
     const n = this.M.T.nodes[i], f = this.M.T.fns[n.fn];
-    return n.panic ? 'panicked' : n.go ? 'own goroutine, runs in parallel' : f.defer ? 'runs on the way out' : n.via ? 'called by ' + n.via.replace(/^.*\//, '') : '';
+    return n.panic ? 'panicked' : n.bg ? 'background goroutine, ran meanwhile' : n.go ? 'own goroutine, runs in parallel' : f.defer ? 'runs on the way out' : n.via ? 'called by ' + n.via.replace(/^.*\//, '') : '';
   }
   args(i, max) {
     const n = this.M.T.nodes[i], f = this.M.T.fns[n.fn];
@@ -535,7 +535,7 @@ class Component extends DCLogic {
         tree.push({
           rails: rs.map((x, j) => `flex: none; width: ${j === rs.length - 1 ? 5 : 1}px; margin-left: ${small ? (j ? 6 : 8) : (j ? 13 : 16)}px; background: ${j === rs.length - 1 ? x : mix(x, 55)}`),
           style: `display: flex; align-items: stretch; background: ${s.sel === i ? mix(c, 14) : 'transparent'}`, name: this.label(i), nameStyle: `font: 600 14px ${MONO}; color: ${c}`,
-          tag: [n.go ? 'in parallel' : '', M.byCall[i].some((x) => x.kind === 'risk') ? 'possible problem' : ''].filter(Boolean).join(', '), tagStyle: `font-size: 13px; color: ${M.byCall[i].some((x) => x.kind === 'risk') ? 'var(--warn)' : 'var(--mut)'}`,
+          tag: [n.bg ? 'in the background' : n.go ? 'in parallel' : '', M.byCall[i].some((x) => x.kind === 'risk') ? 'possible problem' : ''].filter(Boolean).join(', '), tagStyle: `font-size: 13px; color: ${M.byCall[i].some((x) => x.kind === 'risk') ? 'var(--warn)' : 'var(--mut)'}`,
           args: vt(this.args(i, 60)), out: n.panic ? 'panicked' : (small && out ? '→ ' : '') + out, readLabel: 'Read from ' + this.label(i),
           cells: `flex: 1; min-width: 0; display: flex; align-items: center; min-height: 36px; padding: ${small ? '5px 0' : '0'}; ${small ? 'flex-wrap: wrap' : ''}`,
           nameCell: small ? 'flex: 1 1 100%' : `flex: 0 0 ${Math.max(160, 366 - M.depth[i] * 14)}px; padding-right: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`, argCell: `flex: 1 1 ${small ? '100%' : '0'}; min-width: 0; font: 13px/1.5 ${MONO}; padding-right: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`,
@@ -550,7 +550,7 @@ class Component extends DCLogic {
     }
     return {
       ...base, title: T.title, summary: `${T.nodes.length} calls`, map, intro, treeHead: !live && !small,
-      check: bad ? 'Recording is incomplete' : 'Recording is complete', checkIcon: bad ? 'M2 2l8 8M10 2l-8 8' : 'M2 6.5L5 9.500L10.500 3',
+      check: bad ? `${bad} of ${T.check.blocks} counts differ from Go's coverage` : 'Recording is complete', checkIcon: bad ? 'M2 2l8 8M10 2l-8 8' : 'M2 6.5L5 9.500L10.500 3',
       checkTip: bad ? `${bad} of ${T.check.blocks} code blocks don't match Go's own coverage counts: ${T.check.mismatches.slice(0, 5).join('; ')}` : `All ${T.check.blocks} code blocks match Go's own coverage counts`,
       checkStyle: `margin-left: 8px; font-weight: 500; white-space: nowrap; color: ${bad ? 'var(--bad)' : 'var(--ink)'}`,
       mapStyle: `flex: none; height: ${Math.min(M.rows, 12) * row}px; padding: 6px ${small ? 12 : 20}px; border-bottom: 1px solid var(--line); overflow: hidden`,

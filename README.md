@@ -20,11 +20,13 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 
 Notes on functions are kept in your user cache folder and reused until the function's source changes. Set `CODETRACE_CACHE` to use another file.
 
+In a large module, `record -skip REGEXP` leaves out files such as test helpers, and `record -focus api.server.Create` opens the page on that call. Work that older goroutines did while it ran is shown inside it, marked as background: it was placed by time, so it isn't proven to belong to the call.
+
 `record -redact 'iban|token'` hides matching field and variable names. Values inside other strings are not caught, so use test data.
 
 ## Limits
 - Works on tests, not on a running server yet.
-- Only calls into your module are recorded. Packages that use cgo are skipped.
+- Only calls into your module are recorded. Generated files and files that use cgo are skipped.
 - `go f(x)` from the same line is matched by order, `go func() {...}()` is exact.
 - Large values are cut and marked with `…`.
 - The order between goroutines is the order events were logged.

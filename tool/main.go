@@ -69,6 +69,8 @@ type Node struct {
 	Line  int      `json:"line,omitempty"` // call site in the parent
 	Via   string   `json:"via,omitempty"`
 	Go    bool     `json:"go,omitempty"`
+	Bg    bool     `json:"bg,omitempty"`   // of a goroutine from before the focus, placed by time
+	Main  bool     `json:"main,omitempty"` // the focus
 	In    []string `json:"in"`
 	Out   []string `json:"out"`
 	Post  []string `json:"post"`
@@ -123,6 +125,8 @@ func record(args []string) {
 	title := fl.String("title", "", "title shown in the viewer")
 	open := fl.Bool("view", false, "open the viewer when done")
 	root := fl.String("root", "", "path shown in editor links (default: the module path on disk)")
+	skip := fl.String("skip", "", "regexp of files to leave out, such as test helpers; generated files always are")
+	focus := fl.String("focus", "", "regexp of a call, such as api.server.Create: the page opens on the first one, with what other goroutines did meanwhile")
 	red := fl.String("redact", "", "regexp of field and variable names to redact")
 	fl.Parse(args)
 	if *run == "" {
@@ -136,7 +140,12 @@ func record(args []string) {
 	must(err)
 	defer os.RemoveAll(tmp)
 
-	in := instrument(abs, tmp)
+	var out0 *regexp.Regexp
+	if *skip != "" {
+		out0, err = regexp.Compile(*skip)
+		must(err)
+	}
+	in := instrument(abs, tmp, out0)
 	t := in.t
 	t.Version, t.Root, t.Date = 2, abs, time.Now().Format("2006-01-02 15:04")
 	if *root != "" {
@@ -154,8 +163,14 @@ func record(args []string) {
 	goTest(abs, []string{"ZZTRACE=" + raw, "ZZMOD=" + t.Module, "ZZDIR=" + abs, "ZZREDACT=" + *red},
 		"-count=1", "-run", *run, "-vet=off", "-p=1", "-overlay", in.overlay, *pkg)
 
-	build(t, raw, *red)
+	var at *regexp.Regexp
+	if *focus != "" {
+		at, err = regexp.Compile(*focus)
+		must(err)
+	}
+	build(t, raw, *red, at)
 	verify(t, cov)
+	t.trim()
 	n := t.fromCache()
 	t.save(*out)
 	fmt.Printf("%d calls, %d blocks checked against Go coverage, %d mismatches -> %s\n", t.Check.Enters, t.Check.Blocks, len(t.Check.Mismatches), *out)
@@ -178,7 +193,11 @@ func goTest(dir string, env []string, args ...string) {
 		if bytes.Contains(b, []byte("[build failed]")) || bytes.Contains(b, []byte("[setup failed]")) {
 			die("%s", b)
 		}
-		fmt.Fprintf(os.Stderr, "note: the test failed, tracing it anyway\n")
+		// A crash says why at its start, a failed test at its end.
+		if len(b) > 5000 {
+			b = append(append(b[:2500:2500], "\n…\n"...), b[len(b)-2500:]...)
+		}
+		fmt.Fprintf(os.Stderr, "note: the test failed, tracing it anyway:\n%s\n", b)
 	}
 }
 
@@ -235,7 +254,7 @@ type instr struct {
 	overlay string
 }
 
-func instrument(abs, tmp string) instr {
+func instrument(abs, tmp string, skip *regexp.Regexp) instr {
 	cfg := &packages.Config{Dir: abs, Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes |
 		packages.NeedTypesInfo | packages.NeedModule | packages.NeedImports | packages.NeedDeps}
 	pkgs, err := packages.Load(cfg, "./...")
@@ -258,6 +277,9 @@ func instrument(abs, tmp string) instr {
 				continue
 			}
 			rel = filepath.ToSlash(rel)
+			if ast.IsGenerated(f) || skip != nil && skip.MatchString(rel) {
+				continue
+			}
 			src, err := os.ReadFile(path)
 			must(err)
 			t.Files[rel] = string(src)
@@ -599,7 +621,7 @@ type rawEv struct {
 	CS            []string
 }
 
-func build(t *Trace, raw, red string) {
+func build(t *Trace, raw, red string, focus *regexp.Regexp) {
 	f, err := os.Open(raw)
 	if err != nil {
 		die("nothing was recorded: does -run match a test, and does it reach code in this module?")
@@ -693,7 +715,96 @@ func build(t *Trace, raw, red string) {
 			t.Nodes[i].To, t.Nodes[i].Open = last+1, true
 		}
 	}
+	if focus != nil {
+		t.focus(focus)
+	}
 	t.renumber()
+}
+
+// focus makes the first matching call's tree the main one. What goroutines from
+// before it began to do while it ran, such as a queue's worker, moves in under the
+// call that was open then. That it belongs to the request is likely, not proven, so
+// the page says only that it ran in the background meanwhile.
+func (t *Trace) focus(re *regexp.Regexp) {
+	m := -1
+	for i := range t.Nodes {
+		if re.MatchString(t.name(i)) {
+			m = i
+			break
+		}
+	}
+	if m < 0 {
+		die("-focus: no recorded call matches %s", re)
+	}
+	top := func(i int) int {
+		for t.Nodes[i].Up >= 0 {
+			i = t.Nodes[i].Up
+		}
+		return i
+	}
+	m = top(m)
+	t.Nodes[m].Main = true
+	from, to, g := t.Nodes[m].From, t.Nodes[m].To, t.Nodes[m].G
+	move := map[int]int{}
+	for i, n := range t.Nodes {
+		if n.G == g || n.From < from || n.From > to || n.Up < 0 || t.Nodes[n.Up].From >= from || top(i) == m {
+			continue
+		}
+		in := m
+		for j, x := range t.Nodes {
+			if x.G == g && x.From < n.From && x.To > n.From && x.From > t.Nodes[in].From {
+				in = j
+			}
+		}
+		move[i] = in
+	}
+	for i, in := range move {
+		n := &t.Nodes[i]
+		n.Up, n.Go, n.Bg, n.Via, n.Line = in, true, true, "", t.lineAt(in, n.From)
+	}
+}
+
+// lineAt is the last line that call i is known to have reached at event q.
+func (t *Trace) lineAt(i, q int) int {
+	n := t.Nodes[i]
+	line, last := t.Fns[n.Fn].Line, 0
+	see := func(at, l int) {
+		if at < q && at >= last && l > 0 {
+			line, last = l, at
+		}
+	}
+	for _, s := range n.Segs {
+		see(s[1], t.Segs[s[0]].A[0])
+	}
+	for _, v := range n.Vals {
+		see(v.Q, v.Line)
+	}
+	for _, k := range t.Nodes {
+		if k.Up == i && !k.Bg {
+			see(k.From, k.Line)
+		}
+	}
+	return line
+}
+
+// trim leaves out the source of files that no recorded call is in. In a large
+// module they are most of the trace. A definition there keeps its signature.
+func (t *Trace) trim() {
+	keep := map[string]bool{}
+	for _, n := range t.Nodes {
+		keep[t.Fns[n.Fn].File] = true
+	}
+	for f := range t.Files {
+		if !keep[f] {
+			delete(t.Files, f)
+			delete(t.Refs, f)
+		}
+	}
+	for i := range t.Defs {
+		if d := &t.Defs[i]; d.File != "" && !keep[d.File] {
+			d.File, d.Line = "", 0
+		}
+	}
 }
 
 // renumber gives calls the IDs they have in reading order. A goroutine counts from its go
@@ -742,12 +853,15 @@ func verify(t *Trace, cov string) {
 			continue
 		}
 		file := strings.TrimPrefix(m[1], t.Module+"/")
+		if _, ok := t.Files[file]; !ok {
+			continue // left out: generated or skipped
+		}
 		ln, _ := strconv.Atoi(m[2])
 		col, _ := strconv.Atoi(m[3])
 		want, _ := strconv.Atoi(m[6])
 		at, best := [2]int{ln, col}, -1
 		for i, s := range t.Segs {
-			if t.Fns[s.Fn].File == file && !less(at, s.A) && less(at, s.B) && (best < 0 || !less(s.A, t.Segs[best].A)) {
+			if t.Fns[s.Fn].File == file && !less(at, s.A) && (less(at, s.B) || at == s.A) && (best < 0 || !less(s.A, t.Segs[best].A)) {
 				best = i
 			}
 		}
