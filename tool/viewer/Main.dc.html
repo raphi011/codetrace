@@ -287,7 +287,8 @@ function prepare(T) {
     lanes[row].push([n.from, n.to]); if (map.length < 600) map.push({ i, row, l: ((n.from - m.from) / span) * 100, w: ((n.to - n.from + 1) / span) * 100 }); kids[i].forEach((k) => place(k, row + 1));
   };
   place(main, 0);
-  return { T, kids, roots, main, same, order, depth, code, pk, last, segsOf, notes, byCall, setup, map, rows: lanes.length };
+  const near = new Set(T.nodes.filter((n, i) => !setup[i]).map((n) => T.fns[n.fn].pkg));
+  return { T, near, kids, roots, main, same, order, depth, code, pk, last, segsOf, notes, byCall, setup, map, rows: lanes.length };
 }
 
 class Component extends DCLogic {
@@ -549,9 +550,9 @@ class Component extends DCLogic {
       M.roots.forEach((r) => walk(r, []));
     }
     return {
-      ...base, title: T.title, summary: `${T.nodes.length} calls`, map, intro, treeHead: !live && !small,
-      check: bad ? `${bad} of ${T.check.blocks} counts differ from Go's coverage` : 'Recording is complete', checkIcon: bad ? 'M2 2l8 8M10 2l-8 8' : 'M2 6.5L5 9.500L10.500 3',
-      checkTip: bad ? `${bad} of ${T.check.blocks} code blocks don't match Go's own coverage counts: ${T.check.mismatches.slice(0, 5).join('; ')}` : `All ${T.check.blocks} code blocks match Go's own coverage counts`,
+      ...base, title: T.title, summary: `${T.nodes.filter((n, i) => s.setup || !M.setup[i]).length} calls`, map, intro, treeHead: !live && !small,
+      check: bad ? `${bad} of ${T.check.blocks} counts differ from Go's coverage` : (T.check.outside || []).length ? 'Recording of this call is complete' : 'Recording is complete', checkIcon: bad ? 'M2 2l8 8M10 2l-8 8' : 'M2 6.5L5 9.500L10.500 3',
+      checkTip: bad ? `${bad} of ${T.check.blocks} code blocks don't match Go's own coverage counts: ${T.check.mismatches.slice(0, 5).join('; ')}` : (T.check.outside || []).length ? `Every code block this call reached matches Go's own coverage counts. ${T.check.outside.length} elsewhere don't: ${T.check.outside.slice(0, 5).join('; ')}` : `All ${T.check.blocks} code blocks match Go's own coverage counts`,
       checkStyle: `margin-left: 8px; font-weight: 500; white-space: nowrap; color: ${bad ? 'var(--bad)' : 'var(--ink)'}`,
       mapStyle: `flex: none; height: ${Math.min(M.rows, 12) * row}px; padding: 6px ${small ? 12 : 20}px; border-bottom: 1px solid var(--line); overflow: hidden`,
       mapMark: `position: absolute; top: -6px; bottom: -6px; width: 2px; background: var(--ink); pointer-events: none; left: ${Math.max(0, ((T.nodes[s.act].from - T.nodes[M.main].from) / (T.nodes[M.main].to - T.nodes[M.main].from + 1)) * 100)}%; visibility: ${M.setup[s.act] ? 'hidden' : 'visible'}`,
@@ -568,7 +569,7 @@ class Component extends DCLogic {
           .catch(() => this.setState({ error: `${f.name} isn't a trace this viewer can read. Record one with codetrace record.` }));
         e.target.value = '';
       },
-      pkgs: M.pk.map((k, i) => { const c = HUES[dark ? 'dark' : 'light'][i % 8], off = !!s.folded[k]; return { name: M.last(k), shown: !off, hint: off ? 'Unfold this package' : 'Fold this package', toggle: () => { const open = { ...s.open }; T.nodes.forEach((n, j) => { if (T.fns[n.fn].pkg === k) delete open[j]; }); this.setState({ open, folded: { ...s.folded, [k]: !off } }); }, style: `flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 10px; border-radius: 5px; font-weight: 500; color: ${off ? 'var(--mut)' : 'var(--ink)'}; text-decoration: ${off ? 'line-through' : 'none'}`, dot: `width: 12px; height: 12px; border-radius: 3px; background: ${off ? 'transparent' : c}; box-shadow: inset 0 0 0 2px ${c}` }; }),
+      pkgs: M.pk.map((k, i) => { const c = HUES[dark ? 'dark' : 'light'][i % 8], off = !!s.folded[k]; return { name: M.last(k), near: s.setup || M.near.has(k), shown: !off, hint: off ? 'Unfold this package' : 'Fold this package', toggle: () => { const open = { ...s.open }; T.nodes.forEach((n, j) => { if (T.fns[n.fn].pkg === k) delete open[j]; }); this.setState({ open, folded: { ...s.folded, [k]: !off } }); }, style: `flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 10px; border-radius: 5px; font-weight: 500; color: ${off ? 'var(--mut)' : 'var(--ink)'}; text-decoration: ${off ? 'line-through' : 'none'}`, dot: `width: 12px; height: 12px; border-radius: 3px; background: ${off ? 'transparent' : c}; box-shadow: inset 0 0 0 2px ${c}` }; }).filter((p) => p.near),
       notesOn: s.notes, flipNotes: () => this.setState({ notes: !s.notes }), skipOn: s.skip, flipSkip: () => this.setState({ skip: !s.skip, unf: {} }),
       showOutline: live && s.w > 1000,
       outline: live && s.w > 1000 ? line.reduce((o, i) => {

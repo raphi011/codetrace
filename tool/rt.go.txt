@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"reflect"
 	"regexp"
@@ -242,6 +243,10 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 			b.WriteString("nil")
 			return
 		}
+		if t.Elem().Kind() == reflect.Uint8 && v.Len() > 0 && v.Len() <= 32 {
+			raw(b, v) // an id or a hash
+			return
+		}
 		if t.Elem().Kind() == reflect.Uint8 {
 			fmt.Fprintf(b, "%s(%d bytes…)", t, v.Len())
 			return
@@ -322,6 +327,34 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 	}
 }
 
+// raw prints few bytes in hex, and 16 as a UUID.
+func raw(b *strings.Builder, v reflect.Value) {
+	for i := 0; i < v.Len(); i++ {
+		if v.Len() == 16 && (i == 4 || i == 6 || i == 8 || i == 10) {
+			b.WriteByte('-')
+		}
+		fmt.Fprintf(b, "%02x", v.Index(i).Uint())
+	}
+}
+
+// number prints a big.Int from its fields: one in an unexported field has no usable methods.
+func number(b *strings.Builder, v reflect.Value) {
+	abs := v.FieldByName("abs")
+	if !abs.IsValid() || abs.Len() > 64 {
+		b.WriteString("big.Int{…}")
+		return
+	}
+	w := make([]big.Word, abs.Len())
+	for i := range w {
+		w[i] = big.Word(abs.Index(i).Uint())
+	}
+	n := new(big.Int).SetBits(w)
+	if v.FieldByName("neg").Bool() {
+		n.Neg(n)
+	}
+	b.WriteString(n.String())
+}
+
 func foreign(t reflect.Type) bool {
 	p := t.PkgPath()
 	return p != "" && p != mod && !strings.HasPrefix(p, mod+"/") && !strings.HasSuffix(p, "_test")
@@ -332,6 +365,10 @@ func opaque(b *strings.Builder, v reflect.Value, isErr bool) {
 	t := v.Type()
 	if t == reflect.TypeOf(time.Time{}) && v.CanInterface() {
 		b.WriteString(v.Interface().(time.Time).Format(time.RFC3339Nano))
+		return
+	}
+	if t == reflect.TypeOf(big.Int{}) {
+		number(b, v)
 		return
 	}
 	var parts []string

@@ -18,6 +18,8 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 | `notes` | lists the notes, `annotate -drop ID` removes one |
 | `guide` | the note format |
 
+`codetrace outline` lists only the focus of a trace that has one; `outline -all` lists every call.
+
 Notes on functions are kept in your user cache folder and reused until the function's source changes. Set `CODETRACE_CACHE` to use another file.
 
 In a large module, `record -skip REGEXP` leaves out files such as test helpers, and `record -focus api.server.Create` opens the page on that call. Work that older goroutines did while it ran is shown inside it, marked as background: it was placed by time, so it isn't proven to belong to the call.
@@ -32,6 +34,8 @@ In a large module, `record -skip REGEXP` leaves out files such as test helpers, 
 - The order between goroutines is the order events were logged.
 - The checker proves the values in a fact, not its wording. Reasons and possible problems are the agent's opinion.
 - If a test behaves differently from run to run, the coverage comparison can report a mismatch.
+
+Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once.
 
 The viewer's source is `tool/viewer/Main.dc.html`, the Claude Design file. Replace it with a newer version of the design and rebuild.
 Includes Preact (MIT) and IBM Plex (SIL Open Font License 1.1).

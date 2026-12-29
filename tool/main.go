@@ -105,6 +105,7 @@ type Trace struct {
 type Check struct {
 	Blocks     int      `json:"blocks"`
 	Mismatches []string `json:"mismatches"`
+	Outside    []string `json:"outside,omitempty"` // of code that the focus didn't reach
 	Enters     int      `json:"enters"`
 	Exits      int      `json:"exits"`
 }
@@ -174,8 +175,11 @@ func record(args []string) {
 	n := t.fromCache()
 	t.save(*out)
 	fmt.Printf("%d calls, %d blocks checked against Go coverage, %d mismatches -> %s\n", t.Check.Enters, t.Check.Blocks, len(t.Check.Mismatches), *out)
-	for _, m := range t.Check.Mismatches {
+	for _, m := range few(t.Check.Mismatches) {
 		fmt.Println("  mismatch:", m)
+	}
+	if n := len(t.Check.Outside); n > 0 {
+		fmt.Printf("%d more in code that the focus didn't reach\n", n)
 	}
 	if n > 0 {
 		fmt.Printf("%d function notes reused, their source hasn't changed\n", n)
@@ -183,6 +187,14 @@ func record(args []string) {
 	if *open {
 		view([]string{"-t", *out})
 	}
+}
+
+// few is the start of a long list, and how much more there is.
+func few(s []string) []string {
+	if len(s) <= 10 {
+		return s
+	}
+	return append(s[:10:10], fmt.Sprintf("… %d more", len(s)-10))
 }
 
 func goTest(dir string, env []string, args ...string) {
@@ -745,9 +757,15 @@ func (t *Trace) focus(re *regexp.Regexp) {
 	m = top(m)
 	t.Nodes[m].Main = true
 	from, to, g := t.Nodes[m].From, t.Nodes[m].To, t.Nodes[m].G
+	began := func(n Node) int { // a goroutine with its go statement, however late it first ran
+		if n.Go {
+			return n.At
+		}
+		return n.From
+	}
 	move := map[int]int{}
 	for i, n := range t.Nodes {
-		if n.G == g || n.From < from || n.From > to || n.Up < 0 || t.Nodes[n.Up].From >= from || top(i) == m {
+		if n.G == g || began(n) < from || n.From > to || n.Up < 0 || began(t.Nodes[n.Up]) >= from || top(i) == m {
 			continue
 		}
 		in := m
@@ -839,10 +857,14 @@ func verify(t *Trace, cov string) {
 	t.Check.Mismatches = []string{}
 	b, err := os.ReadFile(cov)
 	must(err)
-	hits := map[int]int{}
-	for _, n := range t.Nodes {
+	hits, inside, focused := map[int]int{}, map[int]bool{}, false
+	in := make([]bool, len(t.Nodes)) // a parent comes before its calls
+	for i, n := range t.Nodes {
+		in[i] = n.Main || n.Up >= 0 && in[n.Up]
+		focused = focused || n.Main
 		for _, s := range n.Segs {
 			hits[s[0]]++
+			inside[s[0]] = inside[s[0]] || in[i]
 		}
 	}
 	re := regexp.MustCompile(`^(.+):(\d+)\.(\d+),(\d+)\.(\d+) \d+ (\d+)$`)
@@ -869,7 +891,12 @@ func verify(t *Trace, cov string) {
 		if best < 0 {
 			t.Check.Mismatches = append(t.Check.Mismatches, fmt.Sprintf("%s:%d not instrumented", file, ln))
 		} else if hits[best] != want {
-			t.Check.Mismatches = append(t.Check.Mismatches, fmt.Sprintf("%s:%d trace %d, coverage %d", file, ln, hits[best], want))
+			s := fmt.Sprintf("%s:%d trace %d, coverage %d", file, ln, hits[best], want)
+			if focused && !inside[best] {
+				t.Check.Outside = append(t.Check.Outside, s)
+			} else {
+				t.Check.Mismatches = append(t.Check.Mismatches, s)
+			}
 		}
 	}
 	if t.Check.Enters != t.Check.Exits {

@@ -342,12 +342,13 @@ func (t *Trace) sig(i int) string {
 }
 
 func outline(args []string) {
-	t, _, _ := open("outline", args, nil)
+	all := false
+	t, _, _ := open("outline", args, func(f *flag.FlagSet) { f.BoolVar(&all, "all", false, "with a focus: also the calls outside it") })
 	fmt.Printf("%s: %d calls. ", t.Title, len(t.Nodes))
 	if len(t.Check.Mismatches) == 0 {
 		fmt.Printf("The recording is complete.\n")
 	} else {
-		fmt.Printf("WARNING, the recording is incomplete: %s\n", strings.Join(t.Check.Mismatches, "; "))
+		fmt.Printf("WARNING, %d counts differ from Go's coverage: %s\n", len(t.Check.Mismatches), strings.Join(few(t.Check.Mismatches), "; "))
 	}
 	fmt.Print("Marks: [explain] needs a function note, [done] has one, [small] is trivial, [=N] took the same path as call N.\n\n")
 	first, mark := map[string]int{}, map[string]bool{}
@@ -392,7 +393,9 @@ func outline(args []string) {
 			}
 		}
 		g := ""
-		if n.Go {
+		if n.Bg {
+			g = " (background goroutine, meanwhile)"
+		} else if n.Go {
 			g = " (goroutine)"
 		} else if f.Defer {
 			g = " (deferred)"
@@ -402,7 +405,15 @@ func outline(args []string) {
 		fmt.Printf("%s#%d %s(%s)%s%s%s\n", strings.Repeat("  ", d), i, nm, t.args(i, 50), t.result(i, 60), g, m)
 		group(k, d+1)
 	}
-	group(t.kids(-1), 0)
+	roots := t.kids(-1)
+	for _, r := range roots {
+		if t.Nodes[r].Main && !all {
+			fmt.Printf("Only the focus is listed. The %d other calls that nothing recorded made: outline -all.\n\n", len(roots)-1)
+			roots = []int{r}
+			break
+		}
+	}
+	group(roots, 0)
 }
 
 func show(args []string) {
