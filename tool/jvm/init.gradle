@@ -1,0 +1,54 @@
+// Runs one test for codetrace. The project's own files and build directory stay as they are.
+def o = new groovy.json.JsonSlurper().parse(new File(System.getProperty('codetrace.options')))
+def seen = new File(o.seen)
+def dir = new File(o.dir).canonicalPath
+def path = o.pkg ? ':' + o.pkg.replace('/', ':').replaceAll(/^:+|:+$/, '') : null
+
+// buildSrc and included builds have a directory of their own.
+def place = { p ->
+    def top = p.rootDir.canonicalPath
+    def home = gradle.parent == null ? o.build : new File(o.build, 'nested/' + Integer.toHexString(top.hashCode()) + '-' + p.rootDir.name).path
+    new File(home, p.path == ':' ? 'root' : p.path.substring(1).replace(':', '/') + '/build')
+}
+gradle.beforeProject { p -> p.layout.buildDirectory.set(place(p)) }
+gradle.afterProject { p -> if (p.layout.buildDirectory.get().asFile != place(p)) p.layout.buildDirectory.set(place(p)) } // the project chose its own
+
+if (gradle.parent == null) {
+    def names = []
+    allprojects { p ->
+        p.tasks.withType(Test).configureEach { t ->
+            t.jvmArgumentProviders.add({ [o.arg] } as CommandLineArgumentProvider)
+            t.outputs.upToDateWhen { false }
+            t.outputs.cacheIf { false }
+            t.ignoreFailures = true
+            t.maxParallelForks = 1
+            t.filter.includePatterns = o.filters as Set
+            t.filter.failOnNoMatchingTests = false
+            if (t.hasProperty('failOnNoDiscoveredTests')) t.failOnNoDiscoveredTests = false
+            t.testLogging.exceptionFormat = 'full'
+            t.testLogging.events 'failed'
+            t.afterTest { d, r -> synchronized (seen) { seen.append(r.resultType.toString() + ' ' + d.className + '.' + d.name.replace('\n', ' ') + '\n') } }
+            t.doFirst { def j = t.extensions.findByName('jacoco'); if (j != null) j.enabled = false }
+        }
+    }
+    gradle.projectsEvaluated {
+        gradle.rootProject.allprojects { p ->
+            def all = p.tasks.withType(Test).names, prefix = p.path == ':' ? ':' : p.path + ':'
+            if (path != null) {
+                if (path.startsWith(prefix) && all.contains(path.substring(prefix.length()))) names << path // a test task
+                if (path != p.path) return
+            } else if (!(p.projectDir.canonicalPath + File.separator).startsWith(dir + File.separator)) return
+            def one = ['test', 'jvmTest', 'testDebugUnitTest', 'desktopTest'].find { all.contains(it) }
+            (one != null ? [one] : all).each { names << prefix + it }
+        }
+        if (names.isEmpty()) throw new GradleException(path != null ? "no project with tests is called $path" : "no project in $o.dir has tests")
+        new File(o.seen + '.tasks').text = names.join('\n')
+        gradle.rootProject.tasks.register('codetrace') { dependsOn(names) }
+    }
+    gradle.taskGraph.whenReady { g ->
+        g.allTasks.findAll { it instanceof Test }.each { t ->
+            if (!names.contains(t.path)) t.enabled = false // another one may depend on it, and would run the test as well
+            [t.reports.html, t.reports.junitXml].each { it.required = false } // the project may want them in its own directory
+        }
+    }
+}

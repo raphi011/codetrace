@@ -1,0 +1,727 @@
+package codetrace.jvm;
+
+import java.io.ByteArrayOutputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
+
+/**
+ * Rt logs what the woven code does. It is in the boot class path, so that every class finds it.
+ * It never throws into the traced code and never calls it: while it works, busy keeps out what it may touch.
+ */
+public final class Rt {
+    static final Set<String> ours = ConcurrentHashMap.newKeySet();
+    static volatile boolean on;
+    static Pattern redact;
+    static Path out;
+    static Runnable program;
+
+    /** What Rt knows of a function. Read without a lock, so nothing but ran ever changes. */
+    private static final class Fn {
+        String cls, method, desc, file; int id, line, end, first; volatile boolean ran; boolean result, lambda, resumes, ctor, recv, secret, inlined; boolean[] hide; int[][] smap;
+        final AtomicInteger calls = new AtomicInteger(), kept = new AtomicInteger(), tops = new AtomicInteger(); // the last: from outside
+        long size; // of what was logged about it, under LOG
+    }
+    /** How many calls of one function are recorded in each call from outside, which a test is. Later ones are only counted, and so is all that they call. */
+    static final int CALLS = 1000;
+    private static final AtomicInteger[] NONE = {};
+    /** The first call from outside, with how many calls of each function are recorded in it. */
+    private static final class Root {
+        private AtomicInteger[] kept = NONE;
+        synchronized AtomicInteger of(int fn) {
+            if (fn >= kept.length) kept = java.util.Arrays.copyOf(kept, Math.max(fn + 1, kept.length * 2));
+            return kept[fn] == null ? kept[fn] = new AtomicInteger() : kept[fn];
+        }
+    }
+    private static volatile Fn[] fns = new Fn[256];
+
+    static synchronized void register(Weaver.Fn w, int[][] smap) {
+        Fn f = new Fn();
+        f.cls = w.cls.replace('/', '.'); f.method = w.method; f.desc = w.desc; f.file = w.file; f.line = w.line; f.end = w.end; f.smap = smap;
+        f.id = w.id; f.recv = w.recv; f.inlined = w.inlined; f.secret = w.secret; f.first = w.segs.get(0).id;
+        f.result = w.result; f.lambda = w.lambda; f.resumes = w.resumes; f.ctor = w.ctor;
+        f.hide = new boolean[w.params.size()];
+        for (int i = 0; i < f.hide.length; i++) f.hide[i] = w.secret && !(w.recv && i == 0) || hide(w.params.get(i));
+        Fn[] a = fns;
+        if (w.id < a.length && a[w.id] != null) { f.ran = a[w.id].ran; f.calls.set(a[w.id].calls.get()); f.kept.set(a[w.id].kept.get()); f.tops.set(a[w.id].tops.get()); }
+        if (w.id >= a.length) a = java.util.Arrays.copyOf(a, Math.max(w.id + 1, a.length * 2));
+        a[w.id] = f;
+        fns = a;
+    }
+
+    static boolean ran(int id) { return fns[id].ran; }
+    /** limited tells how often a function was called and how many of the calls are recorded, or null if all are. */
+    static int[] limited(int id) { int n = fns[id].calls.get(), k = fns[id].kept.get(); return n > k ? new int[]{n, k} : null; }
+    static long size(int id) { return fns[id].size; }
+
+    /** Segments that ran in calls that aren't recorded. */
+    private static final java.util.BitSet silent = new java.util.BitSet();
+    static String silent() { synchronized (silent) { return silent.toString().replace('{', '[').replace('}', ']'); } }
+    private static void silent(int seg) { synchronized (silent) { silent.set(seg); } }
+
+    /** hide tells whether a name is to be redacted, or a part of a dotted one. A key may have its quotes. */
+    static boolean hide(String n) {
+        if (redact == null || n == null) return false;
+        if (n.length() > 1 && n.charAt(0) == '"') n = n.substring(1, n.length() - 1);
+        if (redact.matcher(n).find()) return true;
+        for (String p : n.split("\\.")) if (redact.matcher(p).find()) return true;
+        return false;
+    }
+
+    private static final class Frame {
+        int id; Fn fn; Object[] args; String in; Object key; // key is the continuation a suspend function was called with, or the coroutine itself
+        int last, site, threw, was, tok, early, hang; // lines, the tok of the current suspension, and one for what is called meanwhile
+        Throwable thrown, caught; // the latter at line was
+        int most; // how long its values may be
+        boolean parked, resumed, task, quiet; // quiet: not recorded
+        Root root; Frame owner; // the closest recorded call that made it, or itself
+        int kind; String via; // for others: the line at which the owner itself made it, or below 0 the function that did
+        long q; boolean ended; Map<Long, Integer> rest; // for recorded calls: the event it started with, and what it made that is only counted
+        long[] did = new long[1]; byte[] level = new byte[2]; boolean fresh; // segments of this round, the loop that has another one, and whether the last one was new
+    }
+    private static final class Ctx { int tok; /* below 0: started by a call that isn't recorded */ Frame creator; final ArrayList<Frame> stack = new ArrayList<>(); Frame top() { return stack.isEmpty() ? null : stack.get(stack.size() - 1); } }
+    private static final class State { boolean busy; int g; final ArrayDeque<Ctx> ctx = new ArrayDeque<>(); }
+
+    private static final ThreadLocal<State> STATE = new ThreadLocal<>();
+    private static int threads, toks;
+    private static synchronized int nextTok() { return ++toks; }
+
+    private static State state() {
+        State s = STATE.get();
+        if (s == null) {
+            s = new State();
+            synchronized (Rt.class) { s.g = ++threads; }
+            Ctx c = new Ctx();
+            Spawn w = spawns.get(Thread.currentThread());
+            if (w != null) { c.tok = w.tok; c.creator = w.of; }
+            s.ctx.push(c);
+            STATE.set(s);
+        }
+        return s;
+    }
+
+    // ---- where parallel work was started
+
+    private static final class Spawn { final int tok; final Frame by, of; Spawn(int tok, Frame by, Frame of) { this.tok = tok; this.by = by; this.of = of; } } // by is only there if it was the call at the top
+    private static final class Key extends WeakReference<Object> {
+        final int hash;
+        Key(Object o, ReferenceQueue<Object> q) { super(o, q); hash = System.identityHashCode(o); }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object o) { return o == this || o instanceof Key && get() != null && ((Key) o).get() == get(); }
+    }
+    private static final class Spawns {
+        private final Map<Key, Spawn> map = new HashMap<>();
+        private final ReferenceQueue<Object> gone = new ReferenceQueue<>();
+        synchronized void put(Object o, Spawn s) {
+            for (Object k; (k = gone.poll()) != null; ) map.remove(k);
+            Key k = new Key(o, gone);
+            map.remove(k);
+            map.put(k, s);
+        }
+        synchronized Spawn get(Object o) { return o == null || map.isEmpty() ? null : map.get(new Key(o, null)); }
+    }
+    private static final Spawns spawns = new Spawns();
+
+    /** spawn is called where a task is made: a thread, what an executor gets, a coroutine. */
+    public static void spawn(Object task) {
+        if (!on || task == null) return;
+        State s = state();
+        if (s.busy) return;
+        s.busy = true;
+        try {
+            Ctx c = s.ctx.peek();
+            Frame top = c.top();
+            if (top == null) { if (c.tok != 0) spawns.put(task, new Spawn(c.tok, null, c.creator)); return; }
+            if (top.quiet) { spawns.put(task, new Spawn(-1, top, top)); return; }
+            goesOn(s, top);
+            int line = new Walk(top, false).line;
+            if (line == 0) line = top.last > 0 ? top.last : top.fn.line;
+            int tok = nextTok();
+            emit(s, top, "g", line, ",\"tok\":" + tok);
+            spawns.put(task, new Spawn(tok, top, top));
+        } catch (Throwable t) { fault(t); } finally { s.busy = false; }
+    }
+
+    /** made is called for each task of a ForkJoinPool. The project's own start where they are forked. */
+    public static void made(Object task) { if (on && Dump.jdk(task.getClass())) spawn(task); }
+
+    /** begin and end are around the run of a task. */
+    public static void begin(Object task) {
+        if (!on) return;
+        State s = state();
+        if (s.busy) return;
+        Ctx c = s.ctx.peek();
+        Spawn w = spawns.get(task);
+        if (w != null ? w.by == null || w.by != c.top() : c.stack.isEmpty()) {
+            c = new Ctx();
+            if (w != null) { c.tok = w.tok; c.creator = w.of; }
+        }
+        s.ctx.push(c);
+    }
+    public static void end() {
+        if (!on) return;
+        State s = state();
+        if (!s.busy && s.ctx.size() > 1) s.ctx.pop();
+    }
+    /** next is begin for a pool's thread, which has no end. */
+    public static void next(Object task) {
+        if (!on) return;
+        State s = state();
+        if (s.busy) return;
+        s.ctx.clear();
+        Ctx c = new Ctx();
+        Spawn w = spawns.get(task);
+        if (w != null) { c.tok = w.tok; c.creator = w.of; }
+        s.ctx.push(c);
+    }
+
+    // ---- calls
+
+    private static final StackWalker WALKER = StackWalker.getInstance();
+
+    /** Walk finds the line at which the open call at the top is, and the library function in between. */
+    private static final class Walk {
+        int line; String via; boolean dispatched;
+
+        Walk(Frame top, boolean callee) {
+            WALKER.walk(s -> {
+                boolean skip = callee, direct = false;
+                int n = 0;
+                for (java.util.Iterator<StackWalker.StackFrame> it = s.iterator(); it.hasNext() && n < 1000; n++) {
+                    StackWalker.StackFrame f = it.next();
+                    String c = f.getClassName();
+                    if (c.startsWith("codetrace.jvm.")) continue;
+                    if (skip) { skip = false; continue; }
+                    if (top != null && c.equals(top.fn.cls) && f.getMethodName().equals(top.fn.method) && f.getDescriptor().equals(top.fn.desc)) { line = effective(top.fn, f.getLineNumber()); return null; }
+                    if (c.equals("kotlinx.coroutines.DispatchedTask")) dispatched = true;
+                    if (via == null && !direct) {
+                        if (ours.contains(c)) direct = true;
+                        else if (!plumbing(c)) via = shorten(c, f.getMethodName());
+                    }
+                }
+                return null;
+            });
+        }
+    }
+    private static boolean plumbing(String c) {
+        return c.startsWith("java.lang.reflect.") || c.startsWith("jdk.internal.") || c.startsWith("java.lang.invoke.") || c.startsWith("kotlin.coroutines.") || c.startsWith("kotlinx.coroutines.internal.")
+            || c.startsWith("kotlinx.coroutines.intrinsics.") || c.startsWith("kotlinx.coroutines.Dispatched") || c.contains("$$");
+    }
+    private static String shorten(String c, String m) {
+        c = c.substring(c.lastIndexOf('.') + 1);
+        int i = c.indexOf("__");
+        if (i > 0) c = c.substring(0, i);
+        return c.endsWith("Kt") ? m : c.replaceAll("\\$\\d+", "").replace('$', '.') + "." + (m.equals("<init>") ? "new" : m);
+    }
+    private static int effective(Fn f, int line) {
+        for (int[] r : f.smap) if (line >= r[0] && line < r[1]) { line = r[2]; break; }
+        return line >= f.line && line <= f.end ? line : 0;
+    }
+
+    /** Suspend functions and coroutines that haven't ended, by key. */
+    private static final Map<Object, List<Frame>> waiting = new IdentityHashMap<>();
+
+    private static Frame waits(Fn fn, Object key) {
+        synchronized (waiting) {
+            List<Frame> l = waiting.get(key);
+            if (l != null) for (int i = l.size() - 1; i >= 0; i--) if (l.get(i).fn == fn) return l.get(i);
+        }
+        return null;
+    }
+
+    /** awaiting is the closest suspended or open call that what was given this continuation goes back to. */
+    private static Frame awaiting(Object own, Object k) {
+        for (int n = 0; n < 50 && k != null; n++) {
+            synchronized (waiting) {
+                List<Frame> l = waiting.get(k);
+                if (l != null) for (int i = l.size() - 1; i >= 0; i--) {
+                    Frame f = l.get(i);
+                    if (f.fn.lambda || own != null && own.getClass().getName().startsWith(f.fn.cls + "$" + f.fn.method + "$")) return f;
+                }
+            }
+            Object next = field(k, "completion");
+            if (next == null) next = field(k, "uCont"); // a scope's
+            own = k;
+            k = next;
+        }
+        return null;
+    }
+
+    private static int probe(int n) { return n == 0 ? 0 : probe(n - 1) + 1; }
+
+    public static Object e(int id, Object[] args, Object cont, Object result) {
+        if (!on) return null;
+        State s = state();
+        if (s.busy) return null;
+        probe(600); // where the stack is nearly full, the call overflows it here and not in the middle of our work
+        s.busy = true;
+        try {
+            Fn fn = fns[id];
+            Ctx c = s.ctx.peek();
+            if (cont != null) {
+                int label = 0;
+                if (fn.lambda) label = number(cont, "label");
+                else if (fn.resumes && cont.getClass().getName().startsWith(fn.cls + "$") && number(cont, "label") < 0) { label = 1; result = field(cont, "result"); }
+                if (label != 0) {
+                    Frame f = waits(fn, fn.lambda ? cont : field(cont, "completion"));
+                    if (f != null) {
+                        tails(s, c, cont, result);
+                        resume(s, c, f);
+                        return f;
+                    }
+                }
+            }
+            if (args == null) return null;
+            Frame top = c.top(), f = new Frame();
+            f.id = id; f.fn = fn; f.args = args;
+            if (!fn.ran) fn.ran = true;
+            fn.calls.incrementAndGet();
+            Walk w = top == null && !fn.lambda || top != null && top.quiet && cont == null ? null : new Walk(top, true);
+            int tok = top == null ? c.tok : 0;
+            Frame by = tok != 0 ? c.creator : top;
+            if (fn.lambda) {
+                Spawn p = spawns.get(cont);
+                if (p != null && p.tok != 0 && p.by != top && w.dispatched) { tok = p.tok; by = p.of; }
+            }
+            Frame up = cont == null || tok != 0 ? null : awaiting(fn.lambda ? cont : null, fn.lambda ? field(cont, "completion") : cont);
+            if (up != null && up.parked && up.hang != 0 && up != top) { tok = up.hang; by = up; } // an event loop runs it inside of another call
+            f.root = by != null ? by.root : new Root();
+            AtomicInteger kept = by != null ? f.root.of(id) : fn.tops;
+            f.quiet = tok < 0 || by != null && by.quiet || kept.incrementAndGet() > CALLS || size > LIMIT / 4 && fn.kept.get() >= CALLS;
+            f.owner = !f.quiet ? f : by == null ? null : by.owner;
+            if (f.quiet) {
+                silent(fn.first);
+                f.task = tok != 0;
+                boolean direct = by != null && !by.quiet && !f.task;
+                if (direct) { f.site = w.line == 0 && top.fn.inlined ? top.fn.end : w.line; if (f.site > 0) top.last = f.site; goesOn(s, top); f.via = w.via; }
+                f.kind = direct ? f.site : by == null || !by.quiet ? 0 : -1 - by.id;
+                rest(s, f, 1, false);
+                if (cont != null) { f.key = cont; f.tok = nextTok(); synchronized (waiting) { waiting.computeIfAbsent(cont, k -> new ArrayList<>()).add(f); } }
+                c.stack.add(f);
+                return f;
+            }
+            fn.kept.incrementAndGet();
+            StringBuilder b = new StringBuilder();
+            values(b, "in", args, fn.hide, fn, f.most = most());
+            f.in = b.toString();
+            if (tok > 0) { b.append(",\"tok\":").append(tok); f.task = true; }
+            else if (top != null) {
+                goesOn(s, top);
+                if (w.line == 0 && top.fn.inlined) w.line = top.fn.end; // the library's part, with what the lambda came to
+                f.site = w.line;
+                if (w.line > 0) { top.last = w.line; b.append(",\"cs\":["); text(b, top.fn.file + ":" + w.line, fn); b.append(']'); }
+                if (w.via != null) { b.append(",\"via\":"); Dump.quote(b, w.via); }
+            }
+            if (cont != null) {
+                f.key = cont;
+                f.tok = nextTok();
+                synchronized (waiting) { waiting.computeIfAbsent(cont, k -> new ArrayList<>()).add(f); }
+            }
+            c.stack.add(f);
+            f.q = emit(s, f, "e", id, b);
+            return f;
+        } catch (Throwable t) { fault(t); return null; } finally { s.busy = false; }
+    }
+
+    private static final Frame OUTSIDE = new Frame();
+    private static final Set<Frame> dirty = ConcurrentHashMap.newKeySet(); // those with calls to log
+    /** rest counts a call that isn't recorded, with the closest recorded one that made it. They are logged before the next event of that. */
+    private static void rest(State s, Frame f, int n, boolean threw) {
+        Frame o = f.owner == null ? OUTSIDE : f.owner;
+        long k = (long) f.id << 32 | f.kind & 0xffffffffL;
+        synchronized (o) {
+            if (o.rest == null) { o.rest = new java.util.LinkedHashMap<>(); dirty.add(o); }
+            if (threw) { // it was counted when it started. If that isn't logged yet, now is better: here it left its caller
+                Integer had = o.rest.get(k);
+                if (had == null) return;
+                if (had == 1) o.rest.remove(k); else o.rest.put(k, had - 1);
+                rest(s, o);
+                rest(s, o, k, 1, ",\"threw\":true" + (f.via == null ? "" : ",\"via\":" + quoted(f.via)));
+                return;
+            }
+            o.rest.merge(k, n, Integer::sum);
+            if (o.ended) rest(s, o);
+        }
+    }
+    private static void rest(State s, Frame o) {
+        if (o.rest == null) return;
+        synchronized (o) {
+            Map<Long, Integer> l = o.rest;
+            if (l == null) return;
+            o.rest = null; dirty.remove(o);
+            for (Map.Entry<Long, Integer> e : l.entrySet()) rest(s, o, e.getKey(), e.getValue(), "");
+        }
+    }
+    private static void rest(State s, Frame o, long k, int n, String more) {
+        int by = (int) k;
+        Fn fn = fns[(int) (k >> 32)];
+        log(",\"g\":" + s.g + ",\"k\":\"o\",\"id\":" + fn.id + ",\"of\":" + o.q + ",\"count\":" + n + (by < 0 ? ",\"by\":" + (-1 - by) : by > 0 ? ",\"cs\":[" + quoted(o.fn.file + ":" + by) + "]" : "") + more + "}\n", fn);
+    }
+
+    /** resumed is e for a function whose call only starts later in the code: it finds the one that goes on here. */
+    public static Object resumed(int id, Object cont) { return on && cont != null ? e(id, null, cont, null) : null; }
+    /** e where the call starts, unless it only goes on. */
+    public static Object e(Object frame, int id, Object[] args, Object cont) { return frame != null ? frame : e(id, args, cont, null); }
+
+    private static void resume(State s, Ctx c, Frame f) {
+        synchronized (f) {
+            if (!f.parked) f.early = f.tok; // the other thread hasn't yet logged that it suspended
+            f.parked = false;
+            f.resumed = true;
+            emit(s, f, "r", f.id, ",\"tok\":" + f.tok);
+            f.tok = nextTok();
+        }
+        c.stack.add(f);
+    }
+
+    /** tails ends the calls that handed their continuation on, as return foo() does. Nothing resumes them. */
+    private static void tails(State s, Ctx c, Object key, Object result) {
+        List<Frame> l;
+        synchronized (waiting) {
+            List<Frame> w = waiting.get(key);
+            if (w == null) return;
+            l = new ArrayList<>();
+            for (int i = w.size() - 1; i >= 0; i--) if (w.get(i).parked && !w.get(i).fn.lambda) l.add(w.get(i));
+        }
+        Throwable t = result != null && result.getClass().getName().equals("kotlin.Result$Failure") ? (Throwable) field(result, "exception") : null;
+        for (Frame f : l) {
+            resume(s, c, f);
+            if (t != null) threw(s, c, f, t, 0); else returned(s, c, f, result, true);
+        }
+    }
+
+    private static void done(Frame f) {
+        if (f.key == null) return;
+        synchronized (waiting) {
+            List<Frame> l = waiting.get(f.key);
+            if (l != null) { l.remove(f); if (l.isEmpty()) waiting.remove(f.key); }
+        }
+    }
+
+    /** settle drops calls above f that never returned: constructors that failed before their object existed. */
+    private static boolean settle(State s, Ctx c, Frame f) {
+        int i = c.stack.lastIndexOf(f);
+        if (i < 0) return false;
+        while (c.stack.size() > i + 1) {
+            Frame x = c.stack.remove(c.stack.size() - 1);
+            emit(s, x, "p", x.id, x.last > 0 ? ",\"cs\":[" + quoted(x.fn.file + ":" + x.last) + "]" : "");
+            f.threw = x.site;
+            done(x);
+        }
+        return true;
+    }
+
+    /** goesOn logs that a call went on after another one threw. */
+    private static void goesOn(State s, Frame f) {
+        if (f.threw > 0) emit(s, f, "c", f.threw, "");
+        f.threw = 0; f.thrown = null;
+    }
+
+    public static void x(Object frame) { x(null, frame, 0); }
+    /** x: a call returned, or suspended at a line. */
+    public static void x(Object value, Object frame, int line) {
+        if (frame == null || !on) return;
+        State s = state();
+        if (s.busy) return;
+        s.busy = true;
+        try {
+            Ctx c = s.ctx.peek();
+            Frame f = (Frame) frame;
+            if (!settle(s, c, f)) return;
+            if (f.key != null && value instanceof Enum && value.getClass().getName().equals("kotlin.coroutines.intrinsics.CoroutineSingletons") && ((Enum<?>) value).name().equals("COROUTINE_SUSPENDED")) {
+                if (line > 0) f.last = line; else line = f.last;
+                if (f.quiet) f.hang = -1;
+                else if ((f.fn.resumes || f.fn.lambda) && line > 0) emit(s, f, "g", line, ",\"tok\":" + (f.hang = nextTok()));
+                c.stack.remove(f);
+                synchronized (f) {
+                    int tok = f.early > 0 ? f.early : f.tok;
+                    if (f.early > 0) f.early = 0; else f.parked = true;
+                    emit(s, f, "s", f.id, ",\"tok\":" + tok + (line > 0 ? ",\"cs\":[" + quoted(f.fn.file + ":" + line) + "]" : ""));
+                }
+                return;
+            }
+            goesOn(s, f);
+            returned(s, c, f, value, f.fn.result);
+            if (f.resumed && f.key != null && !f.fn.lambda) tails(s, c, f.key, value);
+        } catch (Throwable t) { fault(t); } finally { s.busy = false; }
+    }
+
+    private static void returned(State s, Ctx c, Frame f, Object value, boolean result) {
+        c.stack.remove(f);
+        done(f);
+        if (f.quiet) { if (c.stack.isEmpty()) flush(); return; }
+        StringBuilder b = new StringBuilder();
+        if (result && !(value != null && value.getClass().getName().equals("kotlin.Unit"))) values(b, "out", new Object[]{value}, new boolean[]{f.fn.secret}, f.fn, most());
+        after(b, f);
+        emit(s, f, "x", f.id, b);
+        if (c.stack.isEmpty()) flush();
+    }
+
+    /** p: an exception left a call at a line. It is 0 if Kotlin doesn't tell, and below that if the compiler only passed on what was caught. */
+    public static void p(Throwable t, Object frame, int line) {
+        if (frame == null || !on) return;
+        State s = state();
+        if (s.busy) return;
+        s.busy = true;
+        try {
+            Ctx c = s.ctx.peek();
+            Frame f = (Frame) frame;
+            if (!settle(s, c, f)) return;
+            threw(s, c, f, t, line);
+            if (f.resumed && f.key != null && !f.fn.lambda) tails(s, c, f.key, failure(t));
+        } catch (Throwable x) { fault(x); } finally { s.busy = false; }
+    }
+
+    private static Object failure(Throwable t) {
+        try {
+            Class<?> k = Class.forName("kotlin.Result$Failure", false, ClassLoader.getSystemClassLoader());
+            return k.getConstructor(Throwable.class).newInstance(t);
+        } catch (ReflectiveOperationException e) { return null; }
+    }
+
+    private static void threw(State s, Ctx c, Frame f, Throwable t, int line) {
+        c.stack.remove(f);
+        done(f);
+        if (line < 0 && f.caught == t) line = f.was;
+        if (line <= 0) line = f.thrown == t && f.threw > 0 ? f.threw : f.last;
+        StringBuilder b = new StringBuilder();
+        if (!f.quiet) after(b, f);
+        if (line > 0) b.append(",\"cs\":[").append(quoted(f.fn.file + ":" + line)).append(']');
+        b.append(",\"out\":[");
+        text(b, f.fn.secret ? "error(\"" + Dump.type(t) + ": " + Dump.REDACTED + "\")" : Dump.text(t), f.fn);
+        b.append(']');
+        emit(s, f, "p", f.id, b);
+        Frame up = c.top();
+        if (up != null && !f.task && !f.resumed && (!f.quiet || up == f.owner)) {
+            up.threw = f.site > 0 ? f.site : up.last; up.thrown = t;
+            if (f.quiet) rest(s, f, 1, true);
+        }
+        if (up == null) flush();
+    }
+
+    /** b: a segment starts. */
+    public static void b(Object frame, int seg) {
+        if (frame == null || !on) return;
+        State s = state();
+        if (s.busy) return;
+        s.busy = true;
+        try {
+            Frame f = (Frame) frame;
+            if (!settle(s, s.ctx.peek(), f)) return;
+            if (f.quiet) { silent(seg); return; }
+            goesOn(s, f);
+            emit(s, f, "b", seg, "");
+        } catch (Throwable t) { fault(t); } finally { s.busy = false; }
+    }
+
+    /** b with a bit: the segment starts, unless it has in this round. */
+    public static void b(Object frame, int seg, int bit) {
+        if (frame == null || !on) return;
+        Frame f = (Frame) frame;
+        if (f.did.length <= bit / 64) f.did = java.util.Arrays.copyOf(f.did, bit / 64 + 1);
+        f.fresh = (f.did[bit / 64] & 1L << bit % 64) == 0;
+        f.did[bit / 64] |= 1L << bit % 64;
+        if (f.fresh) b(frame, seg);
+    }
+    /** again: a loop has another round, or starts. Where loops share their first instruction, level is its place among them, from the outside in. */
+    public static void again(Object frame, int word, long mask, int level) {
+        if (frame == null) return;
+        Frame f = (Frame) frame;
+        if (f.did.length > word && (level < 0 || level >> 8 >= f.level.length || f.level[level >> 8] <= (level & 255))) f.did[word] &= ~mask;
+    }
+    /** level tells which of them it is, before the jump. */
+    public static void level(Object frame, int level) { 
+        if (frame == null) return;
+        Frame f = (Frame) frame;
+        if (f.level.length <= level >> 8) f.level = java.util.Arrays.copyOf(f.level, (level >> 8) + 2);
+        f.level[level >> 8] = (byte) level;
+    }
+    /** w is v for the variable of a loop, if its round is new. */
+    public static void w(Object frame, int line, String name, Object value) { if (frame != null && ((Frame) frame).fresh) v(frame, line, name, value); }
+
+    /** c: the code itself catches, at a line, what left another one. Its segment follows. */
+    public static void c(Throwable caught, Object frame, int line, int from) {
+        if (frame == null || !on) return;
+        State s = state();
+        if (s.busy) return;
+        s.busy = true;
+        try {
+            Frame f = (Frame) frame;
+            if (!settle(s, s.ctx.peek(), f)) return;
+            if (from >= 0 || f.caught != caught) { f.caught = caught; f.was = from > 0 ? from : f.last; }
+            f.threw = 0; f.thrown = null;
+            if (line > 0) { f.last = line; emit(s, f, "c", line, ""); }
+        } catch (Throwable t) { fault(t); } finally { s.busy = false; }
+    }
+
+    public static void v(Object frame, int line, String name, Object value) {
+        if (frame == null || !on) return;
+        State s = state();
+        if (s.busy) return;
+        s.busy = true;
+        try {
+            Frame f = (Frame) frame;
+            if (!settle(s, s.ctx.peek(), f)) return;
+            if (f.quiet) return;
+            goesOn(s, f);
+            f.last = line;
+            StringBuilder b = new StringBuilder(",\"n\":[");
+            Dump.quote(b, name);
+            b.append(']');
+            values(b, "in", new Object[]{value}, new boolean[]{f.fn.secret || hide(name)}, f.fn, most());
+            emit(s, f, "v", line, b);
+        } catch (Throwable t) { fault(t); } finally { s.busy = false; }
+    }
+
+    // ---- fields of a continuation
+
+    static Object field(Object o, String name) {
+        for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(o);
+            } catch (NoSuchFieldException e) { /* above */ } catch (Exception e) { return null; }
+        }
+        return null;
+    }
+    private static int number(Object o, String name) { Object v = field(o, name); return v instanceof Integer ? (Integer) v : 0; }
+
+    // ---- the log
+
+    private static void values(StringBuilder b, String k, Object[] v, boolean[] hide, Fn fn, int most) {
+        if (v.length == 0) return;
+        b.append(",\"").append(k).append("\":[");
+        for (int i = 0; i < v.length; i++) {
+            if (i > 0) b.append(',');
+            text(b, hide != null && hide[i] ? Dump.REDACTED : Dump.text(v[i], i == 0 && fn.recv && hide == fn.hide, most), fn);
+        }
+        b.append(']');
+    }
+    /** after logs the parameters again if something about them changed. */
+    private static void after(StringBuilder b, Frame f) {
+        StringBuilder x = new StringBuilder();
+        values(x, "in", f.args, f.fn.hide, f.fn, f.most);
+        if (!f.in.contentEquals(x)) b.append(x);
+    }
+
+    /** Long texts are logged once, as t, and stand as a number after that. They are known by a hash of 128 bits. */
+    private static final HashMap<List<Long>, Integer> texts = new HashMap<>();
+    private static long written; // all texts as often as they are used, which is what they take in the trace
+    static boolean shortened() { return written > MUCH; }
+    private static final long MUCH = 40L << 20;
+    private static int most() { return written < MUCH ? 0 : written < 2 * MUCH ? 300 : 60; }
+
+    private static void text(StringBuilder b, String s, Fn fn) {
+        if (s.length() < 24) { Dump.quote(b, s); return; }
+        written += s.length(); // a race costs little
+        long x = s.length(), y = 7;
+        for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); x = (x ^ c) * 0x100000001b3L; y = (y + c) * 0x9E3779B97F4A7C15L; y ^= y >>> 29; }
+        List<Long> k = List.of(x, y);
+        synchronized (LOG) {
+            Integer id = texts.get(k);
+            if (id == null) {
+                texts.put(k, id = texts.size() + 1);
+                StringBuilder t = new StringBuilder(",\"k\":\"t\",\"id\":").append(id).append(",\"in\":[");
+                Dump.quote(t, s);
+                log(t.append("]}\n"), fn);
+            }
+            b.append(id);
+        }
+    }
+    private static String quoted(String s) { StringBuilder b = new StringBuilder(); Dump.quote(b, s); return b.toString(); }
+
+    private static final Object LOG = new Object();
+    private static final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    private static OutputStream file;
+    private static long seq;
+    static int faults;
+    private static long size;
+    static boolean full;
+    private static final long LIMIT = 500L << 20;
+
+    private static long emit(State s, Frame f, String k, int id, CharSequence more) {
+        if (f.quiet) return 0;
+        rest(s, f);
+        if (k.equals("x") || k.equals("p") || k.equals("d")) f.ended = true;
+        return log(",\"g\":" + s.g + ",\"k\":\"" + k + "\",\"id\":" + id + more + "}\n", f.fn);
+    }
+    private static long log(CharSequence line, Fn fn) {
+        byte[] b = line.toString().getBytes(StandardCharsets.UTF_8);
+        synchronized (LOG) {
+            fn.size += b.length;
+            byte[] q = ("{\"q\":" + ++seq).getBytes(StandardCharsets.US_ASCII);
+            buffer.write(q, 0, q.length);
+            buffer.write(b, 0, b.length);
+            if ((size += q.length + b.length) > LIMIT) { full = true; on = false; }
+            if (buffer.size() > 1 << 16) flush();
+            return seq;
+        }
+    }
+    private static void flush() {
+        synchronized (LOG) {
+            try {
+                if (file == null) file = new FileOutputStream(out.resolve(name() + ".events").toFile());
+                buffer.writeTo(file);
+                buffer.reset();
+            } catch (IOException e) { on = false; System.err.println("codetrace: " + e); }
+        }
+    }
+    private static final long BEGAN = System.currentTimeMillis();
+    /** The names of logs sort by when their process started. */
+    static String name() { return BEGAN + "-" + ProcessHandle.current().pid(); }
+
+    static void fault(Throwable t) {
+        try {
+            synchronized (LOG) { if (faults++ > 3) return; }
+            System.err.println("codetrace: a problem in the recorder, not in your code:");
+            t.printStackTrace();
+        } catch (Throwable x) { /* no stack left for it */ }
+    }
+
+    /** stuck tells whether the caller of a function without a state machine still waits for it. */
+    private static boolean stuck(Frame f, List<Frame> all) {
+        for (Frame c : all) if (c.parked && (c.fn.lambda && c.key == f.key || c.fn.resumes && c.key == field(f.key, "completion"))) return true;
+        return false;
+    }
+
+    private static boolean finished;
+
+    /** finish closes the log when the process ends. */
+    public static void finish() {
+        synchronized (LOG) {
+            if (finished) return;
+            finished = true;
+            on = false;
+        }
+        State s = state();
+        s.busy = true;
+        List<Frame> l = new ArrayList<>();
+        synchronized (waiting) { for (List<Frame> x : waiting.values()) l.addAll(x); }
+        l.sort((a, b) -> b.tok - a.tok);
+        for (Frame f : l) if (f.parked) {
+            if (f.fn.resumes || f.fn.lambda || stuck(f, l)) emit(s, f, "d", f.id, ",\"tok\":" + f.tok);
+            else { emit(s, f, "r", f.id, ",\"tok\":" + f.tok); emit(s, f, "x", f.id, ""); }
+        }
+        for (Frame f : new ArrayList<>(dirty)) rest(s, f);
+        if (seq == 0) { out.resolve(name() + ".pid").toFile().delete(); return; }
+        flush();
+        try { file.close(); } catch (IOException e) { /* the reader will tell */ }
+        program.run();
+    }
+}
