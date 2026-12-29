@@ -34,7 +34,7 @@ In a large module, `record -skip REGEXP` leaves out files such as test helpers, 
 - Works on tests, not on a running server yet.
 - Only calls into your module are recorded. Generated files and files that use cgo are skipped.
 - `go f(x)` from the same line is matched by order, `go func() {...}()` is exact.
-- Large values are cut and marked with `…`.
+- Large values are cut and marked with `…`. Of a library's struct only the name, identifying strings and what it carries of your module are recorded, such as the message in a `connect.Request`.
 - The order between goroutines is the order events were logged.
 - The checker proves the values in a fact, not its wording. Reasons and possible problems are the agent's opinion.
 - If a test behaves differently from run to run, the coverage comparison can report a mismatch.

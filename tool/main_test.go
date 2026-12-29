@@ -70,7 +70,10 @@ func TestFlow(t *testing.T) {
 	if !book.Bg || book.Up != at("flow.Bank.Pay") || book.Line == 0 || !slices.Equal(book.In, []string{"flow.Amount{i: 30}"}) {
 		t.Errorf("book: %+v", book)
 	}
-	if n := tr.Nodes[at("flow.note")]; n.Line != 51 {
+	if n := tr.Nodes[at("flow.receive")]; !slices.Equal(n.In, []string{"wrap.Request{Msg: &flow.Amount{i: 30}, …}"}) {
+		t.Errorf("receive: %v", n.In)
+	}
+	if n := tr.Nodes[at("flow.note")]; n.Line != 55 {
 		t.Errorf("note was called at line %d", n.Line)
 	}
 }

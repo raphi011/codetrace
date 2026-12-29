@@ -212,7 +212,7 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 			return
 		}
 		if v.Elem().Kind() == reflect.Struct && foreign(v.Elem().Type()) {
-			opaque(b, v.Elem(), t.Implements(errT))
+			opaque(b, v.Elem(), t.Implements(errT), d)
 			return
 		}
 		b.WriteByte('&')
@@ -221,14 +221,20 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 		dump(b, v.Elem(), d)
 	case reflect.Struct:
 		if foreign(t) {
-			opaque(b, v, t.Implements(errT))
+			opaque(b, v, t.Implements(errT), d)
 			return
 		}
-		b.WriteString(t.String() + "{")
+		b.WriteString(short(t) + "{")
+		_, proto := reflect.PointerTo(t).MethodByName("ProtoReflect")
+		first := true
 		for i := 0; i < v.NumField(); i++ {
-			if i > 0 {
+			if proto && !t.Field(i).IsExported() {
+				continue // protobuf's bookkeeping
+			}
+			if !first {
 				b.WriteString(", ")
 			}
+			first = false
 			n := t.Field(i).Name
 			b.WriteString(n + ": ")
 			if hide(n) {
@@ -360,9 +366,28 @@ func foreign(t reflect.Type) bool {
 	return p != "" && p != mod && !strings.HasPrefix(p, mod+"/") && !strings.HasSuffix(p, "_test")
 }
 
-// opaque prints library structs by name only, plus what identifies them.
-func opaque(b *strings.Builder, v reflect.Value, isErr bool) {
+// short is a type's name without its type arguments, which are whole import paths.
+func short(t reflect.Type) string {
+	s, _, _ := strings.Cut(t.String(), "[")
+	return s
+}
+
+// ours tells whether a type is a struct of the module, or a pointer to or a list of one.
+func ours(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
+		t = t.Elem()
+	}
+	return t.Kind() == reflect.Struct && t.PkgPath() != "" && !foreign(t)
+}
+
+// opaque prints library structs by name only, plus what identifies them and what they
+// carry of the module, such as the message in a connect.Request.
+func opaque(b *strings.Builder, v reflect.Value, isErr bool, d int) {
 	t := v.Type()
+	if t.PkgPath() == "google.golang.org/protobuf/types/known/timestamppb" && t.Name() == "Timestamp" {
+		b.WriteString(time.Unix(v.FieldByName("Seconds").Int(), v.FieldByName("Nanos").Int()).UTC().Format(time.RFC3339Nano))
+		return
+	}
 	if t == reflect.TypeOf(time.Time{}) && v.CanInterface() {
 		b.WriteString(v.Interface().(time.Time).Format(time.RFC3339Nano))
 		return
@@ -388,5 +413,16 @@ func opaque(b *strings.Builder, v reflect.Value, isErr bool) {
 			}
 		}
 	}
-	b.WriteString(t.String() + "{" + strings.Join(append(parts, "…"), ", ") + "}")
+	for i := 0; i < v.NumField(); i++ {
+		if f := t.Field(i); f.IsExported() && ours(f.Type) {
+			var x strings.Builder
+			if hide(f.Name) {
+				x.WriteString("‹redacted›")
+			} else {
+				dump(&x, v.Field(i), d+1)
+			}
+			parts = append(parts, f.Name+": "+x.String())
+		}
+	}
+	b.WriteString(short(t) + "{" + strings.Join(append(parts, "…"), ", ") + "}")
 }
