@@ -150,17 +150,18 @@
 {/snippet}
 
 {#snippet controls()}
-  <div class="@container flex shrink-0 items-center gap-2 border-t bg-bg px-8 py-3 max-[900px]:px-4">
-    {#if k > 0}<button class="flex h-10 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="Previous step (left arrow)" onclick={() => viewer.toStep(k - 1)}><ArrowLeft size={16} aria-hidden="true" />Back</button>{:else if desk}<button class="flex h-10 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="The finding (left arrow)" onclick={() => desk.go({ view: 'finding' })}><ArrowLeft size={16} aria-hidden="true" />Finding</button>{/if}
-    {#if k < steps.length - 1}
-      <button class="flex h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg bg-accent px-4 font-medium text-accent-ink hover:brightness-110" title="Next step (right arrow)" onclick={() => viewer.toStep(k + 1)}><span class="truncate">Next: {steps[k + 1].title}</span><ArrowRight size={16} class="shrink-0" aria-hidden="true" /></button>
-    {:else if desk}{const next = $derived(desk.good[desk.at + 1])}<button class="flex h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-4 font-medium hover:bg-surface" onclick={() => (next ? desk.go({ id: next.id }) : desk.leave())}><span class="truncate">{next ? 'Next finding: ' + next.title : 'All findings'}</span><ArrowRight size={16} class="shrink-0" aria-hidden="true" /></button>
-    {:else}<span class="flex-1"></span>{/if}
-    {#if chat.on}<button class="flex h-10 shrink-0 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="Ask about this step (c)" aria-label="Ask about this step" onclick={() => chat.add(from.step(k))}><MessageSquarePlus size={16} aria-hidden="true" /><span class="hidden @min-[460px]:inline">Ask</span></button>{:else}
-    <button class="flex h-10 shrink-0 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="Copies a prompt for any coding agent: what this step shows and how to look it up. Add your question" aria-label={viewer.copied === 'ask' ? 'Copied' : 'Copy as prompt'} onclick={() => viewer.ask()}>
-      {#if viewer.copied === 'ask'}<Check size={16} aria-hidden="true" />{:else}<Copy size={16} aria-hidden="true" />{/if}<span class="hidden @min-[460px]:inline">{viewer.copied === 'ask' ? 'Copied' : 'Copy as prompt'}</span>
+  <!-- Next is always last, so that it stays under the pointer from step to step. -->
+  <div class="@container shrink-0 border-t bg-bg pr-4 pl-5.5 max-[900px]:px-2"><div class="flex items-center gap-1 py-2">
+    {#if k > 0}<button class="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-mut hover:bg-raised hover:text-ink pointer-coarse:h-10 pointer-coarse:px-3" title="Previous step (left arrow)" onclick={() => viewer.toStep(k - 1)}><ArrowLeft size={15} aria-hidden="true" />Back</button>{:else if desk}<button class="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-mut hover:bg-raised hover:text-ink pointer-coarse:h-10 pointer-coarse:px-3" title="The finding (left arrow)" onclick={() => desk.go({ view: 'finding' })}><ArrowLeft size={15} aria-hidden="true" />Finding</button>{/if}
+    <span class="flex-1"></span>
+    {#if chat.on}<button class="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-mut hover:bg-raised hover:text-ink pointer-coarse:h-10 pointer-coarse:px-3" title="Ask about this step (c)" aria-label="Ask about this step" onclick={() => chat.add(from.step(k))}><MessageSquarePlus size={15} aria-hidden="true" /><span class="hidden @min-[400px]:inline">Ask</span></button>{:else}
+    <button class="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-mut hover:bg-raised hover:text-ink pointer-coarse:h-10 pointer-coarse:px-3" title="Copies a prompt for any coding agent: what this step shows and how to look it up. Add your question" aria-label={viewer.copied === 'ask' ? 'Copied' : 'Copy as prompt'} onclick={() => viewer.ask()}>
+      {#if viewer.copied === 'ask'}<Check size={15} aria-hidden="true" />{:else}<Copy size={15} aria-hidden="true" />{/if}<span class="hidden @min-[460px]:inline">{viewer.copied === 'ask' ? 'Copied' : 'Copy as prompt'}</span>
     </button>{/if}
-  </div>
+    {#if k < steps.length - 1}
+      <button class="flex h-8 min-w-0 items-center gap-2 rounded-md px-3 text-[13px] font-medium pointer-coarse:h-10 ml-1 bg-accent text-accent-ink hover:brightness-110" title="Next step (right arrow)" onclick={() => viewer.toStep(k + 1)}><span class="truncate">Next: {steps[k + 1].title}</span><ArrowRight size={15} class="shrink-0" aria-hidden="true" /></button>
+    {:else if desk}{const next = $derived(desk.good[desk.at + 1])}<button class="flex h-8 min-w-0 items-center gap-2 rounded-md px-3 text-[13px] font-medium pointer-coarse:h-10 ml-1 border hover:bg-surface" onclick={() => (next ? desk.go({ id: next.id }) : desk.leave())}><span class="truncate">{next ? 'Next finding: ' + next.title : 'All findings'}</span><ArrowRight size={15} class="shrink-0" aria-hidden="true" /></button>{/if}
+  </div></div>
 {/snippet}
 
 {#if step}

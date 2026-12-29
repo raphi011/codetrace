@@ -46,7 +46,7 @@
 {/snippet}
 
 {#snippet next()}
-  <div class="flex shrink-0 border-t bg-bg px-8 py-3 max-[900px]:px-4"><button class="flex h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg bg-accent px-4 font-medium text-accent-ink hover:brightness-110" title="First step (right arrow)" onclick={() => desk.go({ view: 'story', step: 0 })}><span class="truncate">See how it happens: {f.story[0].title}</span><ArrowRight size={16} class="shrink-0" aria-hidden="true" /></button></div>
+  <div class="flex shrink-0 justify-end border-t bg-bg py-2 pr-4 pl-8 max-[900px]:px-2"><button class="flex h-8 min-w-0 items-center gap-2 rounded-md px-3 text-[13px] font-medium pointer-coarse:h-10 bg-accent text-accent-ink hover:brightness-110" title="First step (right arrow)" onclick={() => desk.go({ view: 'story', step: 0 })}><span class="truncate">See how it happens: {f.story[0].title}</span><ArrowRight size={16} class="shrink-0" aria-hidden="true" /></button></div>
 {/snippet}
 
 {#snippet value(name: string, v: string, cls: string, e?: Evidence, run: '' | 'after' = '')}
