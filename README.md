@@ -68,7 +68,9 @@ In a large module, `record -skip REGEXP` leaves out files such as test helpers, 
 
 A run of the test is stopped after 10 minutes, with the build that runs it. `record -timeout 30m` allows more. What it did until then is recorded, and the page says that it was stopped. The test runs twice, each time with this limit.
 
-`record -redact 'iban|token'` hides matching field and variable names. Values inside other strings are not caught, so use test data.
+`record -redact 'iban|token'` hides the values of fields and variables with a matching name, and what a function with a matching name returns, throws or panics with. For a method the name of its type counts too. When it is given, what a failing test prints is held back.
+
+It goes by names, so the same value stays readable under another one: in an argument of such a function or in what it stores elsewhere, in another function's parameter or result, inside a longer string, or in a recovered panic that became another error. Go hides it in the variable that a call's result or a `recover` is assigned to, but not if the function was called through a variable with another name. Use test data.
 
 ## Ask an agent
     codetrace serve
@@ -106,7 +108,7 @@ The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The ag
 - Recording slows threads down, so it can bring out a race that the test rarely shows on its own.
 - When a test handles very much, later values are cut to a few words. A recording stops at 500 MB and names the largest functions.
 - The lambda of a `sortedBy` runs for both sides of a comparison, and is shown as two calls.
-- `-redact` also covers accessors such as `getToken` and functions with a matching name. It doesn't cover the text of exceptions or a secret under another name. When `-redact` is given, what the test prints is held back.
+- `-redact` also covers accessors such as `getToken`, and all that a function with a matching name handles, its arguments and variables too. The text of other exceptions stays readable.
 - When the test passes alone and fails while it is recorded, `record` and the page say so.
 - After a change to `tool/jvm/src`, run `tool/jvm/build.sh`: the agent in the binary is built from it.
 

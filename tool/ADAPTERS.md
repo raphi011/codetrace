@@ -54,7 +54,9 @@ What a caller did after one of its calls threw decides which of its lines ran. T
 ## Values
 Text in one grammar, whatever the language: `true`, `12`, `"quoted, with JSON escapes"`, `[a, b]`, `map{k: v}`, `pkg.Type{field: value}`, `error("message")`, `func`, and the language's own word for nothing: `nil`, `null`. Type names are dropped when shown, so `{` must follow them directly. A result that starts with `error(` counts as a failure. Cut values end in `…`. Equal neighbours in a list can be written once, `[7 ×5, 8]`. Library objects give their name and what identifies them, `lib.Type{ID: "x", …}`. Never call the traced code to print a value.
 
-`redact` is a case-insensitive regexp on parameter, variable, field and key names. It applies to a key without its quotes, and to each part of a dotted name as well: `^token$` matches `u.token` and `map{"token": …}`. Write `‹redacted›` for their values, so they never reach the disk. The core repeats it on named values and fields.
+`redact` is a case-insensitive regexp on parameter, variable, field and key names. It applies to a key without its quotes, and to each part of a dotted name as well: `^token$` matches `u.token` and `map{"token": …}`. Write `‹redacted›` for their values, so they never reach the disk.
+
+A function whose name matches, or a part of it as in `Token.read`, hides what it returns (`out`, and variables named in `results`) and what it throws, also in the `p` of the calls that this goes through. Its type may stay: `error("IOError: ‹redacted›")`. The core repeats all this, and drops `message`, but only your runtime can keep it off the disk.
 
 ## coverage.json: the independent witness, optional
 `{"tool": "Go's coverage", "counts": true, "blocks": [{"file": "a.go", "line": 3, "col": 12, "hits": 2}]}` from a separate run without instrumentation. `tool` is shown to the reader.

@@ -40,14 +40,15 @@ type builder struct {
 	left   map[string]int  // s and g events still to come, by kind and tok
 	held   map[int][]event // threads that are ahead of an s or g of another one
 	wait   map[string][]int
-	early  map[int]int // when the call of a tok resumed, before its s
-	rest   []event     // calls that were only counted
+	early  map[int]int  // when the call of a tok resumed, before its s
+	rest   []event      // calls that were only counted
+	flying map[int]bool // threads where what a function that is to be redacted threw goes from call to call
 }
 type spawn struct{ node, line, q int }
 
 func build(p *Program, es []event, hide *regexp.Regexp) (*Trace, error) {
 	b := &builder{&Trace{Module: p.Module, Command: p.Command, Lang: p.Lang, Files: p.Files, Refs: p.Refs, Defs: p.Defs, Fns: p.Fns, Segs: p.Segs, Loops: p.Loops, Nodes: []Node{}},
-		p, hide, map[int][]int{}, map[int]spawn{}, map[int]int{}, map[int][]mark{}, map[string]int{}, map[int][]event{}, map[string][]int{}, map[int]int{}, nil}
+		p, hide, map[int][]int{}, map[int]spawn{}, map[int]int{}, map[int][]mark{}, map[string]int{}, map[int][]event{}, map[string][]int{}, map[int]int{}, nil, map[int]bool{}}
 	for _, e := range es {
 		if e.K == "s" || e.K == "g" {
 			b.left[e.K+fmt.Sprint(e.Tok)]++
@@ -132,7 +133,12 @@ func (b *builder) mask(names, v []string) []string {
 	return v
 }
 
+// hushed tells whether a function's results and what it throws are to be redacted.
+func (b *builder) hushed(f Fn) bool { return secret(b.hide, f.Name) }
+
 func (b *builder) take(e event) error {
+	flying := b.flying[e.G]
+	delete(b.flying, e.G)
 	s := b.open[e.G]
 	top := -1
 	if len(s) > 0 {
@@ -195,6 +201,11 @@ func (b *builder) take(e event) error {
 		n.To, n.Post = e.Q, b.mask(fn.Params, e.In)
 		if e.K == "x" {
 			n.Out = b.mask(fn.Results, e.Out)
+			for i := range n.Out {
+				if b.hushed(fn) {
+					n.Out[i] = redacted
+				}
+			}
 			if l := site(e.CS, fn); l > 0 {
 				n.Stops = append(n.Stops, [3]int{e.Q, l})
 			} else {
@@ -208,6 +219,17 @@ func (b *builder) take(e event) error {
 		n.Stops = append(n.Stops, [3]int{e.Q, n.Panic})
 		if len(e.Out) > 0 {
 			n.Threw = conceal(e.Out[0], b.hide)
+		}
+		if flying = flying || b.hushed(fn); flying {
+			b.flying[e.G] = true
+			for i := top; i < len(b.Nodes); i++ { // it may come from a call that this one made
+				if x := &b.Nodes[i]; i > top && n.Threw != "" && x.Threw == n.Threw && !strings.Contains(x.Threw, redacted) {
+					x.Threw = redacted
+				}
+			}
+			if n.Threw != "" && !strings.Contains(n.Threw, redacted) {
+				n.Threw = redacted
+			}
 		}
 	case "s":
 		if i, ok := b.parked[e.Tok]; ok {
@@ -236,7 +258,13 @@ func (b *builder) take(e event) error {
 		}
 	case "v":
 		if top >= 0 {
-			b.Nodes[top].Vals = append(b.Nodes[top].Vals, Val{e.Q, e.ID, e.N, b.mask(e.N, e.In)})
+			v, fn := b.mask(e.N, e.In), b.Fns[b.Nodes[top].Fn]
+			for i := range v {
+				if b.hushed(fn) && slices.Contains(fn.Results, e.N[i]) {
+					v[i] = redacted
+				}
+			}
+			b.Nodes[top].Vals = append(b.Nodes[top].Vals, Val{e.Q, e.ID, e.N, v})
 		}
 	case "g":
 		b.starts[e.Tok] = spawn{top, e.ID, e.Q}

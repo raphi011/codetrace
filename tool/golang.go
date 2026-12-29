@@ -98,7 +98,7 @@ func (golang) record(r Request) error {
 	said := map[string]string{"test": "passed"}
 	if failed != "" || again != "" {
 		said["test"] = "failed"
-		if r.Redact == "" {
+		if r.Redact == "" { // it may hold what is to be hidden
 			said["message"] = why(cmp.Or(again, failed))
 		}
 	}
@@ -292,7 +292,7 @@ func instrument(abs, tmp string, skip, hide *regexp.Regexp) (*goModule, error) {
 				}
 			}
 			q := filepath.Join(tmp, strings.ReplaceAll(rel, "/", "__"))
-			if err := os.WriteFile(q, rewrite(t, p, f, rel, src), 0o600); err != nil {
+			if err := os.WriteFile(q, rewrite(t, p, f, rel, src, hide), 0o600); err != nil {
 				return nil, err
 			}
 			ov[full] = q
@@ -319,15 +319,20 @@ func instrument(abs, tmp string, skip, hide *regexp.Regexp) (*goModule, error) {
 	return m, os.WriteFile(m.overlay, b, 0o600)
 }
 
-// secrets tells the runtime which parameters and results to redact. It doesn't know their names.
+// secrets tells the runtime which parameters and results to redact, and which functions. It doesn't know their names.
 func secrets(t *Program, hide *regexp.Regexp) string {
 	var b strings.Builder
 	b.WriteString("\nvar secrets = map[int][2][]int{")
+	var hushed []string
 	for i, f := range t.Fns {
 		var at [2][]string
+		all := secret(hide, f.Name)
+		if all {
+			hushed = append(hushed, strconv.Itoa(i)+": true")
+		}
 		for k, names := range [][]string{f.Params, f.Results} {
 			for j, n := range names {
-				if n != "" && secret(hide, n) {
+				if k == 1 && all || n != "" && secret(hide, n) {
 					at[k] = append(at[k], strconv.Itoa(j))
 				}
 			}
@@ -336,7 +341,138 @@ func secrets(t *Program, hide *regexp.Regexp) string {
 			fmt.Fprintf(&b, "%d: {{%s}, {%s}}, ", i, strings.Join(at[0], ", "), strings.Join(at[1], ", "))
 		}
 	}
-	return b.String() + "}\n"
+	return b.String() + "}\nvar hushed = map[int]bool{" + strings.Join(hushed, ", ") + "}\n"
+}
+
+// named is a function's name as Fn has it: a method's comes after its type's.
+func named(o types.Object) string {
+	if fn, ok := o.(*types.Func); ok && fn.Signature().Recv() != nil {
+		rt := fn.Signature().Recv().Type()
+		if pt, ok := rt.(*types.Pointer); ok {
+			rt = pt.Elem()
+		}
+		if nt, ok := rt.(*types.Named); ok {
+			return nt.Obj().Name() + "." + o.Name()
+		}
+	}
+	return o.Name()
+}
+
+func declName(d *ast.FuncDecl) string {
+	if d.Recv != nil && len(d.Recv.List) > 0 {
+		return strings.TrimPrefix(types.ExprString(d.Recv.List[0].Type), "*") + "." + d.Name.Name
+	}
+	return d.Name.Name
+}
+
+// rootVar is the variable that an expression such as x.y.z begins with.
+func rootVar(info *types.Info, e ast.Expr) types.Object {
+	for {
+		switch v := e.(type) {
+		case *ast.SelectorExpr:
+			e = v.X
+		case *ast.Ident:
+			return info.ObjectOf(v)
+		default:
+			return nil
+		}
+	}
+}
+
+// givenOut has the variables whose values the functions that are to be redacted return or panic with.
+func givenOut(info *types.Info, f *ast.File, hide *regexp.Regexp) map[types.Object]bool {
+	out := map[types.Object]bool{}
+	mark := func(n ast.Node) {
+		ast.Inspect(n, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if v, ok := info.ObjectOf(id).(*types.Var); ok {
+					out[v] = true
+				}
+			}
+			return true
+		})
+	}
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil || !secret(hide, declName(fd)) {
+			continue
+		}
+		ast.Inspect(fd, func(n ast.Node) bool {
+			switch v := n.(type) {
+			case *ast.FuncType:
+				if v.Results != nil {
+					mark(v.Results)
+				}
+			case *ast.ReturnStmt:
+				mark(v)
+			case *ast.CallExpr:
+				if isBuiltin(info, v, "panic") {
+					mark(v)
+				}
+			case *ast.AssignStmt:
+				if len(v.Rhs) == 1 && isBuiltin(info, v.Rhs[0], "recover") {
+					mark(v)
+				}
+			}
+			return true
+		})
+	}
+	return out
+}
+
+func isBuiltin(info *types.Info, e ast.Expr, name string) bool {
+	if c, ok := ast.Unparen(e).(*ast.CallExpr); ok {
+		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok {
+			b, ok := info.Uses[id].(*types.Builtin)
+			return ok && b.Name() == name
+		}
+	}
+	return false
+}
+
+// hushes tells whether a value is what a function that is to be redacted returned, or a part of it.
+func hushes(info *types.Info, e ast.Expr, hide *regexp.Regexp) bool {
+	for {
+		switch v := e.(type) {
+		case *ast.ParenExpr:
+			e = v.X
+		case *ast.StarExpr:
+			e = v.X
+		case *ast.UnaryExpr:
+			e = v.X
+		case *ast.SelectorExpr:
+			e = v.X
+		case *ast.IndexExpr:
+			e = v.X
+		case *ast.SliceExpr:
+			e = v.X
+		case *ast.TypeAssertExpr:
+			e = v.X
+		case *ast.CallExpr:
+			if info.Types[v.Fun].IsType() && len(v.Args) == 1 {
+				e = v.Args[0]
+				continue
+			}
+			fun := ast.Unparen(v.Fun)
+			switch x := fun.(type) {
+			case *ast.IndexExpr:
+				fun = x.X
+			case *ast.IndexListExpr:
+				fun = x.X
+			}
+			if _, ok := fun.(*ast.CallExpr); ok { // what a function that it gave out returns
+				e = fun
+				continue
+			}
+			if s, ok := fun.(*ast.SelectorExpr); ok {
+				fun = s.Sel
+			}
+			id, ok := fun.(*ast.Ident)
+			return ok && info.Uses[id] != nil && secret(hide, named(info.Uses[id]))
+		default:
+			return false
+		}
+	}
 }
 
 func refs(t *Program, p *packages.Package, f *ast.File, rel, abs string, defs map[types.Object]int) {
@@ -360,19 +496,7 @@ func refs(t *Program, p *packages.Package, f *ast.File, rel, abs string, defs ma
 			if r, err := filepath.Rel(abs, pos.Filename); err == nil && !strings.HasPrefix(r, "..") && pos.IsValid() {
 				d.File, d.Line = filepath.ToSlash(r), pos.Line
 			} else {
-				a := o.Name()
-				if fn, ok := o.(*types.Func); ok {
-					if rv := fn.Signature().Recv(); rv != nil {
-						rt := rv.Type()
-						if pt, ok := rt.(*types.Pointer); ok {
-							rt = pt.Elem()
-						}
-						if nt, ok := rt.(*types.Named); ok {
-							a = nt.Obj().Name() + "." + a
-						}
-					}
-				}
-				d.URL = "https://pkg.go.dev/" + o.Pkg().Path() + "#" + a
+				d.URL = "https://pkg.go.dev/" + o.Pkg().Path() + "#" + named(o)
 			}
 			k = len(t.Defs)
 			defs[o] = k
@@ -384,8 +508,9 @@ func refs(t *Program, p *packages.Package, f *ast.File, rel, abs string, defs ma
 	})
 }
 
-func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byte) []byte {
+func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byte, hide *regexp.Regexp) []byte {
 	fset := p.Fset
+	kept := givenOut(p.TypesInfo, f, hide)
 	off := func(x token.Pos) int { return fset.PositionFor(x, false).Offset }
 	lc := func(x token.Pos) [2]int { q := fset.PositionFor(x, false); return [2]int{q.Line, q.Column} }
 	line := func(x token.Pos) int { return fset.PositionFor(x, false).Line }
@@ -410,8 +535,11 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 		}
 		return ""
 	}
-	vals := func(ln int, es ...ast.Expr) string {
+	// vals logs what was assigned, and from is where it came from.
+	vals := func(ln int, from []ast.Expr, es ...ast.Expr) string {
 		var a []string
+		hush := slices.ContainsFunc(from, func(e ast.Expr) bool { return hushes(p.TypesInfo, e, hide) })
+		caught := hide != nil && len(from) == 1 && isBuiltin(p.TypesInfo, from[0], "recover")
 		for _, e := range es {
 			if e == nil {
 				continue
@@ -422,7 +550,13 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 				}
 			}
 			if n := pure(e); n != "" {
-				a = append(a, strconv.Quote(n)+", "+n)
+				v := n
+				if hush || kept[rootVar(p.TypesInfo, e)] {
+					v = "zz_.Hidden{}"
+				} else if caught {
+					v = "zz_.Caught(" + n + ")"
+				}
+				a = append(a, strconv.Quote(n)+", "+v)
 			}
 		}
 		if a == nil {
@@ -433,20 +567,21 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 	stmtVals := func(s ast.Stmt) string {
 		switch v := s.(type) {
 		case *ast.AssignStmt:
-			return vals(line(v.Pos()), v.Lhs...)
+			return vals(line(v.Pos()), v.Rhs, v.Lhs...)
 		case *ast.IncDecStmt:
-			return vals(line(v.Pos()), v.X)
+			return vals(line(v.Pos()), nil, v.X)
 		case *ast.DeclStmt:
 			if g, ok := v.Decl.(*ast.GenDecl); ok && g.Tok == token.VAR {
-				var es []ast.Expr
+				var es, from []ast.Expr
 				for _, sp := range g.Specs {
 					if vs := sp.(*ast.ValueSpec); len(vs.Values) > 0 {
+						from = append(from, vs.Values...)
 						for _, n := range vs.Names {
 							es = append(es, n)
 						}
 					}
 				}
-				return vals(line(v.Pos()), es...)
+				return vals(line(v.Pos()), from, es...)
 			}
 		}
 		return ""
@@ -598,7 +733,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 			case *ast.RangeStmt:
 				pre := ""
 				if v.Tok != token.ILLEGAL {
-					pre = vals(line(v.Pos()), v.Key, v.Value)
+					pre = vals(line(v.Pos()), []ast.Expr{v.X}, v.Key, v.Value)
 				}
 				s := block(v.Body, pre)
 				pres[v.Body] = "done"
@@ -627,10 +762,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 			if v.Body == nil {
 				continue
 			}
-			nm := v.Name.Name
-			if v.Recv != nil && len(v.Recv.List) > 0 {
-				nm = strings.TrimPrefix(types.ExprString(v.Recv.List[0].Type), "*") + "." + nm
-			}
+			nm := declName(v)
 			id := enter(nm, "", v.Pos(), v.Recv, v.Type, v.Body, nil)
 			walk(v.Body, id, nm, nm)
 		case *ast.GenDecl:
@@ -704,6 +836,9 @@ func goTest(r Request, env []string, args ...string) (failed string, err error) 
 			return "", fmt.Errorf("%s", b)
 		}
 		failed = string(b) + "\n"
+		if r.Redact != "" {
+			b = []byte(heldBack)
+		}
 		// A crash says why at its start, a failed test at its end.
 		if len(b) > 5000 {
 			b = append(append(b[:2500:2500], "\n…\n"...), b[len(b)-2500:]...)

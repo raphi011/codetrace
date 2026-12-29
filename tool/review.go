@@ -296,7 +296,7 @@ func review(args []string) {
 		fl.StringVar(&o.Skip, "skip", "", "regexp of files to leave out")
 		fl.StringVar(&o.Focus, "focus", "", "regexp of the call the page is about")
 		fl.DurationVar(&o.Timeout, "timeout", defaultLimit, "stop a run of the test after this long, as in codetrace record")
-		fl.StringVar(&o.Redact, "redact", "", "regexp of field and variable names to redact. Literals in the source stay readable")
+		fl.StringVar(&o.Redact, "redact", "", "regexp of the names of fields, variables and functions whose values or results to redact. Literals in the source stay readable")
 		fl.StringVar(&add, "add", "", "directory with files to add for the proof, such as its test")
 		fl.StringVar(&fix, "fix", "", "directory with the files the fix changes or adds: the test runs again with them")
 		fl.IntVar(&o.Times, "times", 3, "how often to run it, to see whether the outcome is stable")

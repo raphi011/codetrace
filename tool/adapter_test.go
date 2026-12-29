@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,6 +63,32 @@ func TestExternal(t *testing.T) {
 	}
 	if err := tr.prove(&Ev{Call: 1, Check: "panicked"}); err == nil || !strings.Contains(err.Error(), "never threw") {
 		t.Errorf("panicked: %v", err)
+	}
+}
+
+// The toy's runtime logs what every function gives. The core hides that of those whose names match,
+// also what they throw, in the calls that it goes through.
+func TestExternalRedact(t *testing.T) {
+	toy(t)
+	tr := recorded(t, "-lang", "toy", "-dir", "testdata/toy/project", "-run", "main", "-redact", "^(fetch|fail)$")
+	for i, want := range []string{"[] ", "[‹redacted›] ", "[10] ", "[‹redacted›] ", "[20] ", "[] ‹redacted›"} {
+		if got := fmt.Sprint(tr.Nodes[i].Out, " ", tr.Nodes[i].Threw); got != want {
+			t.Errorf("call %d, %s: %s, not %s", i, tr.name(i), got, want)
+		}
+	}
+	fn := func(name string) Fn {
+		return Fn{Name: name, File: "a", Line: 1, Body: 1, End: 9, Results: []string{"r"}}
+	}
+	p := &Program{Files: map[string]string{"a": strings.Repeat("\n", 9)}, Fns: []Fn{fn("top"), fn("Token.read"), fn("deep")}, Segs: []Seg{{}, {}, {}}}
+	boom, cs := []string{`error("boom")`}, []string{"a:2"}
+	es := []event{{K: "e", ID: 0}, {K: "e", ID: 1}, {K: "v", ID: 2, N: []string{"r"}, In: []string{"1"}}, {K: "e", ID: 2}, {K: "p", ID: 2, Out: boom, CS: cs}, {K: "p", ID: 1, Out: boom, CS: cs}, {K: "p", ID: 0, Out: boom, CS: cs}}
+	for i := range es {
+		es[i].Q, es[i].G = i+1, 1
+	}
+	tr, err := build(p, es, regexp.MustCompile("(?i)token"))
+	must(err)
+	if b, _ := json.Marshal(tr.Nodes); strings.Contains(string(b), "boom") || tr.Nodes[1].Vals[0].V[0] != redacted {
+		t.Errorf("%s", b)
 	}
 }
 

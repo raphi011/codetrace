@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -427,6 +428,45 @@ func TestRedact(t *testing.T) {
 	must(err)
 	if s := regexp.MustCompile("s3cret-[a-z]*").FindAllString(string(b), -1); s != nil || !strings.Contains(string(b), redacted) {
 		t.Errorf("events.ndjson has %v", s)
+	}
+}
+
+// Nor does what a function gives or panics with whose own name matches, also not under the name that the caller gives it.
+func TestRedactFunctions(t *testing.T) {
+	dir, err := filepath.Abs("testdata/multi")
+	must(err)
+	for _, run := range []string{"TestHush", "TestHushFails", "TestHushDies"} {
+		out := t.TempDir()
+		said := printed(t, func() {
+			defer func(was *os.File) { os.Stderr = was }(os.Stderr)
+			os.Stderr = os.Stdout
+			must(golang{}.record(Request{Format: format, Dir: dir, Pkg: "./hush", Run: "^" + run + "$", Redact: "token", Out: out}))
+		})
+		clean := func(what, s string) {
+			if x := regexp.MustCompile("HUNTER[-a-z!]*").FindAllString(s, -1); x != nil {
+				t.Errorf("%s: %s has %v", run, what, x)
+			}
+		}
+		clean("the output", said)
+		fs, err := os.ReadDir(out)
+		must(err)
+		for _, f := range fs {
+			b, err := os.ReadFile(filepath.Join(out, f.Name()))
+			must(err)
+			clean(f.Name(), string(b))
+		}
+	}
+	tr := recorded(t, "-dir", dir, "-pkg", "./hush", "-run", "^TestHush$", "-redact", "token")
+	b, err := json.Marshal(tr)
+	must(err)
+	if strings.Contains(string(b), "HUNTER") || len(tr.Check.Mismatches) > 0 {
+		t.Errorf("the trace has it, or %v", tr.Check.Mismatches)
+	}
+	for name, want := range map[string]string{"hush.Token": "[‹redacted›]", "hush.TokenError": "[‹redacted› ‹redacted›]", "hush.caught": "[true]", "hush.other": "[\"seen\"]", "hush.Box[T].Token": "[‹redacted›]", "hush.TokenMaker.func1": "[‹redacted›]"} {
+		i := slices.IndexFunc(tr.Nodes, func(n Node) bool { return tr.fname(tr.Fns[n.Fn]) == name })
+		if i < 0 || fmt.Sprint(tr.Nodes[i].Out) != want {
+			t.Errorf("%s: want %s in %v", name, want, tr.Nodes[max(i, 0)])
+		}
 	}
 }
 

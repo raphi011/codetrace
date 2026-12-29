@@ -50,6 +50,7 @@ var (
 	path   = os.Getenv("ZZPATH") // import path of dir
 	dir    = os.Getenv("ZZDIR")
 	redact *regexp.Regexp
+	flying = map[int]bool{} // goroutines with a panic that left a function that is to be redacted
 )
 
 func init() {
@@ -190,6 +191,12 @@ func Enter(id int, in ...any) int {
 func Exit(id int, res []any, in []any) {
 	cs, _, p := frames(4)
 	if p {
+		if hushed[id] {
+			g, _ := gid()
+			mu.Lock()
+			flying[g] = true
+			mu.Unlock()
+		}
 		emit(ev{K: "p", ID: id, In: mask(in, secrets[id][0]), CS: cs})
 		return
 	}
@@ -209,13 +216,28 @@ func mask(v []any, secret []int) []string {
 	return out
 }
 
+// Hidden stands for a value that is not to be logged.
+type Hidden struct{}
+
+// Caught is what a recover gave, unless it came from a function that is to be redacted.
+func Caught(v any) any {
+	g, _ := gid()
+	mu.Lock()
+	defer mu.Unlock()
+	if v != nil && flying[g] {
+		delete(flying, g)
+		return Hidden{}
+	}
+	return v
+}
+
 func B(id int) { emit(ev{K: "b", ID: id}) }
 func V(line int, kv ...any) {
 	e := ev{K: "v", ID: line}
 	for i := 0; i+1 < len(kv); i += 2 {
 		n := kv[i].(string)
 		e.N = append(e.N, n)
-		if hide(n) {
+		if _, hidden := kv[i+1].(Hidden); hidden || hide(n) {
 			e.In = append(e.In, "‹redacted›")
 			continue
 		}

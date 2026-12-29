@@ -168,7 +168,7 @@ func record(args []string) {
 	skip := fl.String("skip", "", "regexp of files to leave out, such as test helpers; generated files always are")
 	focus := fl.String("focus", "", "regexp of a call, such as api.server.Create: the page opens on the first one, with what other goroutines did meanwhile")
 	limit := fl.Duration("timeout", defaultLimit, "stop the test, with the build that runs it, after this long. It runs twice, each time with this limit")
-	red := fl.String("redact", "", "regexp of field and variable names to redact")
+	red := fl.String("redact", "", "regexp of the names of fields, variables and functions whose values or results to redact")
 	fl.Parse(args)
 	if *run == "" {
 		die("-run is required")
@@ -246,7 +246,9 @@ func capture(k take) *Trace {
 	if t.Title == "" {
 		t.Title = k.run
 	}
-	t.Test, t.Why = outcome(tmp)
+	if t.Test, t.Why = outcome(tmp); hide != nil {
+		t.Why = "" // what a test prints has no names to go by
+	}
 	if t.Why == "" && t.Test == "failed" {
 		for _, n := range t.Nodes { // what left a call from outside
 			if n.Up < 0 && n.Threw != "" {
