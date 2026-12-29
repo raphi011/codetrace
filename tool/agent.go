@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,9 +17,6 @@ import (
 	"strconv"
 	"strings"
 )
-
-//go:embed guide.md
-var guide string
 
 type Notes struct {
 	Summary   *Note             `json:"summary,omitempty"`
@@ -36,10 +35,11 @@ type Step struct {
 	Show     []Show `json:"show"`
 }
 type Show struct {
-	Call int   `json:"call"`
-	From int   `json:"from"`
-	To   int   `json:"to"`
-	Mark []int `json:"mark,omitempty"`
+	In   string `json:"in,omitempty"` // after: the run with the fix, in a finding
+	Call int    `json:"call"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+	Mark []int  `json:"mark,omitempty"`
 }
 type Note struct {
 	ID       string `json:"id,omitempty"`
@@ -50,6 +50,7 @@ type Note struct {
 	Evidence []Ev   `json:"evidence,omitempty"`
 }
 type Ev struct {
+	In    string `json:"in,omitempty"` // as in Show
 	As    string `json:"as,omitempty"`
 	Check string `json:"check,omitempty"`
 	Call  int    `json:"call"`
@@ -58,6 +59,8 @@ type Ev struct {
 	Value text   `json:"value,omitempty"`
 	Fn    string `json:"fn,omitempty"`
 	Round int    `json:"round,omitempty"`
+
+	many bool // the name had several values there, and this is one of them
 }
 
 // text accepts "903", 903 and true alike.
@@ -105,12 +108,21 @@ func open(name string, args []string, more func(*flag.FlagSet)) (*Trace, string,
 		rest = append(rest, fl.Arg(0))
 		args = fl.Args()[1:]
 	}
+	if f, id, ok := strings.Cut(*path, "#"); ok {
+		return openReview(f).trace(id), *path, rest
+	}
 	b, err := os.ReadFile(*path)
 	if err != nil {
 		die("%v. Record one first: codetrace record -run TestName", err)
 	}
+	if isReview(b) {
+		die("%s is a review. Name a finding, as in -t '%s#ID', or '%[1]s#ID/after' for the run with its fix", *path, *path)
+	}
 	t := &Trace{}
-	if err := json.Unmarshal(b, t); err != nil || t.Version != 2 {
+	if err := json.Unmarshal(b, t); err != nil {
+		die("%s can't be read: %v", *path, err)
+	}
+	if t.Version != version {
 		die("%s isn't a trace from this version. Record it again.", *path)
 	}
 	return t, *path, rest
@@ -118,8 +130,15 @@ func open(name string, args []string, more func(*flag.FlagSet)) (*Trace, string,
 
 // ---- names and values
 
-func last(p string) string            { return p[strings.LastIndexByte(p, '/')+1:] }
-func (t *Trace) fname(f Fn) string    { return last(f.Pkg) + "." + f.Name }
+func (t *Trace) fname(f Fn) string {
+	if f.Pkg == "" {
+		return f.Name
+	}
+	if i := strings.LastIndex(f.Pkg, t.Lang.PkgSep); i >= 0 {
+		return f.Pkg[i+len(t.Lang.PkgSep):] + "." + f.Name
+	}
+	return f.Pkg + "." + f.Name
+}
 func (t *Trace) name(i int) string    { return t.fname(t.Fns[t.Nodes[i].Fn]) }
 func (t *Trace) source(f Fn) []string { return strings.Split(t.Files[f.File], "\n")[f.Line-1 : f.End] }
 
@@ -133,6 +152,22 @@ func (t *Trace) hides(name string) bool {
 	return false
 }
 
+// callTree has the calls that each call made in their order, and those that nothing here made.
+func (t *Trace) callTree() (kids [][]int, roots []int) {
+	kids = make([][]int, len(t.Nodes))
+	for i, n := range t.Nodes {
+		if n.Up < 0 {
+			roots = append(roots, i)
+		} else {
+			kids[n.Up] = append(kids[n.Up], i)
+		}
+	}
+	for _, k := range append(kids[:len(kids):len(kids)], roots) {
+		sort.SliceStable(k, func(a, b int) bool { return t.Nodes[k[a]].At < t.Nodes[k[b]].At })
+	}
+	return
+}
+
 func (t *Trace) kids(i int) (k []int) {
 	for j := range t.Nodes {
 		if t.Nodes[j].Up == i {
@@ -144,16 +179,22 @@ func (t *Trace) kids(i int) (k []int) {
 }
 
 var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-var typeName = regexp.MustCompile(`\b\w+\.\w+\{`)
-var opaque = regexp.MustCompile(`\w+: \{…\}(, )?`)
+var typeName = regexp.MustCompile(`(?:[\pL\pN_$]+\.)*[\pL\pN_$]+\{`)
+var opaque = regexp.MustCompile(`[\pL\pN_$]+: \{…\}(, )?`)
 
-// tidy drops type names and pointers, as the viewer does.
+// tidy drops type names and pointers. The viewer has it too, and how a value is taken apart, as it
+// shows any part of one. testdata/values.json holds what both have to make of a value.
 func tidy(s string) string {
 	var b strings.Builder
 	at := 0
 	clean := func(x string) string {
 		x = strings.ReplaceAll(x, "&", "")
-		x = typeName.ReplaceAllString(x, "{")
+		x = typeName.ReplaceAllStringFunc(x, func(s string) string {
+			if s == "map{" {
+				return s
+			}
+			return "{"
+		})
 		return opaque.ReplaceAllString(x, "")
 	}
 	for _, m := range quoted.FindAllStringIndex(s, -1) {
@@ -163,8 +204,8 @@ func tidy(s string) string {
 	}
 	b.WriteString(clean(s[at:]))
 	r := b.String()
-	if strings.HasPrefix(r, "error(") {
-		r = strings.TrimSuffix(strings.TrimPrefix(r, "error("), ")")
+	if x, ok := strings.CutPrefix(r, "error("); ok && strings.HasSuffix(x, ")") {
+		return x[:len(x)-1]
 	}
 	return r
 }
@@ -176,8 +217,9 @@ func cut(s string, n int) string {
 }
 func dull(s string) bool { return s == "{…}" || s == "func" || s == "{}" }
 
-func split(s string) (out []string) {
-	d, a, q := 0, 0, false
+// outside finds the first separator that isn't in a text or in brackets, or -1.
+func outside(s, sep string) int {
+	d, q := 0, false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if q {
@@ -195,18 +237,35 @@ func split(s string) (out []string) {
 			d++
 		case '}', ']', ')':
 			d--
-		case ',':
-			if d == 0 && i+1 < len(s) && s[i+1] == ' ' {
-				out = append(out, s[a:i])
-				a = i + 2
+		default:
+			if d == 0 && strings.HasPrefix(s[i:], sep) {
+				return i
 			}
 		}
 	}
-	return append(out, s[a:])
+	return -1
 }
 
-var keyed = regexp.MustCompile(`(?s)^("(?:[^"\\]|\\.)*"|[\w-]+): (.*)$`)
-var step = regexp.MustCompile(`^(?:\.(\w+)|\[("(?:[^"\\]|\\.)*"|\d+)\])`)
+func split(s string) (out []string) {
+	for {
+		i := outside(s, ", ")
+		if i < 0 {
+			return append(out, s)
+		}
+		out, s = append(out, s[:i]), s[i+2:]
+	}
+}
+
+// pair splits a field or an entry of a map. A key can be a struct.
+func pair(s string) (k, v string, ok bool) {
+	if i := outside(s, ": "); i > 0 {
+		return s[:i], s[i+2:], true
+	}
+	return "", "", false
+}
+
+var closes = regexp.MustCompile(`^\s*(?:\}|(end)\b)`) // a line that ends a block
+var step = regexp.MustCompile(`^(?:\.([\pL\pN_$]+)|\[("(?:[^"\\]|\\.)*"|\d+)\])`)
 
 // field follows .Name, [0] and ["key"] into a tidied value.
 func field(v, path string) (string, bool) {
@@ -222,16 +281,27 @@ func field(v, path string) (string, bool) {
 		}
 		parts := split(v[1 : len(v)-1])
 		if i, err := strconv.Atoi(m[2]); err == nil && v[0] == '[' {
-			if i >= len(parts) {
+			v = ""
+			for _, p := range parts {
+				x, n := run(p)
+				if strings.HasPrefix(x, "…") {
+					break // what follows was left out
+				}
+				if i < n {
+					v = x
+					break
+				}
+				i -= n
+			}
+			if v == "" {
 				return "", false
 			}
-			v = parts[i]
 			continue
 		}
 		want, ok := m[1]+m[2], false
 		for _, p := range parts {
-			if k := keyed.FindStringSubmatch(p); k != nil && k[1] == want {
-				v, ok = k[2], true
+			if k, x, is := pair(p); is && k == want {
+				v, ok = x, true
 				break
 			}
 		}
@@ -264,12 +334,7 @@ func (t *Trace) status(i, line, lo, hi int) string {
 	n := &t.Nodes[i]
 	f := t.Fns[n.Fn]
 	src := strings.Split(t.Files[f.File], "\n")[line-1]
-	at, best := [2]int{line, len(src) - len(strings.TrimLeft(src, "\t")) + 1}, -1
-	for k, s := range t.Segs {
-		if t.Fns[s.Fn].File == f.File && !before(at, s.A) && before(at, s.B) && (best < 0 || !before(s.A, t.Segs[best].A)) {
-			best = k
-		}
-	}
+	best := t.innermost(t.segsOf(f.File), [2]int{line, indent(src) + 1})
 	if line == f.Line || line == f.End || best < 0 {
 		return "yes"
 	}
@@ -279,22 +344,15 @@ func (t *Trace) status(i, line, lo, hi int) string {
 		}
 		return "yes"
 	}
-	if n.Panic > 0 && line > n.Panic {
-		return "no"
-	}
-	if n.Panic == 0 {
-		for _, k := range t.kids(i) {
-			if c := t.Nodes[k]; c.Panic > 0 && !c.Go && c.Line < line && c.At >= lo && c.At < hi {
-				return "no"
-			}
-		}
-	}
-	for _, s := range n.Segs {
-		if s[0] == best && s[1] >= lo && s[1] < hi {
-			return "yes"
-		}
+	if t.ran(i, best, line, lo, hi) {
+		return "yes"
 	}
 	return "no"
+}
+
+// loopAt is the loop that starts at a line, or -1. Of several there the outermost has the others in its rounds.
+func (t *Trace) loopAt(fn, line int) int {
+	return slices.IndexFunc(t.Loops, func(l Loop) bool { return l.Fn == fn && l.Line == line && l.End > line })
 }
 
 func (t *Trace) rounds(i int, l Loop, lo, hi int) (h []int) {
@@ -331,11 +389,11 @@ func (t *Trace) roundOf(i, line, q int) int {
 func (t *Trace) args(i, max int) string {
 	n := t.Nodes[i]
 	f := t.Fns[n.Fn]
-	recv := strings.Contains(f.Name, ".") && !f.Lit && len(n.In) > 1
+	recv := f.Recv
 	var a []string
 	for j, v := range n.In {
 		if x := tidy(v); !dull(x) && !(recv && j == 0) && j < len(f.Params) {
-			a = append(a, f.Params[j]+"="+cut(x, max))
+			a = append(a, f.Params[j]+"="+cut(oneLine(x), max))
 		}
 	}
 	return strings.Join(a, ", ")
@@ -343,50 +401,101 @@ func (t *Trace) args(i, max int) string {
 func (t *Trace) result(i, max int) string {
 	n := t.Nodes[i]
 	if n.Panic > 0 {
-		return " PANICKED"
+		if n.Threw != "" {
+			return " " + strings.ToUpper(t.Lang.Panicked) + ": " + cut(oneLine(tidy(n.Threw)), max)
+		}
+		return " " + strings.ToUpper(t.Lang.Panicked)
 	}
 	var a []string
 	for _, v := range n.Out {
-		a = append(a, cut(tidy(v), max))
+		a = append(a, cut(oneLine(tidy(v)), max))
 	}
 	if a == nil {
 		return ""
 	}
 	return " -> " + strings.Join(a, ", ")
 }
-func (t *Trace) sig(i int) string {
-	n := t.Nodes[i]
-	seen, b := map[int]bool{}, fmt.Sprint(n.Fn, n.Panic > 0)
-	for _, s := range n.Segs {
-		if !seen[s[0]] {
-			seen[s[0]] = true
-			b += fmt.Sprint(",", s[0])
+
+// paths gives calls that took the same path, with all that they called, the same number.
+func (t *Trace) paths(kids [][]int) []int {
+	ids, out := map[string]int{}, make([]int, len(t.Nodes))
+	for i := len(out) - 1; i >= 0; i-- { // a call comes before those that it made
+		n := t.Nodes[i]
+		seen, b := map[int]bool{}, fmt.Appendln(nil, n.Fn, n.Panic > 0)
+		for _, s := range n.Segs {
+			if !seen[s[0]] {
+				seen[s[0]] = true
+				b = fmt.Append(b, s[0], ",")
+			}
 		}
+		for _, k := range kids[i] {
+			b = fmt.Append(b, "(", out[k])
+		}
+		b = append(b, strings.Join(t.uncalled(n.Rest, 0, math.MaxInt), ",")...)
+		id, ok := ids[string(b)]
+		if !ok {
+			id = len(ids)
+			ids[string(b)] = id
+		}
+		out[i] = id
 	}
-	for _, k := range t.kids(i) {
-		b += "(" + t.sig(k) + ")"
+	return out
+}
+
+// uncalled says which calls between two events were only counted.
+func (t *Trace) uncalled(rest []Rest, lo, hi int) (s []string) {
+	type at struct{ fn, line int }
+	sum, order := map[at]int{}, []at{}
+	for _, r := range rest {
+		k := at{r.Fn, r.Line}
+		if r.By >= 0 {
+			k.line = -1
+		}
+		if r.Q < lo || r.Q >= hi {
+			continue
+		}
+		if sum[k] == 0 {
+			order = append(order, k)
+		}
+		sum[k] += r.N
 	}
-	return b
+	slices.SortStableFunc(order, func(a, b at) int { return cmp.Compare(min(b.line, 0), min(a.line, 0)) })
+	for _, k := range order {
+		x := fmt.Sprintf("+ %s of %s", count(sum[k], "more call", "more calls"), t.fname(t.Fns[k.fn]))
+		if k.line > 0 {
+			x += fmt.Sprintf(" at line %d", k.line)
+		} else if k.line < 0 {
+			x += " inside of such calls"
+		}
+		s = append(s, x+", counted but not recorded")
+	}
+	return s
 }
 
 func outline(args []string) {
-	all := false
+	all, differ := false, false
 	t, _, _ := open("outline", args, func(f *flag.FlagSet) {
 		f.BoolVar(&all, "all", false, "with a focus: also the calls outside it, and always: what hidden calls called")
+		f.BoolVar(&differ, "mismatches", false, "only list where the recording and the coverage tool differ, by what they have in common")
 	})
-	fmt.Printf("%s: %d calls. ", t.Title, len(t.Nodes))
-	if len(t.Check.Mismatches) == 0 {
-		fmt.Printf("The recording is complete.\n")
-	} else {
-		fmt.Printf("WARNING, %d counts differ from Go's coverage: %s\n", len(t.Check.Mismatches), strings.Join(few(t.Check.Mismatches), "; "))
+	if differ {
+		fmt.Printf("%s: %s\n", t.Title, t.Check.brief())
+		t.Check.differ("", true)
+		return
+	}
+	fmt.Printf("%s: %d calls. %s\n", t.Title, len(t.Nodes), t.Check.verdict())
+	if t.Git != nil {
+		fmt.Printf("Recorded at commit %s.\n", t.Git)
 	}
 	fmt.Print("Marks: [explain] needs a function note, [done] has one, [small] is trivial, [hidden] is left out of the page, [=N] took the same path as call N.\n\n")
-	first, mark := map[string]int{}, map[string]bool{}
+	kids, roots := t.callTree()
+	paths := t.paths(kids)
+	first, mark := map[int]int{}, map[string]bool{}
 	var walk func(i, d int)
 	group := func(k []int, d int) {
 		for a := 0; a < len(k); {
 			b := a + 1
-			for b < len(k) && t.sig(k[b]) == t.sig(k[a]) && t.Nodes[k[b]].Line == t.Nodes[k[a]].Line {
+			for b < len(k) && paths[k[b]] == paths[k[a]] && t.Nodes[k[b]].Line == t.Nodes[k[a]].Line {
 				b++
 			}
 			if b-a > 4 {
@@ -404,8 +513,8 @@ func outline(args []string) {
 	walk = func(i, d int) {
 		n := t.Nodes[i]
 		f := t.Fns[n.Fn]
-		s, nm, m := t.sig(i), t.name(i), ""
-		k := t.kids(i)
+		s, nm, m := paths[i], t.name(i), ""
+		k := kids[i]
 		if x, ok := first[s]; ok {
 			m = fmt.Sprintf(" [=%d]", x)
 		} else {
@@ -425,13 +534,19 @@ func outline(args []string) {
 		}
 		g := ""
 		if n.Bg {
-			g = " (background goroutine, meanwhile)"
+			g = " (background " + t.Lang.Task + ", meanwhile)"
 		} else if n.Go {
-			g = " (goroutine)"
+			g = " (" + t.Lang.Task + ")"
 		} else if f.Defer {
 			g = " (deferred)"
 		} else if n.Via != "" {
-			g = " (via " + last(n.Via) + ")"
+			g = " (via " + n.Via[strings.LastIndexByte(n.Via, '/')+1:] + ")"
+		}
+		if len(n.Waits) > 0 {
+			g += fmt.Sprintf(" (suspended %d×)", len(n.Waits))
+		}
+		if n.Dropped {
+			g += " (cancelled)"
 		}
 		if t.hides(nm) {
 			m += " [hidden]"
@@ -441,21 +556,31 @@ func outline(args []string) {
 			return
 		}
 		group(k, d+1)
+		for _, x := range t.uncalled(n.Rest, 0, math.MaxInt) {
+			fmt.Printf("%s%s\n", strings.Repeat("  ", d+1), x)
+		}
 	}
-	roots := t.kids(-1)
 	for _, r := range roots {
 		if t.Nodes[r].Main && !all {
-			fmt.Printf("Only the focus is listed. The %d other calls that nothing recorded made: outline -all.\n\n", len(roots)-1)
+			if n := len(roots) - 1; n > 0 {
+				fmt.Printf("Only the focus is listed. %s started outside the focus. List them with outline -all.\n\n", count(n, "more call was", "more calls were"))
+			}
 			roots = []int{r}
 			break
 		}
 	}
 	group(roots, 0)
+	for _, x := range t.uncalled(t.Rest, 0, math.MaxInt) {
+		fmt.Println(x)
+	}
 }
 
 func show(args []string) {
-	round := 0
-	t, _, ids := open("show", args, func(f *flag.FlagSet) { f.IntVar(&round, "round", 0, "for long loops: show this round") })
+	round, full := 0, false
+	t, _, ids := open("show", args, func(f *flag.FlagSet) {
+		f.IntVar(&round, "round", 0, "for long loops: show this round")
+		f.BoolVar(&full, "full", false, "show long values whole")
+	})
 	if len(ids) == 0 {
 		die("which call? codetrace show ID, with an ID from codetrace outline")
 	}
@@ -467,11 +592,28 @@ func show(args []string) {
 		if x > 0 {
 			fmt.Println()
 		}
-		t.print(i, round)
+		t.print(i, round, full)
 	}
 }
 
-func (t *Trace) print(i, pick int) {
+const shown = 160 // characters of a value, unless all of it is asked for
+
+// closes tells whether a line ends a block, with } or where the language has it with end.
+func (t *Trace) closes(file, line string) bool {
+	m := closes.FindStringSubmatch(line)
+	return m != nil && (m[1] == "" || slices.Contains(t.Lang.Syntax[strings.TrimPrefix(filepath.Ext(file), ".")].Keywords, "end"))
+}
+
+func (t *Trace) print(i, pick int, full bool) {
+	long := 0
+	short := func(s string) string {
+		s = oneLine(s)
+		if n := len([]rune(s)); full || n <= shown {
+			return s
+		}
+		long++
+		return cut(s, shown)
+	}
 	n := t.Nodes[i]
 	f := t.Fns[n.Fn]
 	raw := strings.Split(t.Files[f.File], "\n")
@@ -481,11 +623,11 @@ func (t *Trace) print(i, pick int) {
 	}
 	fmt.Println()
 	if x := t.Notes.Functions[t.name(i)]; x != "" {
-		fmt.Println("note:", x)
+		fmt.Println("note:", oneLine(x))
 	}
 	for j, v := range n.In {
 		if j < len(f.Params) && !dull(tidy(v)) {
-			fmt.Printf("  %s = %s\n", f.Params[j], cut(tidy(v), 600))
+			fmt.Printf("  %s = %s\n", f.Params[j], short(tidy(v)))
 		}
 	}
 	kids, used := t.kids(i), map[int]bool{}
@@ -504,19 +646,22 @@ func (t *Trace) print(i, pick int) {
 		var a []string
 		for _, k := range order {
 			if !dull(m[k]) {
-				a = append(a, k+" = "+cut(m[k], 300))
+				a = append(a, k+" = "+short(m[k]))
 			}
 		}
 		return strings.Join(a, "; ")
 	}
-	base := len(raw[f.Line-1]) - len(strings.TrimLeft(raw[f.Line-1], "\t"))
+	level := levels(raw)
+	base := level(raw[f.Line-1])
 	line := func(l int, tail string) {
 		s := raw[l-1]
-		tabs := len(s) - len(strings.TrimLeft(s, "\t"))
 		if tail != "" {
 			tail = "    // " + tail
 		}
-		fmt.Printf("%5d  %s%s%s\n", l, strings.Repeat("  ", max(0, tabs-base)), strings.TrimLeft(s, "\t"), tail)
+		fmt.Printf("%5d  %s%s%s\n", l, strings.Repeat("  ", max(0, level(s)-base)), strings.TrimLeft(s, "\t "), tail)
+	}
+	rest := func(l, lo, hi int) []string {
+		return t.uncalled(slices.DeleteFunc(slices.Clone(n.Rest), func(r Rest) bool { return r.Line != l }), lo, hi)
 	}
 	calls := func(l, lo, hi int) bool {
 		var at []int
@@ -535,7 +680,11 @@ func (t *Trace) print(i, pick int) {
 			}
 			fmt.Printf("         => #%d %s(%s)%s\n", k, t.name(k), t.args(k, 60), t.result(k, 80))
 		}
-		return len(at) > 0
+		more := rest(l, lo, hi)
+		for _, x := range more {
+			fmt.Printf("         => %s\n", x)
+		}
+		return len(at)+len(more) > 0
 	}
 	var body func(a, b, lo, hi int)
 	body = func(a, b, lo, hi int) {
@@ -560,19 +709,17 @@ func (t *Trace) print(i, pick int) {
 				l = e
 				continue
 			}
-			loop := -1
-			for k, x := range t.Loops {
-				if x.Fn == n.Fn && x.Line == l && x.End > l {
-					loop = k
-				}
-			}
-			if loop >= 0 {
+			if loop := t.loopAt(n.Fn, l); loop >= 0 {
 				x := t.Loops[loop]
 				for j := l; j <= x.Body; j++ {
 					line(j, "")
 				}
 				calls(l, lo, hi)
 				hits := t.rounds(i, x, lo, hi)
+				last := x.End // of the lines in a round
+				if t.closes(f.File, raw[x.End-1]) {
+					last--
+				}
 				if len(hits) == 0 {
 					fmt.Println("         [no rounds]")
 				}
@@ -594,9 +741,12 @@ func (t *Trace) print(i, pick int) {
 						continue
 					}
 					fmt.Printf("       -- round %d of %d: %s\n", r+1, len(hits), vals(l, h, end))
-					body(x.Body+1, x.End-1, h, end)
+					body(x.Body+1, last, h, end)
 				}
-				line(x.End, "")
+				if last < x.End {
+					line(x.End, vals(x.End, lo, hi)) // what a loop inside an expression came to
+					calls(x.End, lo, hi)
+				}
 				l = x.End
 				continue
 			}
@@ -606,7 +756,7 @@ func (t *Trace) print(i, pick int) {
 				continue
 			}
 			v := vals(l, lo, hi)
-			has := false
+			has := len(rest(l, lo, hi)) > 0
 			for _, k := range kids {
 				if c := t.Nodes[k]; c.Line == l && c.At >= lo && c.At < hi {
 					has = true
@@ -629,25 +779,34 @@ func (t *Trace) print(i, pick int) {
 			fmt.Printf("         => #%d %s(%s)%s\n", k, t.name(k), t.args(k, 60), t.result(k, 80))
 		}
 	}
+	for _, x := range rest(0, 0, math.MaxInt) {
+		fmt.Printf("         => %s\n", x)
+	}
 	if n.Panic > 0 {
-		fmt.Printf("  panicked at line %d\n", n.Panic)
+		fmt.Printf("  %s at line %d\n", t.Lang.Panicked, n.Panic)
+		if n.Threw != "" {
+			fmt.Printf("  threw = %s\n", short(tidy(n.Threw)))
+		}
 	}
 	for j, v := range n.Out {
 		nm := "return"
 		if len(n.Out) > 1 {
 			nm = fmt.Sprintf("return.%d", j)
 		}
-		fmt.Printf("  %s = %s\n", nm, cut(tidy(v), 600))
+		fmt.Printf("  %s = %s\n", nm, short(tidy(v)))
 	}
 	for j, v := range n.Post {
 		if j < len(f.Params) && j < len(n.In) && tidy(v) != tidy(n.In[j]) {
-			fmt.Printf("  after %s = %s\n", f.Params[j], cut(tidy(v), 600))
+			fmt.Printf("  after %s = %s\n", f.Params[j], short(tidy(v)))
 		}
 	}
 	for _, x := range t.Notes.List {
 		if x.Call == i {
-			fmt.Printf("  %s %s line %d: %s\n", x.ID, x.Kind, x.Line, x.Text)
+			fmt.Printf("  %s %s line %d: %s\n", x.ID, x.Kind, x.Line, oneLine(x.Text))
 		}
+	}
+	if long > 0 {
+		fmt.Printf("%s cut at %d characters: show -full %d has all of them\n", count(long, "value was", "values were"), shown, i)
 	}
 }
 
@@ -723,6 +882,20 @@ func norm(s string) string {
 
 // prove checks one piece of evidence against the recording and fills in the recorded value.
 func (t *Trace) prove(e *Ev) error {
+	if e.In != "" {
+		o, err := t.in(e.In)
+		if err != nil {
+			return err
+		}
+		c := *e
+		c.In = ""
+		if err := o.prove(&c); err != nil {
+			return fmt.Errorf("with the fix: %w", err)
+		}
+		c.In = e.In
+		*e = c
+		return nil
+	}
 	if e.Call < 0 || e.Call >= len(t.Nodes) {
 		return fmt.Errorf("there is no call %d", e.Call)
 	}
@@ -736,7 +909,7 @@ func (t *Trace) prove(e *Ev) error {
 		return nil
 	}
 	want := func(got string) error {
-		if e.Value != "" && norm(string(e.Value)) != got {
+		if e.Value != "" && !equal(string(e.Value), got, false) {
 			return fmt.Errorf("%s: recorded %s, not %s", where, got, e.Value)
 		}
 		e.Value = text(got)
@@ -757,44 +930,55 @@ func (t *Trace) prove(e *Ev) error {
 		return nil
 	case "panicked":
 		if n.Panic == 0 {
-			return fmt.Errorf("%s didn't panic", where)
+			return fmt.Errorf("%s never %s", where, t.Lang.Panicked)
 		}
 		e.Line = n.Panic
 		return nil
+	case "returned":
+		if n.Panic > 0 {
+			return fmt.Errorf("%s %s", where, t.Lang.Panicked)
+		}
+		if n.Open || n.Dropped {
+			return fmt.Errorf("%s never ended", where)
+		}
+		return nil
 	case "rounds":
+		var had []int
 		for _, l := range t.Loops {
 			if l.Fn == n.Fn && l.Line == e.Line {
-				return want(strconv.Itoa(len(t.rounds(e.Call, l, n.From, n.To+1))))
+				had = append(had, len(t.rounds(e.Call, l, n.From, n.To+1)))
+			}
+		}
+		if len(slices.Compact(slices.Clone(had))) > 1 {
+			return fmt.Errorf("line %d of %s has %d loops, with %s rounds. Say it with calls or values", e.Line, where, len(had), strings.Trim(fmt.Sprint(had), "[]"))
+		} else if had != nil {
+			return want(strconv.Itoa(had[0]))
+		}
+		for _, n := range t.Check.Notes { // such as rounds that aren't recorded
+			if strings.Contains(n, fmt.Sprintf("loop at %s:%d ", f.File, e.Line)) {
+				return errors.New(n)
 			}
 		}
 		return fmt.Errorf("%s has no loop at line %d", where, e.Line)
 	case "calls":
-		c, known := 0, false
+		known := false
 		for _, x := range t.Fns {
 			known = known || t.fname(x) == e.Fn
 		}
 		if !known {
 			return fmt.Errorf("no function %q in this module, use the names from outline", e.Fn)
 		}
-		for j := range t.Nodes {
-			if t.name(j) != e.Fn {
-				continue
-			}
-			for u := t.Nodes[j].Up; u >= 0; u = t.Nodes[u].Up {
-				if u == e.Call {
-					c++
-					break
-				}
-			}
+		if slices.Contains(t.Unknown, e.Fn) {
+			return fmt.Errorf("some calls of %s were left out of the recording without a count, so how often it was called isn't known", e.Fn)
 		}
-		return want(strconv.Itoa(c))
+		return want(strconv.Itoa(t.calls(e.Call, e.Fn)))
 	case "", "value":
 		e.Check = ""
 	default:
 		return fmt.Errorf("unknown check %q", e.Check)
 	}
 	if e.Name == "" || e.Value == "" {
-		return fmt.Errorf("evidence needs a name and a value")
+		return fmt.Errorf(`evidence needs a name and a value. An empty text is "\"\""`)
 	}
 	var got []string
 	switch {
@@ -815,7 +999,11 @@ func (t *Trace) prove(e *Ev) error {
 			}
 		}
 		if n.Panic > 0 {
-			return fmt.Errorf("%s panicked, so it returned nothing", where)
+			return fmt.Errorf("%s %s, so it returned nothing", where, t.Lang.Panicked)
+		}
+	case n.Threw != "" && (e.Name == "threw" || strings.HasPrefix(e.Name, "threw.")):
+		if v, ok := field(tidy(n.Threw), e.Name[len("threw"):]); ok {
+			got = append(got, v)
 		}
 	case strings.HasPrefix(e.Name, "after "):
 		if v, ok := within(f.Params, n.Post, e.Name[6:]); ok {
@@ -861,8 +1049,9 @@ func (t *Trace) prove(e *Ev) error {
 	}
 	w := norm(string(e.Value))
 	for _, g := range got {
-		if norm(g) == w {
+		if norm(g) == w || equal(g, w, false) {
 			e.Value = text(g)
+			e.many = slices.ContainsFunc(got, func(o string) bool { return !equal(o, g, false) })
 			return nil
 		}
 	}
@@ -870,12 +1059,20 @@ func (t *Trace) prove(e *Ev) error {
 }
 
 var hole = regexp.MustCompile(`\{([^{}]+)\}`)
-var number = regexp.MustCompile(`\b\d+(?:[.,]\d+)*\b`)
+var number = regexp.MustCompile(`(?:^|[^\pL\pN_])(\d+(?:[.,]\d+)*)(\pL*)`)
 
+// numbers finds those in a text or in source. 10k is 10000, not 10.
 func numbers(s string) map[string]bool {
 	m := map[string]bool{}
-	for _, x := range number.FindAllString(s, -1) {
-		m[x] = true
+	for _, x := range number.FindAllStringSubmatch(s, -1) {
+		n := x[1]
+		switch x[2] {
+		case "k", "K":
+			n += "000"
+		case "m", "M":
+			n += "000000"
+		}
+		m[n] = true
 	}
 	return m
 }
@@ -965,8 +1162,12 @@ func (t *Trace) checkStep(s *Step) error {
 	if len(s.Show) == 0 {
 		return fmt.Errorf("it shows no code")
 	}
-	ok, src, lines := map[string]bool{}, "", 0
+	src, lines := "", 0
 	for _, w := range s.Show {
+		t, err := t.in(w.In)
+		if err != nil {
+			return err
+		}
 		if w.Call < 0 || w.Call >= len(t.Nodes) {
 			return fmt.Errorf("there is no call %d", w.Call)
 		}
@@ -989,17 +1190,58 @@ func (t *Trace) checkStep(s *Step) error {
 		if err := t.prove(&s.Evidence[i]); err != nil {
 			return fmt.Errorf("evidence %d: %w", i+1, err)
 		}
-		for x := range numbers(string(s.Evidence[i].Value)) {
+	}
+	return grounded(s.Text, s.Why, s.Evidence, src)
+}
+
+// with is a run that knows the one with the fix, if there is one.
+func (t *Trace) with(after []*Trace) *Trace {
+	c := *t
+	if len(after) > 0 {
+		c.after = after[0]
+	}
+	return &c
+}
+
+var nothing = regexp.MustCompile(`^[\s{}()\[\],;]*$`)
+
+// blank tells which marked lines of a step have nothing to see.
+func (t *Trace) blank(s Step) (out []string) {
+	for _, w := range s.Show {
+		r, err := t.in(w.In)
+		if err != nil || w.Call < 0 || w.Call >= len(r.Nodes) {
+			continue
+		}
+		lines := strings.Split(r.Files[r.Fns[r.Nodes[w.Call].Fn].File], "\n")
+		for _, m := range w.Mark {
+			if m < 1 || m > len(lines) || !nothing.MatchString(lines[m-1]) {
+				continue
+			}
+			is := "is empty"
+			if x := strings.TrimSpace(lines[m-1]); x != "" {
+				is = "is only " + x
+			}
+			out = append(out, fmt.Sprintf("marked line %d of call %d %s. Mark the line that the text is about", m, w.Call, is))
+		}
+	}
+	return
+}
+
+// grounded checks that every {name} has a value, and that a number in the text comes from the evidence or the source.
+func grounded(text, why string, evs []Ev, src string) error {
+	ok := map[string]bool{}
+	for _, e := range evs {
+		for x := range numbers(string(e.Value)) {
 			ok[x] = true
 		}
 	}
-	for _, m := range hole.FindAllStringSubmatch(s.Text+s.Why, -1) {
-		if !slices.ContainsFunc(s.Evidence, func(e Ev) bool { return e.As == m[1] || e.As == "" && e.Name == m[1] }) {
+	for _, m := range hole.FindAllStringSubmatch(text+why, -1) {
+		if !slices.ContainsFunc(evs, func(e Ev) bool { return e.As == m[1] || e.As == "" && e.Name == m[1] }) {
 			return fmt.Errorf("{%s} has no evidence with that name", m[1])
 		}
 	}
 	inSrc := numbers(src)
-	for x := range numbers(hole.ReplaceAllString(s.Text, "")) {
+	for x := range numbers(hole.ReplaceAllString(text, "")) {
 		if !ok[x] && !inSrc[x] {
 			return fmt.Errorf("the number %s is in neither the evidence nor the source", x)
 		}
@@ -1013,6 +1255,9 @@ func annotate(args []string) {
 		f.StringVar(&drop, "drop", "", "remove notes with these IDs, separated by commas")
 		f.BoolVar(&clear, "clear", false, "remove all notes first")
 	})
+	if strings.Contains(path, "#") {
+		die("a finding gets its story with codetrace review add, see codetrace guide review")
+	}
 	added, bad, hide := 0, 0, false
 	if clear {
 		t.Notes = Notes{Functions: map[string]string{}}
@@ -1034,7 +1279,7 @@ func annotate(args []string) {
 		t.Notes.List = k
 	}
 	if len(rest) == 0 && drop == "" && !clear {
-		die("which file? codetrace annotate notes.json. The format is in codetrace guide")
+		die("which file? codetrace annotate notes.json. The format is in codetrace guide notes")
 	}
 	for _, p := range rest {
 		var b []byte
@@ -1058,7 +1303,7 @@ func annotate(args []string) {
 		d := json.NewDecoder(strings.NewReader(string(b)))
 		d.DisallowUnknownFields()
 		if err := d.Decode(&in); err != nil {
-			die("%s: %v. The format is in codetrace guide", p, err)
+			die("%s: %v. The format is in codetrace guide notes", p, err)
 		}
 		reject := func(what string, err error) {
 			bad++
@@ -1129,6 +1374,11 @@ func annotate(args []string) {
 			if bad == was {
 				t.Notes.Story = *in.Story
 				added += len(*in.Story)
+				for i, s := range t.Notes.Story {
+					for _, w := range t.blank(s) {
+						fmt.Printf("warning: story[%d], %q: %s\n", i, s.Title, w)
+					}
+				}
 			} else {
 				fmt.Println("the story wasn't changed, all of its steps must hold")
 			}
@@ -1162,20 +1412,28 @@ func annotate(args []string) {
 }
 
 func fill(n Note) string {
-	return hole.ReplaceAllStringFunc(n.Text, func(m string) string {
+	b, at := strings.Builder{}, 0
+	for _, m := range hole.FindAllStringSubmatchIndex(n.Text, -1) {
+		b.WriteString(n.Text[at:m[0]])
+		at = m[1]
+		v, k := n.Text[m[0]:m[1]], n.Text[m[2]:m[3]]
 		for _, e := range n.Evidence {
-			if k := m[1 : len(m)-1]; e.As == k || e.As == "" && e.Name == k {
-				return norm(string(e.Value))
+			if e.As == k || e.As == "" && e.Name == k {
+				if v = norm(string(e.Value)); v == "" && !strings.HasSuffix(b.String(), `"`) { // or the author has quotes there
+					v = `""`
+				}
+				break
 			}
 		}
-		return m
-	})
+		b.WriteString(v)
+	}
+	return b.String() + n.Text[at:]
 }
 
 func listNotes(args []string) {
 	t, _, _ := open("notes", args, nil)
 	if s := t.Notes.Summary; s != nil {
-		fmt.Printf("summary: %s\n", fill(*s))
+		fmt.Printf("summary: %s\n", oneLine(fill(*s)))
 	}
 	var ks []string
 	for k := range t.Notes.Functions {
@@ -1183,15 +1441,15 @@ func listNotes(args []string) {
 	}
 	sort.Strings(ks)
 	for _, k := range ks {
-		fmt.Printf("%s: %s\n", k, t.Notes.Functions[k])
+		fmt.Printf("%s: %s\n", k, oneLine(t.Notes.Functions[k]))
 	}
 	if len(t.Notes.Hide) > 0 {
 		fmt.Printf("hidden: %s\n", strings.Join(t.Notes.Hide, ", "))
 	}
 	for i, s := range t.Notes.Story {
-		fmt.Printf("story %d, %s: %s\n", i+1, s.Title, fill(Note{Text: s.Text, Evidence: s.Evidence}))
+		fmt.Printf("story %d, %s: %s\n", i+1, s.Title, oneLine(fill(Note{Text: s.Text, Evidence: s.Evidence})))
 	}
 	for _, n := range t.Notes.List {
-		fmt.Printf("%s  #%d %s line %d  %s: %s\n", n.ID, n.Call, t.name(n.Call), n.Line, n.Kind, fill(n))
+		fmt.Printf("%s  #%d %s line %d  %s: %s\n", n.ID, n.Call, t.name(n.Call), n.Line, n.Kind, oneLine(fill(n)))
 	}
 }

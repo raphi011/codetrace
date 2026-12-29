@@ -1,0 +1,25 @@
+# Recording a test
+
+The test runs twice, once untouched under the language's coverage tool and once recorded, and the two are compared.
+
+| Language | Found by | `-run` | `-pkg` |
+|---|---|---|---|
+| Go | `go.mod` | regexp, as in `go test -run` | `./api` |
+| Java, Kotlin | Gradle or Maven build file | `OrderTest`, `OrderTest.places`, or the method | `:module` for Gradle, `module` for Maven |
+| other | `-lang NAME` | as its adapter `codetrace-lang-NAME` takes it | as its adapter takes it |
+
+- **Large module:** `-focus api.server.Create` makes that call the main one, with what background work did meanwhile. It is a regexp on the names from `outline`, and the first call that matches is taken. `-skip 'testutil/|_mock\.go$'` leaves out files, such as test helpers: a regexp on paths from the module's root, with `/`.
+- **Several requests in one test:** focus on the one the page is about. The others are recorded too: `outline -all` lists them, and notes and story steps can use any of those calls, such as the request that set things up.
+- **The repository's own way to run tests:** when a make target or a script sets up what the tests need, run codetrace through it, in place of its `go test` or `gradle test`, or with the same variables set. For a test that needs a database, start that the usual way first. The test runs twice, so it must find what it needs the second time as well: its own schema, or data that it cleans up.
+- **Secrets:** record tests with invented data. `-redact 'iban|token'` hides fields and variables with such names, but the same value inside another string stays.
+- **Slow or hanging test:** each run is stopped after 10 minutes. `-timeout 30m` allows more, and `-timeout 1m` is enough to see where a test hangs: what it did until then is recorded, and the call that hangs is still open.
+- **Failing test:** it is recorded as well. A build error is printed instead.
+
+## How far to trust it
+- `0 mismatches`: the recording has all that the coverage tool saw.
+- Mismatches are grouped by what is known of their cause, `codetrace outline -mismatches` lists all. Record once more: what only a first run does, such as setup, is gone then. Goroutines and threads can do more in one run than in the other. For a function that is still named, find out why before you explain it, and tell the reader how many are left.
+- `not checked`, or checked only for whether code ran: tell the reader.
+- `N more calls of X, counted but not recorded`: with many calls only the first are recorded. Their number is true and can be evidence, but what they did is unknown.
+- Calls that hadn't returned when the recording ended have no result, so the end of their story is unknown.
+- It has the module's own calls. Libraries are left out, and the test itself may be.
+- Events of different goroutines or threads are in the order they were logged. Time isn't measured: compare calls and rounds.

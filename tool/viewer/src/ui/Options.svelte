@@ -1,13 +1,13 @@
 <script lang="ts">
-  import { FolderOpen, Monitor, Moon, Settings2, Sun } from '@lucide/svelte';
+  import { Settings2 } from '@lucide/svelte';
   import { Popover } from 'bits-ui';
-  import { viewer, type Theme } from '../lib/viewer.svelte';
+  import { licences } from '../lib/licences.svelte';
+  import { viewer } from '../lib/viewer.svelte';
+  import Themes from './Themes.svelte';
 
-  // What the page shows, how it looks, and opening another trace.
-  let { onopen }: { onopen: () => void } = $props();
+  // What the page shows, and how it looks.
   let open = $state(false);
   const M = $derived(viewer.M!), pre = $derived(M.roots.filter((r) => M.setup[r]).length);
-  const themes: { id: Theme; name: string; icon: typeof Sun }[] = [{ id: 'system', name: 'System', icon: Monitor }, { id: 'light', name: 'Light', icon: Sun }, { id: 'dark', name: 'Dark', icon: Moon }];
 </script>
 
 {#snippet flip(name: string, hint: string, on: boolean, change: () => void)}
@@ -31,12 +31,9 @@
       <div class="my-1.5 border-t"></div>
       <div class="flex items-center gap-3 px-2.5 py-1">
         <span class="flex-1 font-medium">Theme</span>
-        <div class="flex rounded-md bg-raised p-0.5" role="group" aria-label="Theme">
-          {#each themes as t (t.id)}<button class="grid h-7 w-8 place-items-center rounded {viewer.theme === t.id ? 'bg-bg text-ink shadow-sm' : 'text-mut hover:text-ink'}" title={t.name} aria-label={t.name} aria-pressed={viewer.theme === t.id} onclick={() => { viewer.theme = t.id; viewer.keepUi(); }}><t.icon size={14} /></button>{/each}
-        </div>
+        <Themes />
       </div>
-      <div class="my-1.5 border-t"></div>
-      <button class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 font-medium hover:bg-raised" onclick={() => { open = false; onopen(); }}><FolderOpen size={15} class="text-mut" />Open trace…</button>
+      <button class="w-full rounded-md px-2.5 py-1.5 text-left text-xs text-mut hover:bg-raised" onclick={() => { open = false; void licences.show(); }}>Licences</button>
     </Popover.Content>
   </Popover.Portal>
 </Popover.Root>

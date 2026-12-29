@@ -1,0 +1,217 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// What the viewer gets: the recording, and what codetrace makes of it, which the page only shows.
+// That is worked out whenever a page is written and is in no file, so a file can't bring its own.
+
+type pageData struct {
+	Values []string   `json:"values"`
+	Codes  []pageCode `json:"codes"`
+	Runs   []pageRun  `json:"runs"`
+	Review *Review    `json:"review,omitempty"`
+	Of     [][2]int   `json:"of,omitempty"` // the runs before and after of each finding, or -1
+}
+type pageCode struct {
+	code
+	Loops  []pageLoop        `json:"loops"`          // one for a line
+	Names  []string          `json:"names"`          // of the functions, as notes have them
+	Blocks map[string][]int  `json:"blocks"`         // the innermost segment that each line starts in, or -1
+	Levels map[string][]int  `json:"levels"`         // how deep each line is indented
+	Disk   map[string]string `json:"disk,omitempty"` // files that are changed or gone, if this machine has the others
+}
+type pageLoop struct {
+	Loop
+	Shuts bool `json:"shuts,omitempty"` // its last line only closes it
+}
+type pageRun struct {
+	wireTrace
+	Same  []int   `json:"same"`  // calls that took the path of an earlier one
+	Hides []int   `json:"hides"` // functions that the notes hide
+	Said  verdict `json:"said"`
+}
+
+// verdict is what an independent tool says of the recording, and what it can't say.
+type verdict struct {
+	Is    string   `json:"is"` // good, part, none or bad
+	Short string   `json:"short"`
+	Name  string   `json:"name"`
+	Tip   string   `json:"tip"`
+	List  []string `json:"list"`
+	More  []string `json:"more"`
+}
+
+func dataOf(data any, edit *Editing) *pageData {
+	d, p := &pageData{}, &pool{}
+	add := func(t *Trace) int {
+		w := p.share(t)
+		for i := range w.Nodes {
+			w.Nodes[i].Stops = t.left(i)
+		}
+		x := pageRun{wireTrace: w, Same: []int{}, Hides: []int{}, Said: t.Check.said()}
+		kids, _ := t.callTree()
+		first := map[int]bool{}
+		for i, path := range t.paths(kids) {
+			if first[path] {
+				x.Same = append(x.Same, i)
+			}
+			first[path] = true
+		}
+		for i, f := range t.Fns {
+			if t.hides(t.fname(f)) {
+				x.Hides = append(x.Hides, i)
+			}
+		}
+		if len(p.Codes) > len(d.Codes) {
+			d.Codes = append(d.Codes, t.pageCode(edit))
+		}
+		d.Runs = append(d.Runs, x)
+		return len(d.Runs) - 1
+	}
+	switch x := data.(type) {
+	case *Trace:
+		add(x)
+	case *Review:
+		r := *x
+		r.Findings = slices.Clone(x.Findings)
+		for i, f := range r.Findings {
+			c, of := *f, [2]int{-1, -1}
+			for k, ts := range [][]*Trace{f.Proof.Before, f.Proof.After} {
+				if len(ts) > 0 {
+					t := *ts[0]
+					t.Title, t.Notes.Summary, t.Notes.List, t.Notes.Story = f.Title, nil, nil, f.Story
+					if len(f.Hide) > 0 {
+						t.Notes.Hide = f.Hide
+					}
+					of[k] = add(&t)
+				}
+			}
+			c.Proof.Before, c.Proof.After = nil, nil
+			r.Findings[i], d.Of = &c, append(d.Of, of)
+		}
+		d.Review = &r
+	default:
+		return nil
+	}
+	d.Values = p.Values
+	return d
+}
+
+func (t *Trace) pageCode(edit *Editing) pageCode {
+	c := pageCode{code: code{t.Files, t.Refs, t.Defs, t.Fns, t.Segs, nil}, Loops: []pageLoop{}, Blocks: map[string][]int{}, Levels: map[string][]int{}}
+	lines := map[string][]string{}
+	for name, src := range t.Files {
+		raw := strings.Split(src, "\n")
+		lines[name] = raw
+		in, blocks, levels, level := t.segsOf(name), make([]int, len(raw)), make([]int, len(raw)), levels(raw)
+		for i, s := range raw {
+			blocks[i], levels[i] = t.innermost(in, [2]int{i + 1, indent(s) + 1}), level(s)
+		}
+		c.Blocks[name], c.Levels[name] = blocks, levels
+		if edit != nil {
+			if c.Disk == nil {
+				c.Disk = map[string]string{}
+			}
+			if m := edit.Files[name]; m == "" {
+				c.Disk[name] = "gone"
+			} else if m != fileMark([]byte(src)) {
+				c.Disk[name] = "changed"
+			}
+		}
+	}
+	for _, f := range t.Fns {
+		c.Names = append(c.Names, t.fname(f))
+	}
+	for k, l := range t.Loops {
+		if raw := lines[t.Fns[l.Fn].File]; t.loopAt(l.Fn, l.Line) == k && l.End <= len(raw) {
+			c.Loops = append(c.Loops, pageLoop{l, t.closes(t.Fns[l.Fn].File, raw[l.End-1])})
+		}
+	}
+	return c
+}
+
+func (c Check) said() verdict {
+	short := func(s []string) []string {
+		if len(s) > 5 {
+			return append(s[:5:5], "…")
+		}
+		return append([]string{}, s...)
+	}
+	names := func(s []string) string { return strings.Join(short(s), "; ") }
+	v := verdict{Is: "good", List: []string{}, More: append([]string{}, c.gaps("It", names)...)}
+	if !c.checked() {
+		v.Is, v.Short, v.Name, v.Tip = "none", "Not checked", "Recording not checked", "No independent tool counted what ran, so nothing vouches for the recording."
+		return v
+	}
+	if len(v.More) > 0 {
+		v.Is = "part"
+	}
+	by, one, many, differs := strings.Replace(c.Tool, "'s ", "'s own ", 1), "block", "blocks", "agree with "+c.Tool+" on whether they ran"
+	same := func(match string) string { return "ran or didn't run as " + c.Tool + " says. How often wasn't checked" }
+	if c.Counts {
+		one, many, differs = "count", "counts", "match "+by+" counts"
+		same = func(match string) string { return match + " " + by + " counts" }
+	}
+	if n := len(c.Mismatches); n > 0 {
+		v.Is, v.List = "bad", short(c.Mismatches)
+		v.Short = count(n, one+" differs", many+" differ")
+		v.Name = fmt.Sprintf("%d of %d %s differ from %s", n, c.Blocks, many, c.Tool)
+		v.Tip = fmt.Sprintf("%d of %d code blocks don't %s:", n, c.Blocks, differs)
+		return v
+	}
+	done := "agrees with " + c.Tool
+	switch {
+	case c.Unchecked > 0:
+		v.Short = "Partly checked"
+		done += ", which knows only part of it"
+	case c.Open > 0:
+		v.Short = fmt.Sprintf("%d still open", c.Open)
+		done += ", " + v.Short
+	case c.Counts:
+		v.Short, done = "Complete", "is complete"
+	default:
+		v.Short = "Checked"
+	}
+	v.Name, v.List = "Recording "+done, short(c.Outside)
+	v.Tip = fmt.Sprintf("All %d code blocks %s.", c.Blocks, same("match"))
+	if n := len(c.Outside); n > 0 {
+		v.Name = "Recording of this call " + done
+		v.Tip = fmt.Sprintf("Every code block this call reached %s. %d elsewhere don't:", same("matches"), n)
+	}
+	return v
+}
+
+// packed is what the page unpacks itself: a browser reads it faster than all of the JSON.
+func packed(data any, edit *Editing) (s string, err error) {
+	defer func() { // a file can name functions and lines that it doesn't have
+		if x := recover(); x != nil {
+			s, err = "", fmt.Errorf("the recording is damaged: %v", x)
+		}
+	}()
+	d := dataOf(data, edit)
+	if d == nil {
+		return "null", nil
+	}
+	b := &bytes.Buffer{}
+	e := base64.NewEncoder(base64.StdEncoding, b)
+	z, err := gzip.NewWriterLevel(e, gzip.BestSpeed)
+	if err != nil {
+		return "", err
+	}
+	if err := json.NewEncoder(z).Encode(d); err != nil {
+		return "", err
+	}
+	if err := errors.Join(z.Close(), e.Close()); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}

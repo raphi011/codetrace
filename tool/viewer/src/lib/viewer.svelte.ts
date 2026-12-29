@@ -1,13 +1,18 @@
 import { tick } from 'svelte';
+import { given } from './data';
+import { defPanel, mark, readPanel, sayPanel } from './address';
+import { enlarge } from './enlarge.svelte';
+import { nav, PRIVATE } from './history.svelte';
 import { Model } from './model';
+import { Desk } from './review.svelte';
 import { build, type Act, type Row, type Turn } from './rows';
-import type { Evidence, Trace } from './types';
+import type { Evidence } from './types';
 import { bare } from './values';
 
-export type View = 'story' | 'read' | 'calls';
+export type View = 'finding' | 'story' | 'read' | 'calls';
 export type Theme = 'system' | 'light' | 'dark';
 /** What the side panel shows. With none open it follows the current call. */
-export type Panel = { file: string; line: number; sig?: string } | { name: string; sig: string; url: string } | { name: string; value: string } | { name: string; text: string } | { hiding: true };
+export type Panel = { file: string; line: number; sig?: string; def?: number } | { name: string; sig: string; url: string; def?: number } | { name: string; value: string; call?: number } | { name: string; text: string } | { hiding: true };
 export interface Part { t: string; v?: string; go?: () => void }
 /** The Read view registers itself here, so a jump can scroll it. */
 export interface Reader {
@@ -27,7 +32,8 @@ const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.str
 /** The state of the page, and everything a reader can do to it. */
 export class Viewer {
   M = $state.raw<Model | null>(null);
-  error = $state('');
+  /** The review that the trace belongs to, if it's one. */
+  review = $state.raw<Desk | null>(null);
   view = $state<View>('read');
   /** The current call, and the one picked in the call tree. */
   act = $state(0); sel = $state(-1);
@@ -45,10 +51,10 @@ export class Viewer {
   lit = $state<string | null>(null); hover = $state(-1);
   copied = $state(''); palette = $state(false);
   q = $state(''); hits = $state.raw<number[]>([]); hit = $state(-1);
-  /** Where the reader jumped from. */
-  trail = $state.raw<{ i: number; place: Place; iter: Record<string, number> }[]>([]);
+  /** The line that the last jump went to, and its call. */
+  private spot = $state.raw<{ i: number; line: number | 'ret' } | null>(null);
   w = $state(1320);
-  theme = $state<Theme>('system'); night = $state(false); editor = $state<'hx' | 'code' | 'goland'>('hx');
+  theme = $state<Theme>('system'); night = $state(false); editor = $state('');
   sizes = $state.raw<Record<string, number>>({});
   reader: Reader | null = null;
   private opener: Element | null = null;
@@ -74,18 +80,15 @@ export class Viewer {
   offs = $derived(this.names.filter((e) => e.off).length);
 
   constructor() {
-    const ui = load(UI); this.theme = ui.theme || 'system'; this.editor = ui.editor || 'hx'; this.sizes = ui.sizes || {};
-    const t = document.getElementById('trace')?.textContent; if (t && t[0] === '{') this.use(JSON.parse(t));
+    const ui = load(UI); this.theme = ui.theme || 'system'; this.editor = ui.editor || ''; this.sizes = ui.sizes || {};
+    if (given && 'review' in given) this.review = new Desk(this, given); else if (given) this.begin(new Model(given));
   }
-  use(T: Trace) {
-    const M = new Model(T); this.M = M;
-    this.open = {}; this.iter = {}; this.all = {}; this.unf = {}; this.shut = {}; this.folded = {}; this.panels = []; this.peek = {}; this.trail = []; this.hits = [];
-    this.error = ''; this.q = ''; this.hit = -1; this.sel = -1; this.setup = false; this.reveal = false; this.detour = false; this.step = 0; this.hid = load('codetrace:' + T.title);
+  /** Starts to read a trace, with nothing opened yet. */
+  begin(M: Model) {
+    const T = M.T; this.M = M;
+    this.open = {}; this.iter = {}; this.all = {}; this.unf = {}; this.shut = {}; this.folded = {}; this.panels = []; this.peek = {}; this.spot = null; this.hits = [];
+    this.q = ''; this.hit = -1; this.sel = -1; this.setup = false; this.reveal = false; this.detour = false; this.step = 0; this.hid = load('codetrace:' + T.title);
     const first = M.notes.story[0]; this.view = first ? 'story' : 'read'; this.act = first ? first.show[0].call : M.main;
-  }
-  async read(f: File) {
-    try { const d = JSON.parse(await f.text()); if (![1, 2].includes(d.version) || !Array.isArray(d.nodes) || !d.nodes.length) throw 0; this.use(d); }
-    catch { this.error = `${f.name} isn't a trace this viewer can read. Record one with codetrace record.`; }
   }
   /** Keeps the theme, the editor and the sizes in this browser. */
   keepUi() { save(UI, { theme: this.theme, editor: this.editor, sizes: this.sizes }); }
@@ -93,9 +96,8 @@ export class Viewer {
   private after(k: string, ms: number, f: () => void) { clearTimeout(this.timers[k]); this.timers[k] = setTimeout(f, ms); }
 
   // ---- hiding
-  private suggested(name: string) { return this.M!.notes.hide.some((h) => h === name || (h.endsWith('.*') && name.startsWith(h.slice(0, -1)))); }
   /** Whether a call is one to hide, even while it's shown by `peek` or `reveal`. */
-  off(i: number) { const M = this.M!, name = M.full(i), u = this.hid[name]; return i !== M.main && (u !== undefined ? u : !M.keep[i] && this.suggested(name)); }
+  off(i: number) { const M = this.M!, name = M.full(i), u = this.hid[name]; return i !== M.main && (u !== undefined ? u : !M.keep[i] && M.hides.has(M.T.nodes[i].fn)); }
   hidden(i: number) { return !this.reveal && !this.peek[i] && this.off(i); }
   /** Changes what is hidden, and keeps the text that is on screen where it is. */
   private async veil(change: () => void, i?: number) {
@@ -145,43 +147,68 @@ export class Viewer {
     return this.steady(() => { this.open = open; this.folded = { ...this.folded, [pkg]: !this.folded[pkg] }; });
   }
   /** Opens a call in Read, with everything on the way to it, and scrolls to it or to one of its lines. */
-  async go(i: number, line?: number | 'ret', remember = true) {
+  go(i: number, line?: number | 'ret') { return nav.visit(() => this.jump(i, line)); }
+  private async jump(i: number, line?: number | 'ret') {
+    const M = this.M!, near = this.view === 'read'; if (this.view === 'story') this.detour = true;
+    this.reach(i); this.view = 'read'; this.spot = line ? { i, line } : null;
+    const at = i + ':' + (line || 'head'); this.flash = at; this.after('flash', 1800, () => (this.flash = ''));
+    await tick(); if (this.M === M) this.reader?.jump(at, i, near);
+  }
+  /** The line of the current call that the last jump went to. */
+  get jumped() { return this.spot?.i === this.act ? this.spot.line : undefined; }
+  /** Puts the current call, or the line that was jumped to, on the screen. */
+  scroll() { this.reader?.jump(this.act + ':' + (this.jumped || 'head'), this.act, false); }
+  /** What a return needs besides the address. */
+  kept() { return { iter: this.iter, peek: this.peek, detour: this.detour, open: this.open, all: this.all, unf: this.unf, shut: this.shut, vals: this.vals, setup: this.setup, skip: this.skip }; }
+  /** Shows a place from the address. What makes no sense in this trace becomes its first page. */
+  recall(view: string, n: number, line: number | 'ret' | undefined, panels: string[], saved: (name: string) => unknown) {
+    const M = this.M!, st = M.notes.story, was = saved('viewer') as ReturnType<Viewer['kept']> | undefined, call = n >= 0 && n < M.T.nodes.length; this.flash = ''; this.palette = false;
+    if (was && this.vals === null) this.vals = was.vals;
+    // After a reload, or from the other run of a finding, nothing is opened. Else what was opened since stays open.
+    if (was && ![this.open, this.all, this.unf, this.shut].some((o) => Object.keys(o).length)) { this.open = was.open; this.all = was.all; this.unf = was.unf; this.shut = was.shut; this.setup ||= was.setup; this.skip ||= was.skip; }
+    if (view === 'read' && call) {
+      if (was) this.peek = was.peek; this.reach(n); if (was) this.iter = was.iter;
+      this.view = 'read'; this.spot = line === 'ret' || (line && line <= M.raw(M.fn(n).file).length) ? { i: n, line } : null; this.detour = was?.detour ?? false;
+    } else if (view === 'calls' && call) { this.view = 'calls'; this.sel = this.act = n; }
+    else if (view === 'story' && n > 0 && n <= st.length) this.tell(n - 1);
+    else if (this.review) { this.view = 'finding'; this.detour = false; }
+    else if (st.length) this.tell(0);
+    else { this.view = 'read'; this.act = M.main; this.spot = null; }
+    this.panels = (saved(PRIVATE) as Panel[] | undefined) ?? panels.map((s) => readPanel(M, s)).filter((p) => p !== null);
+  }
+  /** Makes a call the current one, and opens everything on the way to it. */
+  private reach(i: number) {
     const M = this.M!, T = M.T, open = { ...this.open }, all = { ...this.all }, iter = { ...this.iter }, peek = { ...this.peek };
     for (const u of M.chain(i)) { if (!this.isOpen(u)) open[u] = true; if (this.off(u)) peek[u] = true; }
     // Turn every loop on the way to the round that holds this call.
     for (let u = i; T.nodes[u].up >= 0; u = T.nodes[u].up) {
       const n = T.nodes[u], p = T.nodes[n.up]; let lo = p.from, hi = p.to + 1; if (this.M!.kids[n.up].filter((k) => T.nodes[k].line === n.line).length > 5) all[n.up + ':' + n.line] = true;
-      for (const l of T.loops.filter((x) => x.fn === p.fn && n.line! > x.body && n.line! < x.end).sort((a, b) => a.line - b.line)) {
+      for (const l of T.loops.filter((x) => x.fn === p.fn && n.line! > x.body && n.line! <= x.end).sort((a, b) => a.line - b.line)) {
         const h = p.segs.filter((x) => x[0] === l.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]); let k = 0; while (k + 1 < h.length && h[k + 1] <= n.at) k++;
         if (!h.length) break; const key = n.up + ':' + l.line + ':' + lo; if ((iter[key] || 0) !== k) iter[key] = k; lo = h[k]; hi = h[k + 1] ?? hi;
       }
     }
-    if (remember && this.view === 'read' && this.act !== i) this.trail = [...this.trail.slice(-49), { i: this.act, place: this.reader?.place().slice(0, 300) ?? [], iter: this.iter }];
-    const near = this.view === 'read'; if (this.view === 'story') this.detour = true;
     // Only what changed, so that most jumps leave the rows as they are.
     const same = (a: object, b: object) => { const x = a as Record<string, unknown>, y = b as Record<string, unknown>, k = Object.keys(y); return k.length === Object.keys(x).length && k.every((j) => x[j] === y[j]); };
     if (!same(this.open, open)) this.open = open; if (!same(this.all, all)) this.all = all; if (!same(this.iter, iter)) this.iter = iter; if (!same(this.peek, peek)) this.peek = peek;
-    this.view = 'read'; this.act = i; if (M.setup[i]) this.setup = true;
-    const at = i + ':' + (line || 'head'); this.flash = at; this.after('flash', 1800, () => (this.flash = ''));
-    await tick(); this.reader?.jump(at, i, near);
+    this.act = i; if (M.setup[i]) this.setup = true;
   }
-  /** Goes back to exactly where the last jump started. */
-  async back() {
-    const was = this.trail[this.trail.length - 1]; if (!was) return;
-    this.trail = this.trail.slice(0, -1); this.iter = was.iter; this.act = was.i; this.flash = '';
-    await tick(); this.reader?.restore(was.place);
-  }
-  move(d: number) { const l = this.line; if (l.length) return this.go(l[Math.min(l.length - 1, Math.max(0, l.indexOf(this.act) + d))], undefined, false); }
-  toRead() { return this.go(this.view === 'calls' && this.sel >= 0 ? this.sel : this.act, undefined, false); }
-  toCalls() { this.sel = this.act; this.view = 'calls'; this.panels = []; }
-  toStep(k: number) { const st = this.M!.notes.story; if (!st.length) return; this.step = Math.max(0, Math.min(st.length - 1, k)); this.act = st[this.step].show[0].call; this.panels = []; this.detour = false; this.view = 'story'; }
+  move(d: number) { const l = this.line; if (l.length) return this.go(l[Math.min(l.length - 1, Math.max(0, l.indexOf(this.act) + d))]); }
+  toRead() { return this.go(this.view === 'calls' && this.sel >= 0 ? this.sel : this.act); }
+  toCalls() { nav.visit(() => { this.sel = this.act; this.view = 'calls'; this.panels = []; }); }
+  /** Picks a call in the call tree and shows its code beside it. */
+  look(i: number) { const f = this.M!.fn(i); nav.visit(() => { this.sel = i; this.panels = [{ file: f.file, line: f.line }]; }); }
+  toStep(k: number) { nav.visit(() => this.tell(k)); }
+  /** Back to the story, where it was left. */
+  toStory() { const at = 'story.' + (this.step + 1); nav.returnTo((get, now) => get('at') === at && (now('finding') ? get('finding') === now('finding') : get('t') === now('t')), () => this.tell(this.step)); }
+  private tell(k: number) { const st = this.M!.notes.story; if (!st.length) return; k = Math.max(0, Math.min(st.length - 1, k)); this.review?.enter(st[k].show[0].in); this.step = k; this.act = st[this.step].show[0].call; this.panels = []; this.detour = false; this.view = 'story'; }
 
   // ---- finding
   private hay: string[] = []; private hayOf: Model | null = null;
   /** Calls whose name, arguments, results or variables hold the text, names first. */
   find(q: string): number[] {
     const M = this.M!; q = q.trim().toLowerCase(); if (!q) return [];
-    if (this.hayOf !== M) { this.hayOf = M; this.hay = M.T.nodes.map((n, i) => [M.label(i), M.args(i, 9999), M.outs(i, 9999), ...n.vals.flatMap((v) => v.v)].join(' ').toLowerCase()); }
+    if (this.hayOf !== M) { this.hayOf = M; this.hay = M.T.nodes.map((n, i) => [M.label(i), M.args(i, 9999), M.outs(i, 9999), n.threw || '', ...n.vals.flatMap((v) => v.v)].join(' ').toLowerCase()); }
     const by = M.order.filter((i) => this.hay[i].includes(q)), named = (i: number) => M.label(i).toLowerCase().includes(q);
     return [...by.filter(named), ...by.filter((i) => !named(i))];
   }
@@ -191,53 +218,78 @@ export class Viewer {
   clearHits() { this.q = ''; this.hits = []; this.hit = -1; }
 
   // ---- the panel
-  show(p: Panel) { if (!this.panels.length) this.opener = document.activeElement; this.panels = [...this.panels, p]; }
-  def(k: number) { const d = this.M!.T.defs[k]; if (d.file) this.show({ file: d.file, line: d.line!, sig: d.sig }); else this.show({ name: d.sig.split(' ').slice(0, 2).join(' '), sig: d.sig, url: d.url || '' }); }
-  showHidden() { if (this.panel && 'hiding' in this.panel) this.panels = []; else this.show({ hiding: true }); }
-  panelBack() { this.panels = this.panels.slice(0, -1); }
+  show(p: Panel) { nav.visit(() => { if (!this.panels.length) this.opener = document.activeElement; this.panels = [...this.panels, p]; }); }
+  /** The definition of a name, in the run where it was pressed. */
+  def(k: number, M = this.M!) { nav.visit(() => { if (M !== this.M) this.review?.enter(M === this.review.model() ? '' : 'after'); this.show(defPanel(M, k)); }); }
+  /** The function of a call in its file, in the run that the call is of. At another line, if what the reader sees of it doesn't have its start. */
+  code(i: number, M = this.M!, line = M.fn(i).line) { nav.visit(() => { if (M !== this.M) this.review?.enter(M === this.review.model() ? '' : 'after'); this.show({ file: M.fn(i).file, line }); }); }
+  showHidden() { if (this.panel && 'hiding' in this.panel) this.drop(); else this.show({ hiding: true }); }
+  panelBack() { this.drop(this.panels.slice(0, -1)); }
+  private drop(to: Panel[] = []) { nav.visit(() => { this.panels = to; }, { undo: 'panel' }); }
   /** Closes the panel, and gives the focus back to what opened it. */
   async panelClose() {
     const el = document.activeElement, mine = !el || el === document.body || !!el.closest('aside'), to = this.panels.length ? this.opener : null; this.opener = null;
-    if (this.panels.length) this.panels = []; else this.vals = false;
+    if (this.panels.length) this.drop(); else this.vals = false;
     await tick(); if (!mine) return;
     if (to instanceof HTMLElement && to.isConnected && to !== document.body) to.focus({ preventScroll: true }); else this.reader?.focus?.();
   }
-  flipVals() { this.vals = this.panels.length ? true : !this.valsOn; this.panels = []; }
-  command(p: { file: string; line: number }) { const at = `${this.M!.T.root}/${p.file}`; return { hx: `hx ${at}:${p.line}`, code: `code -g ${at}:${p.line}`, goland: `goland --line ${p.line} ${at}` }[this.editor]; }
+  flipVals() { this.vals = this.panels.length ? true : !this.valsOn; this.drop(); }
   /** `copied` holds the id for a moment, so the button can say so. */
   async copy(id: string, text: string) {
     try { await navigator.clipboard.writeText(text); this.copied = id; this.after('copied', 1600, () => (this.copied = '')); } catch { this.show({ name: 'Copy this', text }); }
   }
-  /** Copies a prompt about the current call or step for Claude Code. */
+  /** Copies a prompt about the current call or step, for any agent that can run codetrace. */
   ask() {
     const M = this.M!, T = M.T, x = M.notes.story[this.step];
-    return this.copy('ask', this.view === 'story' ? `In ${T.title}, I'm at step ${this.step + 1} of the story, "${x.title}". It shows ${x.show.map((w) => `call #${w.call} (${M.full(w.call)}, lines ${w.from} to ${w.to})`).join(', ')}. Run "codetrace show ID" to see what a call did, then answer: `
-      : `In ${T.title}, look at call #${this.act} (${M.label(this.act)}). Run "codetrace show ${this.act}" to see what it did, then answer: `);
+    return this.copy('ask', this.view === 'story' ? `In ${T.title}, I'm at step ${this.step + 1} of the story, "${x.title}". It shows ${x.show.map((w) => `call #${w.call} (${M.full(w.call)}, lines ${w.from} to ${w.to}${w.in ? ', in the run with the fix, option' + this.review?.from(w.in) : ''})`).join(', ')}. Run "codetrace show ID${this.review?.from('') ?? ''}" to see what a call did, then answer: `
+      : `In ${T.title}, look at call #${this.act} (${M.label(this.act)}). Run "codetrace show ${this.act}${this.review?.from() ?? ''}" to see what it did, then answer: `);
   }
 
   // ---- notes
   /** Turns note text with {placeholders} into words and recorded values that lead to where they were recorded. */
   parts(n: { text: string; evidence?: Evidence[] }): Part[] {
-    return n.text.split(/\{([^{}]+)\}/).map((t, i) => {
+    return n.text.split(/\{([^{}]+)\}/).map((t, i, all) => {
       if (i % 2 === 0) return { t };
       const e = (n.evidence || []).find((x) => (x.as || x.name) === t); if (!e) return { t: '{' + t + '}' };
-      return { t: '', v: bare(e.value), go: () => void this.go(e.call, /^return|^after /.test(e.name || '') ? 'ret' : e.line || this.M!.fn(e.call).line) };
+      // An empty text would leave a gap in the sentence, unless its author has quotes around it.
+      return { t: '', v: bare(e.value) || (all[i - 1].endsWith('"') ? '' : '""'), go: () => nav.visit(() => { this.review?.enter(e.in); void this.go(e.call, /^return|^after |^threw/.test(e.name || '') ? 'ret' : e.line || this.M!.fn(e.call).line); }) };
     });
   }
   words(n: { text: string; evidence?: Evidence[] }) { return this.parts(n).map((x) => x.t + (x.v || '')).join(''); }
 
   /** Single keys, unless the reader is typing or a dialog is open. */
   key(e: KeyboardEvent) {
+    if (!this.palette && enlarge.key(e)) return;
+    if (this.review?.closed) return; // the overview has keys of its own
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { if (!this.M) return; e.preventDefault(); this.palette = !this.palette; return; }
     const el = e.target as HTMLElement | null;
-    if (e.key === 'Escape' && !this.palette && !e.defaultPrevented && !el?.closest?.('[role=dialog],[role=menu]') && (this.panels.length || (this.valsOn && this.w < 900))) { e.preventDefault(); void this.panelClose(); return; }
-    if (!this.M || this.palette || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || /INPUT|SELECT|TEXTAREA/.test(el?.tagName || '') || el?.closest?.('[role=dialog],[role=menu],[role=separator]')) return;
+    if (e.key === 'Escape' && !this.palette && !e.defaultPrevented && !el?.closest?.('[role=dialog]:not([data-enlarged]),[role=menu]') && (this.panels.length || (this.valsOn && this.w < 900))) { e.preventDefault(); void this.panelClose(); return; }
+    if (!this.M || this.palette || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || /INPUT|SELECT|TEXTAREA/.test(el?.tagName || '') || el?.closest?.('[role=dialog]:not([data-enlarged]),[role=menu],[role=separator]')) return;
     if (e.key === '/') { e.preventDefault(); this.palette = true; return; }
-    if (e.key === 'n') return void this.nextHit(1);
-    if (e.key === 'N') return void this.nextHit(-1);
-    if (this.view === 'story') { const d = ({ ArrowRight: 1, j: 1, ArrowLeft: -1, k: -1 } as Record<string, number>)[e.key]; if (d) { e.preventDefault(); this.toStep(this.step + d); } return; }
+    if (this.review?.key(e.key)) { e.preventDefault(); return; }
+    if (e.key === 'n') return void nav.visit(() => this.nextHit(1), { step: 'hit' });
+    if (e.key === 'N') return void nav.visit(() => this.nextHit(-1), { step: 'hit' });
+    if (this.view === 'story') { const d = ({ ArrowRight: 1, j: 1, ArrowLeft: -1, k: -1 } as Record<string, number>)[e.key]; if (d) { e.preventDefault(); nav.visit(() => this.toStep(this.step + d), { step: 'story' }); } return; }
     if (this.view !== 'read') return;
-    if (e.key === 'j') this.move(1); else if (e.key === 'k') this.move(-1); else if (e.key === 'b') this.back(); else if (e.key === 'v') this.flipVals(); else if (e.key === 'h') this.hideCall(this.act);
+    if (e.key === 'j' || e.key === 'k') void nav.visit(() => this.move(e.key === 'j' ? 1 : -1), { step: 'call' }); else if (e.key === 'b') nav.back(); else if (e.key === 'v') this.flipVals(); else if (e.key === 'h') this.hideCall(this.act);
   }
 }
 export const viewer = new Viewer();
+
+// What the address has of all this: the view with its call, line or step, what the side panel shows, and which trace they're about.
+nav.part({
+  read() {
+    const v = viewer, M = v.M; if (!M || v.review?.closed) return {};
+    const { act, view, panels } = v, line = v.jumped;
+    const at = view === 'story' ? `story.${v.step + 1}` : view === 'read' ? `read.${act}` + (line ? '.' + line : '') : view === 'calls' ? `calls.${v.sel < 0 ? act : v.sel}` : '';
+    return { at, panel: panels.slice(-5).map((p) => sayPanel(M, p)).filter(Boolean).join('_'), t: mark(M).id };
+  },
+  write(get, saved) {
+    const v = viewer, M = v.M; if (!M || v.review?.closed) return;
+    const same = get('t') === mark(M).id, [view, n, line] = same ? get('at').split('.') : [''];
+    v.recall(view, /^\d+$/.test(n) ? +n : -1, line === 'ret' ? line : +line || undefined, same ? get('panel').split('_') : [], saved);
+    return () => { if (v.view === 'read' && !saved('read')) v.scroll(); };
+  },
+});
+nav.keep('viewer', { save: () => viewer.kept() });
+nav.keep(PRIVATE, { save: () => viewer.panels });

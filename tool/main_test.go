@@ -1,8 +1,10 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,7 +22,7 @@ func recorded(t *testing.T, args ...string) *Trace {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := string(page); !strings.Contains(s, `id="trace">{"version":`) || strings.Contains(s, ">%TRACE%<") || strings.Contains(s, "<title>%TITLE%") {
+	if s := string(page); !strings.Contains(dataIn(t, s), `"runs":[{"version":`) || strings.Contains(s, ">%TRACE%<") || strings.Contains(s, "<title>%TITLE%") {
 		t.Error("the page doesn't hold the trace")
 	}
 	return tr
@@ -31,6 +33,22 @@ func TestShop(t *testing.T) {
 	tr := recorded(t, "-dir", "../shop", "-pkg", "./api", "-run", "TestCreateOrder")
 	if len(tr.Check.Mismatches) > 0 || len(tr.Nodes) == 0 {
 		t.Errorf("%d calls, mismatches %v", len(tr.Nodes), tr.Check.Mismatches)
+	}
+	// So do the examples in the skill, which are about the same recording.
+	dir := t.TempDir()
+	trace, notes := filepath.Join(dir, "trace.json"), filepath.Join(dir, "notes.json")
+	for file, example := range map[string]func(string) string{
+		"notes.md": func(s string) string { return s },
+		"story.md": func(s string) string { return "{" + s + "}" },
+	} {
+		tr.save(trace)
+		b, err := skill.ReadFile("skill/" + file)
+		must(err)
+		m := regexp.MustCompile(`(?m)(^    .*\n)+`).FindString(string(b))
+		must(os.WriteFile(notes, []byte(example(m)), 0o600))
+		if s := printed(t, func() { annotate([]string{"-t", trace, notes}) }); !strings.Contains(s, " 0 rejected") || strings.Contains(s, "warning") {
+			t.Errorf("the example in %s: %s", file, s)
+		}
 	}
 }
 
@@ -44,7 +62,7 @@ func TestHide(t *testing.T) {
 		os.WriteFile(notes, []byte(`{"hide": [`+strings.TrimSuffix(strconv.Quote(hide), `""`)+`]}`), 0o600)
 		annotate([]string{"-t", trace, notes})
 		tr, _, _ := open("test", []string{"-t", trace}, nil)
-		again := &Trace{Module: tr.Module, Files: tr.Files, Fns: tr.Fns, Nodes: tr.Nodes}
+		again := &Trace{Module: tr.Module, Lang: tr.Lang, Files: tr.Files, Fns: tr.Fns, Nodes: tr.Nodes}
 		again.fromCache()
 		if tr.hides("flow.note") != (hide != "") || again.hides("flow.note") != (hide != "") || tr.hides("flow.book") {
 			t.Errorf("hide %q: %v, from the cache %v", hide, tr.Notes.Hide, again.Notes.Hide)
@@ -109,4 +127,16 @@ func TestStory(t *testing.T) {
 			t.Errorf("%s was accepted", what)
 		}
 	}
+}
+
+// calling is the trace with n calls of a function in its first file, the least that holds together.
+func calling(tr *Trace, n int) *Trace {
+	if tr.Files == nil {
+		tr.Files = map[string]string{"f.go": "func f() {}"}
+	}
+	in := slices.Sorted(maps.Keys(tr.Files))[0]
+	tr.Fns = []Fn{{Name: "f", File: in, Line: 1, Body: 1, End: 1}}
+	tr.Segs = []Seg{{A: [2]int{1, 1}, B: [2]int{1, 2}}}
+	tr.Nodes = slices.Repeat([]Node{{Up: -1}}, n)
+	return tr
 }

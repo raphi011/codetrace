@@ -1,0 +1,25 @@
+import type { Review, Trace } from './types';
+
+// What codetrace puts into the page, see ../../../page.go: each value and the code of the runs once, packed as gzip in base64.
+type Run = Omit<Trace, 'nodes'> & { code: number; nodes: Record<'in' | 'out' | 'post' | 'vals', unknown>[] };
+interface Packed { values: string[]; codes: Partial<Trace>[]; runs: Run[]; review?: Review; of?: [number, number][] }
+
+async function read(): Promise<Trace | Review | null> {
+  const t = document.getElementById('trace')?.textContent || 'null';
+  let d: Packed | null;
+  if (t[0] === 'H') {
+    if (!('DecompressionStream' in globalThis)) { document.body.textContent = 'This page needs a browser from 2023 or later.'; throw new Error('no DecompressionStream'); }
+    const s = atob(t), b = new Uint8Array(s.length); for (let i = 0; i < b.length; i++) b[i] = s.charCodeAt(i);
+    d = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+  } else d = t[0] === '{' ? JSON.parse(t) : null; // plain in tests
+  if (!d) return null;
+  const { values } = d, put = (l: unknown) => ((l as number[] | null) || []).map((k) => values[k]);
+  const runs = d.runs.map((r) => {
+    for (const n of r.nodes) { n.in = put(n.in); n.out = put(n.out); n.post = put(n.post); n.vals = ((n.vals as { v: unknown }[] | null) || []).map((x) => { x.v = put(x.v); return x; }); }
+    return { ...r, ...d.codes[r.code] } as unknown as Trace;
+  });
+  if (!d.review) return runs[0];
+  (d.review.findings ||= []).forEach((f, i) => { const [a, b] = d.of![i]; f.proof.before = a < 0 ? [] : [runs[a]]; f.proof.after = b < 0 ? [] : [runs[b]]; });
+  return d.review;
+}
+export const given = await read();

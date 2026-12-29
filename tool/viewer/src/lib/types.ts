@@ -1,21 +1,64 @@
+// A review as `codetrace review view` writes it, see ../../../review.go. Only `proof` was measured, the rest is what the reviewer says.
+export interface Review { review: number; title: string; path: string; root: string; findings: Finding[] }
+export interface Finding {
+  id: string; kind: string; severity: string; title: string; claim: string; impact?: string; evidence?: Evidence[]; hide?: string[]; story: Step[];
+  actual?: Evidence; fixed?: Evidence; proof: Proof;
+  /** Recorded files that changed since. */
+  changed?: string[];
+}
+export interface Proof {
+  proven: boolean; reason?: string; command: string; adapter: string; runs: number; held: number; attempt: number;
+  /** In how many runs what was measured was the same, and what else wasn't found again in some. */
+  core?: number; missed?: string[];
+  /** The machine that wrote this page ran it. Without it all of this is only what a file says. */
+  here?: boolean; /** In how many runs it held. */ says?: string;
+  where?: string; what?: string; got?: string; want?: string; now?: string; same?: string[];
+  /** The line that says what was expected. Without one it's the reviewer's judgement. */
+  said?: { file: string; line: number; text: string; committed: boolean };
+  tests?: { before: string[] | null; after?: string[] | null }; changes: Change[];
+  git?: Trace['git']; status?: string[]; env?: Record<string, string>; notes?: string[]; /** What the test said when it failed. */ why?: string; before?: Trace[] | null; after?: Trace[] | null;
+}
+/** A file that isn't in the repository like this. */
+export interface Change { file: string; fix?: boolean; new?: boolean; lines: { op: string; n: number; t: string }[] | null }
+
 // The trace as `codetrace record` writes it, see ../../../main.go.
-export interface Fn { name: string; pkg: string; file: string; line: number; body: number; end: number; params: string[]; results: string[]; seg: number; lit?: boolean; defer?: boolean }
+export interface Fn { name: string; pkg: string; file: string; line: number; body: number; end: number; params: string[]; results: string[]; seg: number; recv?: boolean; lit?: boolean; of?: string; defer?: boolean }
 export interface Seg { fn: number; a: [number, number]; b: [number, number] }
-export interface Loop { fn: number; line: number; body: number; end: number; seg: number }
-export interface Def { sig: string; file?: string; line?: number; url?: string }
+/** `shuts`: its last line only closes it. */
+export interface Loop { fn: number; line: number; body: number; end: number; seg: number; shuts?: boolean }
+export interface Def { sig: string; name?: string; file?: string; line?: number; url?: string }
 export interface Val { q: number; line: number; n: string[]; v: string[] }
 export interface Call {
   fn: number; up: number; at: number; from: number; to: number; g: number; line?: number; via?: string; go?: boolean; bg?: boolean; main?: boolean;
-  in: string[]; out: string[]; post: string[]; panic?: number; open?: boolean; segs: [number, number][]; vals: Val[];
+  in: string[]; out: string[]; post: string[]; panic?: number; threw?: string; open?: boolean; dropped?: boolean; waits?: unknown[]; /** Of each time that a segment started at `q` and was left early: after which line, and where it went on. */ stops?: [q: number, line: number, back: number][]; segs: [number, number][]; vals: Val[];
+  /** Calls that were counted, not recorded. */
+  rest?: Rest[];
 }
-export interface Evidence { as?: string; check?: string; call: number; line?: number; name?: string; value?: string | number; fn?: string; round?: number }
+/** `n` calls of a function, before `q`: made at a line, or by a function that isn't recorded either (else `by` is -1). */
+export interface Rest { q: number; fn: number; line?: number; by: number; n: number }
+export interface Evidence { /** after: the run with the fix, in a finding */ in?: string; as?: string; check?: string; call: number; line?: number; name?: string; value?: string | number; fn?: string; round?: number }
 export interface Note { id?: string; call: number; line?: number; kind: 'fact' | 'why' | 'risk'; text: string; evidence?: Evidence[] }
-export interface Show { call: number; from: number; to: number; mark?: number[] }
+export interface Show { in?: string; call: number; from: number; to: number; mark?: number[] }
 export interface Step { title: string; text: string; why?: string; evidence?: Evidence[]; show: Show[] }
-export interface Notes { summary: Note | null; functions: Record<string, string>; list: Note[]; hide: string[]; story: Step[] }
+export interface Notes { summary: Note | null; functions: Record<string, string>; list: Note[]; story: Step[] }
+/** How a kind of file is written, for its colours. Holes are code in a string, as in "${", "}". Without an end they hold one name. */
+export interface Syntax {
+  keywords: string[]; line?: string[]; block?: [string, string][]; nested?: boolean; regex?: boolean;
+  strings?: { open: string; close: string; escape?: boolean; lines?: boolean; char?: boolean; holes?: [string, string][] }[];
+}
+export interface Lang { id: string; name: string; pkgSep: string; task: string; panicked: string; syntax: Record<string, Syntax> }
+/** What an independent tool says of the recording, and what it can't say. */
+export interface Verdict { is: 'good' | 'part' | 'none' | 'bad'; short: string; name: string; tip: string; list: string[]; more: string[] }
 export interface Trace {
-  version: number; title: string; module: string; root: string; command: string; date: string;
-  check: { blocks: number; mismatches: string[]; outside?: string[]; enters: number; exits: number };
-  files: Record<string, string>; refs: Record<string, [number, number, number, number][]>; defs: Def[]; fns: Fn[]; segs: Seg[]; loops: Loop[]; nodes: Call[];
+  version: number; title: string; module: string; root: string; command: string; date: string; lang: Lang;
+  /** The commit that was checked out. With `dirty` it isn't all that ran. */
+  git?: { commit: string; branch?: string; subject: string; dirty?: boolean };
+  files: Record<string, string>; refs: Record<string, [number, number, number, number][]>; defs: Def[]; fns: Fn[]; segs: Seg[]; loops: Loop[]; nodes: Call[]; rest?: Rest[];
   notes?: Partial<Notes> & Record<string, unknown>;
+  // What codetrace makes of it for the page, see ../../../page.go.
+  /** Of the functions, as notes have them. */ names: string[];
+  /** For each line of a file: the innermost segment that it starts in, or -1, and how deep it's indented. */ blocks: Record<string, number[]>; levels: Record<string, number[]>;
+  /** Files that this machine doesn't have like this. */ disk?: Record<string, 'changed' | 'gone'>;
+  /** Calls that took the path of an earlier one, and functions that the notes hide. */ same: number[]; hides: number[];
+  said: Verdict;
 }

@@ -1,0 +1,23 @@
+# Adds up what slow tasks give. Nothing runs this but the adapter's own script.
+fn main() {
+    let text = """two
+    lines {not code}"""
+    for n in [1, 2] {
+        fetch(n)
+    }
+    try {
+        fail(text)
+    } catch e {
+        print("caught ${e} of $text")
+    }
+}
+
+async fn fetch(n) {
+    let raw = await read(n)
+    return raw + 1
+}
+
+fn fail(why) {
+    throw why
+    print("never")
+}

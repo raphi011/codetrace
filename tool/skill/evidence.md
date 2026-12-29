@@ -1,0 +1,28 @@
+# Evidence
+
+One recorded fact that a sentence rests on. Notes, stories and findings all use it.
+
+    {"as": "total", "call": 4, "line": 57, "name": "order.Total", "value": "8717"}
+
+`call` is the ID from `outline`. Copy names and values as `show` prints them, in every language. An empty text is `"\"\""`.
+
+| To say that | give |
+|---|---|
+| a variable had a value at a line | `line`, `name`, `value` |
+| an argument had a value | `name`, `value` |
+| a call gave a result | `"name": "return"`, or `return.0`, `return.1`, and `value` |
+| an argument was changed by the call | `"name": "after s.units[\"filter\"]"`, `value` |
+| a line ran, or didn't | `"check": "ran"` or `"not_run"`, `line` |
+| a loop had so many rounds | `"check": "rounds"`, `line` of the loop, `value` |
+| a function was called so often inside `call` | `"check": "calls"`, `fn`, `value` |
+| a call ended normally | `"check": "returned"` |
+| a panic or an exception left it | `"check": "panicked"`. The name `threw` has its value, where it was recorded |
+
+- Fields work in any name: `it.Qty`, `order.Items[0].SKU`.
+- In a loop, `"round": 2` picks the round.
+- `show` cuts long values: `-full` has the field you need, and naming that field is shorter for the reader than the whole value.
+- A type that wraps a number or a text shows it in a field: read it with that name, such as `amount.i`.
+- An inner function (a closure, a lambda) is a call of its own: its lines and variables are evidence under its ID, which `outline` lists below the call that ran it.
+- Write a value into the text as `{as}`, or `{name}` when there is no `as`: codetrace fills it in. Any other number has to be in the evidence or in the function's source.
+
+codetrace checks the values, and the words are yours: read each sentence again and ask whether its evidence shows it.

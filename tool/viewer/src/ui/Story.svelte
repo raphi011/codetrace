@@ -3,14 +3,27 @@
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import BookOpen from '@lucide/svelte/icons/book-open';
   import Check from '@lucide/svelte/icons/check';
+  import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
   import Copy from '@lucide/svelte/icons/copy';
   import Lightbulb from '@lucide/svelte/icons/lightbulb';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
+  import { onMount, tick } from 'svelte';
   import { prefersReducedMotion } from 'svelte/motion';
   import { fly } from 'svelte/transition';
+  import { edge, grow, joined, snippets, type Line, type Span } from '../lib/around';
+  import { chat } from '../lib/chat.svelte';
+  import * as from from '../lib/context';
+  import type { Model } from '../lib/model';
+  import { enlarge } from '../lib/enlarge.svelte';
+  import { nav } from '../lib/history.svelte';
   import { viewer } from '../lib/viewer.svelte';
-  import { brief, cut, isError, tidy } from '../lib/values';
   import type { Show } from '../lib/types';
+  import Add from './Add.svelte';
   import Bits from './Bits.svelte';
+  import Enlarge from './Enlarge.svelte';
+  import Foreign from './Foreign.svelte';
+  import OpenIn from './OpenIn.svelte';
   import Parts from './Parts.svelte';
   import Toks from './Toks.svelte';
 
@@ -18,35 +31,36 @@
   const M = $derived(viewer.M!), steps = $derived(M.notes.story), k = $derived(viewer.step), step = $derived(steps[k]);
   const wide = $derived(viewer.w >= 900), ms = $derived(prefersReducedMotion.current ? 0 : 260);
 
-  interface Line { L: number; on: boolean; ran: boolean; indent: number; first: boolean; vals: { n: string; t: string; full: string; bad: boolean }[] }
-  interface Part { show: Show; lines: Line[] }
-  const ranAt = (i: number, L: number) => M.status(i, L, M.T.nodes[i].from, M.T.nodes[i].to + 1) !== 'no';
-  const part = (w: Show): Part => {
-    const n = M.T.nodes[w.call], f = M.fn(w.call), raw = M.raw(f.file), marks = w.mark || [];
-    const all = Array.from({ length: w.to - w.from + 1 }, (_, d) => w.from + d), base = Math.min(...all.filter((L) => raw[L - 1]?.trim()).map((L) => M.tabs(f.file, L)));
-    return { show: w, lines: all.map((L) => {
-      const on = marks.includes(L), ran = ranAt(w.call, L), o: Record<string, string> = {};
-      if (on) for (const v of n.vals) if (v.line === L) v.n.forEach((name, q) => { o[name] = v.v[q]; });
-      const said = Object.entries(o);
-      // A line that sets nothing can still have called something: what came back stands for it.
-      const back = on && !said.length ? M.kids[w.call].filter((k) => M.T.nodes[k].line === L && !viewer.gone[k] && !M.T.nodes[k].go).at(-1) : undefined;
-      if (back !== undefined) said.push(...M.T.nodes[back].out.map((v): [string, string] => ['→', v]));
-      // Only the words that help beside a line: a press shows all of it.
-      const vals = said.map(([name, v]) => ({ n: name, t: isError(v) ? cut(tidy(v), 60) : brief(tidy(v)), full: v, bad: isError(v) })).filter((x) => x.t);
-      return { L, on, ran, first: !ran && (L === w.from || ranAt(w.call, L - 1)), indent: Math.max(0, M.tabs(f.file, L) - base), vals };
-    }) };
-  };
+  // A finding's story is told over two runs, and one step can show both.
+  const desk = $derived(viewer.review), of = (w: Show) => desk?.model(w.in) ?? M, both = $derived(!!desk?.finding?.proof.after?.length);
+
+  interface Part { j: number; show: Show; lines: Line[]; joined: boolean }
+  // Lines that the reader added around a snippet, by step and place in it.
+  let grown = $state.raw<Record<string, Span>>({});
+  $effect(() => { void M; grown = {}; });
+  const spans = $derived(step.show.map((w, j): Span => grown[k + ':' + j] || [w.from, w.to]));
+  const parts = $derived.by((): Part[] => { const next = joined(step.show, spans), lines = snippets(of, step.show, spans, (w) => (of(w) === M ? viewer.gone : [])); return step.show.map((show, j) => ({ j, show, lines: lines[j], joined: next[j] })); });
+  async function press(j: number, up: boolean, more: boolean) {
+    const id = k + ':' + j; grown = { ...grown, [id]: grow(of, step.show, spans, j, up, more) };
+    await tick();
+    // The pressed button goes away at the end of the file. Its neighbour takes the focus.
+    const el = document.activeElement; if (!el || el === document.body) (code || page)?.querySelector<HTMLElement>(`[data-grow="${id}:${up ? 'up' : 'down'}"]`)?.focus({ preventScroll: true });
+  }
+  const count = (n: number) => `${n} ${n === 1 ? 'line' : 'lines'}`;
   // Parts of the same call that follow each other share a card.
   const cards = $derived.by(() => {
-    const out: { call: number; parts: Part[] }[] = [];
-    for (const w of step.show) { const z = out[out.length - 1]; if (z?.call === w.call) z.parts.push(part(w)); else out.push({ call: w.call, parts: [part(w)] }); }
+    const out: { M: Model; call: number; parts: Part[] }[] = [];
+    for (const p of parts) { const z = out[out.length - 1]; if (z?.call === p.show.call && z.M === of(p.show)) z.parts.push(p); else out.push({ M: of(p.show), call: p.show.call, parts: [p] }); }
     return out;
   });
+  // Where a card's function opens in its file: at its start, or at what the card is about when that isn't in it.
+  const start = (parts: Part[], line: number) => (parts.some((p) => p.lines.some((l) => l.L === line)) ? line : (parts.find((p) => p.show.mark?.length)?.show.mark![0] ?? parts[0].show.from));
   // Code of an inner function has its own place in Read, so go to the first line that is this call's.
-  const read = (p: Part, call: number) => {
-    const n = M.T.nodes[call], lines = [...(p.show.mark || []), ...p.lines.filter((l) => M.raw(M.fn(call).file)[l.L - 1].trim()).map((l) => l.L)];
+  const read = (p: Part, call: number) => nav.visit(() => {
+    desk?.enter(p.show.in);
+    const n = M.T.nodes[call], lines = [...(p.show.mark || []), ...p.lines.filter((l) => l.L >= p.show.from && l.L <= p.show.to && M.raw(M.fn(call).file)[l.L - 1].trim()).map((l) => l.L)];
     void viewer.go(call, lines.find((L) => M.status(call, L, n.from, n.to + 1) === 'yes') || p.show.from);
-  };
+  });
 
   let page: HTMLElement | undefined = $state(), prose: HTMLElement | undefined = $state(), code: HTMLElement | undefined = $state();
   let heading: HTMLElement | undefined = $state();
@@ -58,6 +72,11 @@
     void k; if (prose) prose.scrollTop = 0; if (page) page.scrollTop = 0;
     const b = wide ? code : undefined, e = b?.querySelector<HTMLElement>('[data-mark]'); if (b) b.scrollTop = e ? Math.max(0, e.getBoundingClientRect().top - b.getBoundingClientRect().top + b.scrollTop - b.clientHeight / 3) : 0;
   });
+  type Kept = { grown: Record<string, Span>; y: (number | undefined)[] };
+  onMount(() => nav.keep('story', {
+    save: (): Kept => ({ grown, y: [prose, code, page].map((e) => e?.scrollTop) }),
+    restore: (was: Kept) => { grown = was.grown; void tick().then(() => [prose, code, page].forEach((e, j) => { if (e && was.y[j] !== undefined) e.scrollTop = was.y[j]; })); },
+  }));
 </script>
 
 {#snippet words()}
@@ -76,28 +95,46 @@
   {/key}
 {/snippet}
 
+{#snippet more(j: number, up: boolean)}
+  {const at = $derived(spans[j]), e = $derived(edge(of, step.show, spans, j, up)), n = $derived(e.next), added = $derived(e.added), where = $derived(up ? 'above' : 'below')}
+  {#if n || added}
+    <div class="flex flex-wrap items-center gap-1 pl-9 font-sans text-xs text-mut max-[700px]:pl-7">
+      {#if n}<button data-grow="{k}:{j}:{up ? 'up' : 'down'}" class="flex h-6 items-center gap-1 rounded px-1.5 hover:bg-raised hover:text-ink" aria-label="Show {count(n)} {where}, {up ? `from line ${at[0] - n}` : `to line ${at[1] + n}`}" onclick={() => press(j, up, true)}>{#if up}<ChevronUp size={13} aria-hidden="true" />{:else}<ChevronDown size={13} aria-hidden="true" />{/if}{count(n)} {where}</button>{/if}
+      {#if added}<button data-grow="{k}:{j}:{up ? 'up' : 'down'}" class="h-6 rounded px-1.5 hover:bg-raised hover:text-ink" aria-label="Hide the {count(added)} added {where}" onclick={() => press(j, up, false)}>Hide {count(added)}</button>{/if}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet blocks()}
   {#key k}
     <div class="space-y-5" in:fly={{ y: 14, duration: ms, delay: ms / 5 }}>
       {#each cards as g}
+        {const M = $derived(g.M)}
         {const f = $derived(M.fn(g.call))}
-        <section aria-label={M.label(g.call)} class="overflow-hidden rounded-lg border bg-bg">
-          <header class="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b bg-surface py-1.5 pr-1.5 pl-3.5">
+        <section aria-label={M.label(g.call)} class="overflow-hidden rounded-lg border bg-bg" {@attach enlarge.pane({ name: 'Code of this step' })}>
+          <header class="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b bg-surface py-1.5 pr-1.5 pl-3.5 in-data-enlarged:sticky in-data-enlarged:top-0 in-data-enlarged:z-10">
             <span class="size-2 shrink-0 rounded-full" style:background={M.hueOf(g.call)} aria-hidden="true"></span>
-            <span class="font-mono text-[13.5px] font-semibold wrap-anywhere">{M.label(g.call)}</span>
-            <span class="font-mono text-xs text-mut wrap-anywhere">{f.file}:{g.parts[0].show.from}</span>
-            {#if M.T.nodes[g.call].bg}<span class="text-xs text-mut">on a background goroutine</span>{/if}
-            <button class="ml-auto flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium text-mut hover:bg-raised hover:text-ink" onclick={() => read(g.parts[0], g.call)}><BookOpen size={14} aria-hidden="true" />Open in Read</button>
+            <button class="font-mono text-[13.5px] font-semibold decoration-1 underline-offset-3 wrap-anywhere hover:underline" title="Show the function in its file" onclick={() => viewer.code(g.call, M, start(g.parts, f.line))}>{M.label(g.call)}</button>
+            <span class="font-mono text-xs text-mut wrap-anywhere">{f.file}:{(g.parts.flatMap((p) => p.lines).find((l) => !l.out) ?? g.parts[0].lines[0]).L}</span>
+            {#if both}<span class="text-xs font-medium text-mut">{g.parts[0].show.in === 'after' ? 'with the fix' : 'as it is'}</span>{/if}<Foreign file={f.file} from={g.parts[0].show.from} to={g.parts[g.parts.length - 1].show.to} {M} />
+            {#if M.T.nodes[g.call].bg}<span class="text-xs text-mut">on a background {M.T.lang.task}</span>{/if}
+            <div class="ml-auto flex shrink-0 items-center gap-1"><Add what={() => from.call(g.call, M)} name={M.label(g.call)} />
+            <button class="flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium text-mut hover:bg-raised hover:text-ink" onclick={() => read(g.parts[0], g.call)}><BookOpen size={14} aria-hidden="true" />Open in Read</button>
+            <OpenIn file={f.file} line={g.parts[0].show.mark?.[0] ?? g.parts[0].show.from} {M} />
+            <Enlarge /></div>
           </header>
           <div class="py-2">
-            {#each g.parts as p, j}
-              {#if j}<div role="separator" aria-label="Lines left out" class="my-1.5 flex items-center gap-3 pl-6 text-mut"><span class="leading-none" aria-hidden="true">⋯</span><span class="h-px flex-1 bg-line"></span></div>{/if}
-              {#each p.lines as l}
-                <div data-mark={l.on ? '' : undefined} class="relative flex font-mono text-[13.5px] leading-6 max-[700px]:text-[12.5px] {l.on ? 'bg-accent/12 before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-accent' : ''}">
+            {#each g.parts as p, x (p.j)}
+              {#if x && !p.joined}<div role="separator" aria-label="Lines left out" class="my-1.5 flex items-center gap-3 pl-6 text-mut"><span class="leading-none" aria-hidden="true">⋯</span><span class="h-px flex-1 bg-line"></span></div>{/if}
+              {@render more(p.j, true)}
+              {#each p.lines as l (l.L)}
+                {#if l.note}<div class="border-l-[3px] border-dotted border-mut/50 bg-surface py-1 pl-[45px] font-sans text-xs text-mut max-[700px]:pl-[37px]">Around {M.label(g.call)}, for context</div>{/if}
+                <div data-mark={l.on ? '' : undefined} title={l.out ? 'Not part of this call, only shown for context' : undefined} data-file={f.file} data-line={l.L} data-call={g.call} data-run={from.runOf(M)} class="relative flex font-mono text-[13.5px] leading-6 max-[700px]:text-[12.5px] {l.on ? 'bg-accent/12 before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-accent' : l.out ? 'bg-surface before:absolute before:inset-y-0 before:left-0 before:border-l-[3px] before:border-dotted before:border-mut/50' : ''} {chat.marked(f.file, l.L, g.call, M) ? 'bg-accent/25' : ''}">
                   <span class="w-12 shrink-0 pr-3 text-right text-xs leading-6 tabular-nums select-none max-[700px]:w-10 {l.on ? 'font-medium text-ink' : 'text-mut'}">{l.L}</span>
-                  <div class="min-w-0 flex-1 pr-3 whitespace-pre-wrap wrap-anywhere {l.ran ? '' : 'unrun'}" style:padding-left="{l.indent * 2 + 2}ch" style:text-indent="-2ch"><Toks toks={M.code(f.file)[l.L - 1] || []} strip />{#each l.vals as v}<button class="ml-3 inline rounded bg-bg box-decoration-clone px-1.5 py-0.5 text-xs indent-0 ring-1 ring-line hover:ring-mut {v.bad ? 'text-bad' : ''}" title="Show the full value" onclick={() => viewer.show({ name: v.n === '→' ? 'What the call returned' : v.n, value: v.full })}><span class="mr-[0.8ch] text-mut">{v.n}</span>{#if v.bad}{v.t}{:else}<Bits text={v.t} />{/if}</button>{/each}{#if l.first}<span class="ml-3 rounded-full border border-dashed border-mut/60 px-2 font-sans text-xs leading-5 text-mut">didn't run</span>{/if}</div>
+                  <div class="min-w-0 flex-1 pr-3 whitespace-pre-wrap wrap-anywhere {l.ran ? '' : 'unrun'}" style:padding-left="{l.indent * 2 + 2}ch" style:text-indent="-2ch"><Toks toks={M.code(f.file)[l.L - 1] || []} strip {M} />{#each l.vals as v}<button class="ml-3 inline rounded bg-bg box-decoration-clone px-1.5 py-0.5 text-xs indent-0 ring-1 ring-line hover:ring-mut {v.bad ? 'text-bad' : ''}" title="Show the full value" onclick={() => viewer.show({ name: v.n === '→' ? 'What the call returned' : v.n, value: v.full, call: g.call })}><span class="mr-[0.8ch] text-mut">{v.n}</span>{#if v.bad}{v.t}{:else}<Bits text={v.t} />{/if}</button>{/each}{#if l.first}<span class="ml-3 rounded-full border border-dashed border-mut/60 px-2 font-sans text-xs leading-5 text-mut">didn't run</span>{/if}</div>
                 </div>
               {/each}
+              {@render more(p.j, false)}
             {/each}
           </div>
         </section>
@@ -113,24 +150,26 @@
 {/snippet}
 
 {#snippet controls()}
-  <div class="flex shrink-0 items-center gap-2 border-t bg-bg px-8 py-3 max-[900px]:px-4">
-    {#if k > 0}<button class="flex h-10 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="Previous step (left arrow)" onclick={() => viewer.toStep(k - 1)}><ArrowLeft size={16} aria-hidden="true" />Back</button>{/if}
+  <div class="@container flex shrink-0 items-center gap-2 border-t bg-bg px-8 py-3 max-[900px]:px-4">
+    {#if k > 0}<button class="flex h-10 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="Previous step (left arrow)" onclick={() => viewer.toStep(k - 1)}><ArrowLeft size={16} aria-hidden="true" />Back</button>{:else if desk}<button class="flex h-10 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="The finding (left arrow)" onclick={() => desk.go({ view: 'finding' })}><ArrowLeft size={16} aria-hidden="true" />Finding</button>{/if}
     {#if k < steps.length - 1}
       <button class="flex h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg bg-accent px-4 font-medium text-accent-ink hover:brightness-110" title="Next step (right arrow)" onclick={() => viewer.toStep(k + 1)}><span class="truncate">Next: {steps[k + 1].title}</span><ArrowRight size={16} class="shrink-0" aria-hidden="true" /></button>
+    {:else if desk}{const next = $derived(desk.good[desk.at + 1])}<button class="flex h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-4 font-medium hover:bg-surface" onclick={() => (next ? desk.go({ id: next.id }) : desk.leave())}><span class="truncate">{next ? 'Next finding: ' + next.title : 'All findings'}</span><ArrowRight size={16} class="shrink-0" aria-hidden="true" /></button>
     {:else}<span class="flex-1"></span>{/if}
-    <button class="flex h-10 shrink-0 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="Copies a prompt about this step for Claude Code" aria-label={wide ? undefined : 'Copy for Claude'} onclick={() => viewer.ask()}>
-      {#if viewer.copied === 'ask'}<Check size={16} aria-hidden="true" />{:else}<Copy size={16} aria-hidden="true" />{/if}{#if viewer.w >= 1180}{viewer.copied === 'ask' ? 'Copied' : 'Copy for Claude'}{/if}
-    </button>
+    {#if chat.on}<button class="flex h-10 shrink-0 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="Ask about this step (c)" aria-label="Ask about this step" onclick={() => chat.add(from.step(k))}><MessageSquarePlus size={16} aria-hidden="true" /><span class="hidden @min-[460px]:inline">Ask</span></button>{:else}
+    <button class="flex h-10 shrink-0 items-center gap-2 rounded-lg border px-3 font-medium hover:bg-surface" title="Copies a prompt for any coding agent: what this step shows and how to look it up. Add your question" aria-label={viewer.copied === 'ask' ? 'Copied' : 'Copy as prompt'} onclick={() => viewer.ask()}>
+      {#if viewer.copied === 'ask'}<Check size={16} aria-hidden="true" />{:else}<Copy size={16} aria-hidden="true" />{/if}<span class="hidden @min-[460px]:inline">{viewer.copied === 'ask' ? 'Copied' : 'Copy as prompt'}</span>
+    </button>{/if}
   </div>
 {/snippet}
 
 {#if step}
   {#if wide}
     <main class="flex min-w-0 flex-1">
-      <article data-story class="flex w-[clamp(360px,38%,580px)] shrink-0 flex-col border-r">
-        <div class="shrink-0 px-8 pt-5">{@render progress()}</div>
+      <article data-story class="flex w-[clamp(360px,38%,580px)] shrink-0 flex-col border-r" {@attach enlarge.pane({ name: 'The story', shows: ['at'], inner: true })}>
+        <div class="flex shrink-0 items-center gap-3 pt-3.5 pr-4 pl-8"><div class="min-w-0 flex-1">{@render progress()}</div><Enlarge /></div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div bind:this={prose} tabindex="0" role="region" aria-label="The story" class="min-h-0 -outline-offset-2 flex-1 overflow-y-auto px-8 pt-6 pb-8">
+        <div bind:this={prose} tabindex="0" role="region" aria-label="The story" class="min-h-0 -outline-offset-2 flex-1 overflow-y-auto px-8 pt-5 pb-8 in-data-enlarged:px-[max(2rem,calc(50%-21rem))]">
           {@render words()}
           <nav aria-label="Steps of the story" class="mt-9 -mx-2.5 border-t pt-4">
             {#each steps as s, j}
@@ -143,11 +182,11 @@
         {@render controls()}
       </article>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div bind:this={code} tabindex="0" role="region" aria-label="The code of this step" class="min-w-0 -outline-offset-2 flex-1 overflow-y-auto bg-surface/60 p-6 pb-24">{@render blocks()}</div>
+      <div bind:this={code} tabindex="0" role="region" aria-label="The code of this step" class="min-w-0 -outline-offset-2 flex-1 overflow-y-auto bg-surface/60 p-6 pb-24" {@attach enlarge.pane({ name: 'The code of this step', shows: ['at'] })}>{@render blocks()}</div>
     </main>
   {:else}
-    <main data-story class="flex min-w-0 flex-1 flex-col">
-      <div class="shrink-0 px-4 pt-3">{@render progress()}</div>
+    <main data-story class="flex min-w-0 flex-1 flex-col" {@attach enlarge.pane({ name: 'The story', shows: ['at'], inner: true })}>
+      <div class="flex shrink-0 items-center gap-2 pt-1.5 pr-2 pl-4"><div class="min-w-0 flex-1">{@render progress()}</div><Enlarge /></div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div bind:this={page} tabindex="0" role="region" aria-label="The story and its code" class="min-h-0 -outline-offset-2 flex-1 overflow-y-auto">
         <article class="px-4 pt-4 pb-6">{@render words()}</article>

@@ -1,7 +1,13 @@
 <script lang="ts">
-  import { ArrowRight, BookOpen, ClipboardCopy, Code, CornerDownLeft, Eye, EyeOff, ListTree, MessageSquareText, Moon, Search, SquareStack, Sun, TriangleAlert, Undo2, Workflow } from '@lucide/svelte';
+  import { ArrowRight, BookOpen, Library, Scale, ClipboardCopy, Code, CornerDownLeft, Eye, EyeOff, ListTree, MessageSquarePlus, MessageSquareText, Maximize2, Moon, Search, SquareStack, Sun, TriangleAlert, Undo2, Workflow } from '@lucide/svelte';
   import { Command, Dialog } from 'bits-ui';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
+  import { chat } from '../lib/chat.svelte';
+  import { enlarge } from '../lib/enlarge.svelte';
+  import { nav } from '../lib/history.svelte';
+  import { licences } from '../lib/licences.svelte';
+  import { holds, kind, matching, shelf } from '../lib/shelf.svelte';
+  import { tidy } from '../lib/values';
   import { viewer } from '../lib/viewer.svelte';
 
   // Find a call, a value or a note, or do something. Opened with Ctrl K, ⌘ K or /.
@@ -18,7 +24,8 @@
       { name: 'Go to the story', icon: BookOpen, run: () => viewer.toStep(viewer.step), if: story && viewer.view !== 'story' },
       { name: 'Read the code', icon: Code, run: () => viewer.toRead(), if: !read },
       { name: 'Show the call tree', icon: ListTree, run: () => viewer.toCalls(), if: viewer.view !== 'calls' },
-      { name: 'Back to where I was', key: 'b', icon: Undo2, run: () => viewer.back(), if: read && viewer.trail.length > 0 },
+      { name: 'Back to where I was', key: 'b', icon: Undo2, run: () => nav.back(), if: nav.at > 0 },
+      { name: enlarge.el ? 'Put the enlarged part back' : 'Let this part fill the window', key: 'z', icon: Maximize2, run: () => void tick().then(() => setTimeout(() => enlarge.toggle(part ?? undefined))), if: !!(enlarge.el || part) },
       { name: `Hide ${M.full(act)}`, key: 'h', icon: EyeOff, run: () => viewer.hideCall(act), if: read && act !== M.main && !viewer.off(act) },
       { name: 'Choose which functions to hide', icon: EyeOff, run: () => viewer.showHidden() },
       { name: viewer.reveal ? 'Hide the hidden calls again' : 'Show all hidden calls for now', icon: Eye, run: () => viewer.toggleReveal(), if: viewer.offs > 0 || viewer.reveal },
@@ -26,8 +33,12 @@
       { name: viewer.notes ? 'Hide explanations' : 'Show explanations', icon: MessageSquareText, run: () => viewer.toggleNotes() },
       { name: viewer.skip ? "Hide code that didn't run" : "Show code that didn't run", icon: Code, run: () => viewer.toggleSkip() },
       { name: viewer.setup ? 'Hide setup calls' : 'Show setup calls', icon: Workflow, run: () => viewer.toggleSetup(), if: M.roots.length > 1 },
-      { name: viewer.view === 'story' ? 'Copy a prompt about this step for Claude Code' : 'Copy a prompt about this call for Claude Code', icon: ClipboardCopy, run: () => viewer.ask() },
+      { name: viewer.view === 'story' ? 'Copy this step as prompt' : 'Copy this call as prompt', icon: ClipboardCopy, run: () => viewer.ask() },
+      { name: `Ask about ${chat.here()?.name}`, key: 'c', icon: MessageSquarePlus, run: () => talk(() => chat.addHere()), if: chat.on && !!chat.here() },
+      { name: chat.open ? 'Close the chat' : 'Open the chat', icon: MessageSquareText, run: () => talk(() => (chat.open ? chat.hide() : chat.show())), if: chat.on },
+      { name: 'All recordings', icon: Library, run: () => location.assign(shelf.home), if: shelf.on },
       { name: viewer.dark ? 'Use the light theme' : 'Use the dark theme', icon: viewer.dark ? Sun : Moon, run: () => { viewer.theme = viewer.dark ? 'light' : 'dark'; viewer.keepUi(); } },
+      { name: 'Licences', icon: Scale, run: () => licences.show() },
     ] as Action[]).filter((a) => a.if !== false && a.name.toLowerCase().includes(low));
   });
   // What the page shows comes before hidden calls, and those before the setup.
@@ -35,6 +46,8 @@
   // Next and previous match stay out of the setup, unless it's shown or was chosen.
   const near = $derived(viewer.setup ? hits : hits.filter((i) => !M.setup[i])), beyond = $derived(hits.length - near.length);
   const found = $derived(!near.length ? `Calls, ${beyond} in the setup` : `Calls, ${near.length}` + (beyond ? ` and ${beyond} more in the setup` : ''));
+  $effect(() => { if (viewer.palette) void shelf.look(); });
+  const others = $derived(viewer.palette ? matching(shelf.others, low).slice(0, low ? 12 : 5) : []);
   const notes = $derived(viewer.palette ? M.notes.list.map((n) => ({ n, t: viewer.words(n) })).filter((x) => (low ? x.t.toLowerCase().includes(low) : x.n.kind === 'risk')).slice(0, 12) : []);
 
   // The lines that ran in the calls that are shown, each with its first call. The page holds only the rows near the screen, so the browser's own search can't find them.
@@ -56,20 +69,26 @@
     const n = M.T.nodes[i], none: [string, string, string] = [name, '', ''];
     const given = around(M.args(i, 9999), 24); if (given) return { name: none, label: 'given', bit: given };
     const out = around(M.outs(i, 9999), 24); if (out) return { name: none, label: 'returned', bit: out };
+    const thrown = n.threw && around(tidy(n.threw), 24); if (thrown) return { name: none, label: M.T.lang.panicked, bit: thrown };
     for (const v of n.vals) for (let j = 0; j < v.v.length; j++) { const b = around(v.v[j], 24); if (b) return { name: none, label: `${v.n[j]}, line ${v.line}`, bit: b }; }
     return { name: none, label: '', bit: null };
   }
   // Where the focus goes afterwards: into the text after a jump, into a panel that was opened, else back to where it was.
+  let part = $state.raw<HTMLElement | null>(null);
+  $effect.pre(() => { if (viewer.palette) part = untrack(() => enlarge.el ?? enlarge.aim); });
   let input = $state<HTMLElement | null>(null), from: HTMLElement | null = null, jumped = false, panels = 0;
   const run = (f: () => unknown, jump = false) => { jumped = jump; f(); viewer.palette = false; };
-  function opened() { from = document.activeElement as HTMLElement | null; jumped = false; panels = viewer.panels.length; void tick().then(() => (input as HTMLInputElement | null)?.select()); }
+  let talked = false; const talk = (f: () => unknown) => { talked = true; f(); };
+  function opened() { talked = false; from = document.activeElement as HTMLElement | null; jumped = false; panels = viewer.panels.length; void tick().then(() => (input as HTMLInputElement | null)?.select()); }
   function closed(e: Event) {
     e.preventDefault(); const back = from?.isConnected && from !== document.body ? from : null; from = null;
+    if (licences.open) return document.getElementById('licences')?.focus();
     if (!jumped && viewer.panels.length > panels) return document.querySelector<HTMLElement>('aside h2[tabindex]')?.focus({ preventScroll: true });
+    if (chat.input && talked) return chat.input.focus({ preventScroll: true });
     if (!jumped && back) return back.focus({ preventScroll: true });
     void tick().then(() => viewer.reader?.focus?.());
   }
-  const keys: [string, string][] = [['j k', 'next, previous call'], ['b', 'back'], ['h', 'hide function'], ['v', 'values'], ['n N', 'next, previous match'], ['← →', 'story steps'], ['/', 'find']];
+  const keys: [string, string][] = [['j k', 'next, previous call'], ['b', 'back'], ['h', 'hide function'], ['v', 'values'], ['z', 'fill the window'], ['n N', 'next, previous match'], ['← →', 'story steps'], ['/', 'find'], ...(chat.on ? ([['c', 'ask'], ['s', 'select lines']] as [string, string][]) : [])];
   const item = 'flex min-h-9 cursor-pointer items-center gap-3 rounded-md px-2.5 py-1.5 data-selected:bg-raised';
   const heading = 'px-2.5 pt-2.5 pb-1 text-xs font-medium text-mut';
 </script>
@@ -85,7 +104,7 @@
         <div class="flex shrink-0 items-center gap-3 border-b px-4"><Search size={17} class="shrink-0 text-mut" /><Command.Input bind:ref={input} bind:value={text} placeholder="Find a call, value, line of code, note or action" class="h-13 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-mut" /><kbd class="rounded border bg-surface px-1.5 text-[11px] leading-5 text-mut">Esc</kbd></div>
         <Command.List class="min-h-0 flex-1 overflow-y-auto p-1.5">
           <Command.Viewport>
-            {#if low && !hits.length && !lines.length && !notes.length && !actions.length}<p class="px-3 py-10 text-center text-mut">Nothing in this trace holds “{q}”.</p>{/if}
+            {#if low && !hits.length && !lines.length && !notes.length && !actions.length && !others.length}<p class="px-3 py-10 text-center text-mut">Nothing in this trace holds “{q}”.</p>{/if}
             {#if hits.length}
               <Command.Group value="calls">
                 <Command.GroupHeading class={heading}>{found}{hits.length > MOST ? `. The first ${MOST} are listed` : ''}</Command.GroupHeading>
@@ -122,6 +141,16 @@
                 <Command.GroupItems>
                   {#each actions as a (a.name)}
                     <Command.Item value="do {a.name}" class={item} onSelect={() => run(a.run)}><a.icon size={15} class="shrink-0 text-mut" /><span class="min-w-0 flex-1 truncate">{a.name}</span>{#if a.key}<kbd class="rounded border bg-surface px-1.5 font-mono text-[11px] leading-4.5 text-mut">{a.key}</kbd>{/if}</Command.Item>
+                  {/each}
+                </Command.GroupItems>
+              </Command.Group>
+            {/if}
+            {#if others.length}
+              <Command.Group value="others">
+                <Command.GroupHeading class={heading}>Other recordings</Command.GroupHeading>
+                <Command.GroupItems>
+                  {#each others as c (c.id)}
+                    <Command.Item value="open {c.id}" class={item} onSelect={() => run(() => location.assign(shelf.href(c)))}><Library size={15} class="shrink-0 text-mut" /><span class="min-w-0 flex-1 truncate">{c.title}</span><span class="max-w-[50%] shrink-0 truncate text-xs text-mut">{kind(c)}, {holds(c)}</span></Command.Item>
                   {/each}
                 </Command.GroupItems>
               </Command.Group>

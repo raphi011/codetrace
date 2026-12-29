@@ -1,10 +1,22 @@
 <script lang="ts">
+  import { chat } from './lib/chat.svelte';
+  import { editors } from './lib/editors.svelte';
+  import { nav } from './lib/history.svelte';
   import { viewer } from './lib/viewer.svelte';
+  import Broken from './ui/Broken.svelte';
   import CallTree from './ui/CallTree.svelte';
+  import Chat from './ui/Chat.svelte';
+  import Finding from './ui/Finding.svelte';
+  import FindingBar from './ui/FindingBar.svelte';
+  import Licences from './ui/Licences.svelte';
   import Outline from './ui/Outline.svelte';
+  import Overview from './ui/Overview.svelte';
   import Palette from './ui/Palette.svelte';
+  import Pick from './ui/Pick.svelte';
   import Reader from './ui/Reader.svelte';
   import Resizer from './ui/Resizer.svelte';
+  import { shelf } from './lib/shelf.svelte';
+  import Shelf from './ui/Shelf.svelte';
   import SidePanel from './ui/SidePanel.svelte';
   import Story from './ui/Story.svelte';
   import Timeline from './ui/Timeline.svelte';
@@ -14,24 +26,34 @@
   viewer.night = night.matches;
   $effect(() => { const f = () => (viewer.night = night.matches); night.addEventListener('change', f); return () => night.removeEventListener('change', f); });
   $effect.pre(() => { document.documentElement.dataset.theme = viewer.dark ? 'dark' : 'light'; });
-  $effect(() => { if (viewer.M) document.title = viewer.M.T.title; });
+  $effect(() => nav.follow());
+  $effect(() => { const r = viewer.review; if (r?.closed) document.title = r.R.title; else if (viewer.M) document.title = viewer.M.T.title; });
 
   const outline = $derived(viewer.sizes.outline ?? 248), panel = $derived(viewer.sizes.panel ?? (viewer.w > 1200 ? 420 : 360));
+  // The chat takes its room from the whole page, which then fits itself into what is left.
+  let inner = $state(innerWidth);
+  const beside = $derived(chat.on && chat.open && inner >= 900), talk = $derived(Math.max(300, Math.min(viewer.sizes.chat ?? 400, inner - 560)));
+  $effect.pre(() => { viewer.w = beside ? inner - talk : inner; });
+  $effect.pre(() => { editors.start = chat.on ? chat.edit : null; });
   const aside = $derived(viewer.panel || viewer.valsOn);
 </script>
 
-<svelte:window bind:innerWidth={viewer.w} onkeydown={(e) => viewer.key(e)} />
+<svelte:window bind:innerWidth={inner} onkeydown={(e) => { if (!shelf.list && !chat.key(e)) viewer.key(e); }} />
 
-<div class="flex h-full flex-col overflow-hidden">
+<div class="relative flex h-full overflow-hidden">
+<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+  {#if shelf.list}<Shelf />{:else if viewer.review?.closed}<Overview />{:else}
   <TopBar />
-  {#if viewer.error}<p role="alert" class="shrink-0 border-b px-4 py-2 text-bad">{viewer.error}</p>{/if}
+  {#if viewer.review}<FindingBar />{/if}
+  <!-- What fails says so: a page that only stops looks frozen. -->
+  <svelte:boundary>{#snippet failed(e, again)}<Broken {e} {again} />{/snippet}
   {#if viewer.M}{#key viewer.M}
-    {#if viewer.view !== 'calls' && viewer.layout.bars.length > 1}<Timeline />{/if}
+    {#if viewer.view !== 'calls' && viewer.view !== 'finding' && viewer.layout.bars.length > 1}<Timeline />{/if}
     <div class="relative flex min-h-0 flex-1">
       {#if viewer.view === 'read' && viewer.w > 1000}
         <div class="relative shrink-0 border-r bg-surface" style:width="{outline}px"><Outline /><Resizer name="outline" size={outline} min={160} max={480} edge="right" label="Width of the call list" /></div>
       {/if}
-      {#if viewer.view === 'read'}<Reader />{:else if viewer.view === 'story'}<Story />{:else}<CallTree />{/if}
+      {#if viewer.view === 'read'}<Reader />{:else if viewer.view === 'story'}<Story />{:else if viewer.view === 'finding'}<Finding />{:else}<CallTree />{/if}
       {#if aside && viewer.w >= 900}
         <div class="relative shrink-0 border-l" style:width="{panel}px"><SidePanel /><Resizer name="panel" size={panel} min={280} max={Math.max(280, viewer.w - 640)} edge="left" label="Width of the panel" /></div>
       {:else if aside}
@@ -40,6 +62,14 @@
     </div>
     <Palette />
   {/key}{:else}
-    <p class="m-auto max-w-md p-8 text-center text-mut">No trace is open. Record one with <code class="font-mono text-ink">codetrace record</code>, then open its JSON file here.</p>
+    <p class="m-auto max-w-md p-8 text-center text-mut">No trace is open. Record one with <code class="font-mono text-ink">codetrace record</code>, and <code class="font-mono text-ink">codetrace view</code> makes its page.</p>
   {/if}
+  </svelte:boundary>
+  {/if}
+</div>
+{#if chat.on && chat.open}
+  <div class={beside ? 'relative shrink-0 border-l' : 'absolute inset-0 z-30 bg-bg'} style:width={beside ? talk + 'px' : undefined}><Chat {beside} />{#if beside}<Resizer name="chat" size={talk} min={300} max={Math.max(300, inner - 560)} edge="left" label="Width of the chat" />{/if}</div>
+{/if}
+{#if chat.on}<Pick />{/if}
+<Licences />
 </div>

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Virtualizer, type VirtualizerHandle } from 'virtua/svelte';
+  import { enlarge } from '../lib/enlarge.svelte';
+  import { nav } from '../lib/history.svelte';
   import { viewer, type Place, type Reader } from '../lib/viewer.svelte';
   import Crumbs from './Crumbs.svelte';
   import Row from './Row.svelte';
@@ -53,19 +55,22 @@
       },
     };
     viewer.reader = me; me.focus!();
-    return () => { if (viewer.reader === me) viewer.reader = null; };
+    const kept = nav.keep('read', { save: () => me.place().slice(0, 40), restore: (p: Place) => me.restore(p) });
+    return () => { kept(); if (viewer.reader === me) viewer.reader = null; };
   });
 </script>
 
 <svelte:window onpointerdown={() => (tab = false)} onkeydown={(e) => { tab = e.key === 'Tab'; if (!keys.has(e.key)) return; mine = true; if (document.activeElement === document.body && !viewer.palette) viewer.reader?.focus?.(); }} />
 
-<main class="relative flex min-w-0 flex-1 flex-col">
+<main class="relative flex min-w-0 flex-1 flex-col" {@attach enlarge.pane({ name: 'The code that ran', shows: ['at'], inner: true })}>
   <Crumbs />
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div bind:this={box} tabindex="0" role="region" aria-label="The code that ran" class="relative min-h-0 flex-1 overflow-y-auto pb-40 outline-none [overflow-anchor:none]"
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <!-- No padding here: the list takes the box without it for the screen, and scrolling up would leave that much empty at the bottom. The last row brings the space. -->
+  <div bind:this={box} tabindex="0" role="region" aria-label="The code that ran" class="relative min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:none]"
+    onkeydown={(e) => { if (e.key !== 'End' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return; e.preventDefault(); list?.scrollToIndex(viewer.rows.length - 1, { align: 'end' }); /* the browser would go to where the end was guessed to be */ }}
     onfocus={() => (ring = tab)} onblur={() => (ring = false)} onwheel={() => (mine = true)} ontouchmove={() => (mine = true)} onpointerdown={(e) => { if (e.target === e.currentTarget) mine = true; }}>
     <Virtualizer bind:this={list} data={viewer.rows} getKey={(r) => r.key} bufferSize={500} onscroll={follow}>
-      {#snippet children(row)}<Row {row} {rail} />{/snippet}
+      {#snippet children(row)}<Row {row} {rail} />{#if row === viewer.rows.at(-1)}<div class="h-40" aria-hidden="true"></div>{/if}{/snippet}
     </Virtualizer>
   </div>
   {#if ring}<div class="pointer-events-none absolute inset-x-0 top-10 bottom-0 z-10 inset-ring-2 inset-ring-accent" aria-hidden="true"></div>{/if}

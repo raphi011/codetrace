@@ -1,23 +1,29 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { ChevronsDownUp, ChevronsUpDown, Maximize, Minus, Plus } from '@lucide/svelte';
+  import { enlarge } from '../lib/enlarge.svelte';
   import type { Bar, Model } from '../lib/model';
   import { viewer } from '../lib/viewer.svelte';
+  import { failedAt } from '../lib/words';
+  import { cut, tidy } from '../lib/values';
   import Bits from './Bits.svelte';
+  import Enlarge from './Enlarge.svelte';
   import Resizer from './Resizer.svelte';
 
   // Every call of the run: events go left to right, depth goes down. It's drawn on a canvas, and only when something changed.
   const ROW = 19, TOP = 8, BOTTOM = 3, SIDE = 16, STRIP = 28, FONT = "500 11px 'IBM Plex Mono', monospace";
   const M = $derived(viewer.M!), L = $derived(viewer.layout), full = $derived(L.to - L.from);
   const content = $derived(TOP + L.rows * ROW + BOTTOM);
-  let expanded = $state(false), tall = $state(innerHeight), width = $state(0);
+  let expanded = $state(false), tall = $state(innerHeight), width = $state(0), high = $state(0);
   // Only whole rows. The story needs the room for itself, so there it has a smaller size of its own.
   const story = $derived(viewer.view === 'story'), size = $derived(story ? 'timeline-story' : 'timeline');
   const snap = (px: number) => TOP + BOTTOM + ROW * Math.max(2, Math.round((px - TOP - BOTTOM) / ROW));
   const most = $derived(snap(tall * 0.6)), usual = $derived((viewer.small ? (story ? 3 : 5) : story ? 5 : 10) * ROW + TOP + BOTTOM);
-  const height = $derived(Math.min(content, expanded ? most : Math.min(most, snap(viewer.sizes[size] ?? usual))));
+  let box: HTMLElement = $state()!;
+  const big = $derived(!!box && enlarge.el === box);
+  const height = $derived(big ? Math.max(TOP + BOTTOM + ROW, high - STRIP - 1) : Math.min(content, expanded ? most : Math.min(most, snap(viewer.sizes[size] ?? usual))));
 
-  let canvas: HTMLCanvasElement, box: HTMLElement;
+  let canvas: HTMLCanvasElement;
   // The window in events, and how far it's scrolled down. `now` runs after `goal`.
   type Win = { a: number; b: number; y: number };
   let now: Win = { a: 0, b: 1, y: 0 }, goal: Win = { a: 0, b: 1, y: 0 };
@@ -153,7 +159,7 @@
 
 <svelte:window bind:innerHeight={tall} />
 
-<section aria-label="Timeline of the calls" class="relative shrink-0 border-b bg-surface" style:height="{height + STRIP + 1}px" bind:this={box} bind:clientWidth={width}>
+<section aria-label="Timeline of the calls" class="relative shrink-0 border-b bg-surface" style:height="{height + STRIP + 1}px" bind:this={box} bind:clientWidth={width} bind:clientHeight={high} {@attach enlarge.pane({ name: 'Timeline of the calls' })}>
   <!-- The call list and the call tree offer the same to a keyboard. -->
   <canvas
     bind:this={canvas} aria-hidden="true" class="block touch-none select-none {dragging ? 'cursor-grabbing' : tip ? 'cursor-pointer' : 'cursor-grab'}" style:width="{width}px" style:height="{height}px"
@@ -176,9 +182,10 @@
         <button class={tool} title="Zoom in" aria-label="Zoom in" onclick={() => { const b = L.bars.find((x) => x.i === viewer.act), x = b ? (xOf(b.from, goal) + xOf(b.to, goal)) / 2 : width / 2; zoom(1 / 1.8, Math.min(width - SIDE, Math.max(SIDE, x))); }}><Plus size={14} /></button>
         <button class={tool} title="Fit the whole run" aria-label="Fit the whole run" aria-disabled={!wide} onclick={() => wide && fit()}><Maximize size={13} /></button>
       {/if}
-      {#if content > height + 1 || expanded}
+      {#if !big && (content > height + 1 || expanded)}
         <button class={tool} title={expanded ? 'Make the timeline smaller' : 'Show more rows'} aria-label={expanded ? 'Make the timeline smaller' : 'Show more rows'} aria-pressed={expanded} onclick={() => (expanded = !expanded)}>{#if expanded}<ChevronsDownUp size={14} />{:else}<ChevronsUpDown size={14} />{/if}</button>
       {/if}
+      <Enlarge class="size-6!" />
     </div>
   </div>
 
@@ -187,9 +194,9 @@
     <div class="pointer-events-none absolute z-30 w-max max-w-sm rounded-lg border bg-bg px-3 py-2 text-xs shadow-pop" style:left="{Math.max(8, Math.min(tip.x + 14, width - 392))}px" style:top="{tip.y + 18}px">
       <div class="flex items-center gap-2 font-mono text-[13px] font-semibold wrap-anywhere"><span class="size-2 shrink-0 rounded-full" style:background={tip.M.hueOf(tip.i)}></span>{tip.M.label(tip.i)}</div>
       {#if args}<div class="mt-1 line-clamp-3 font-mono wrap-anywhere"><Bits text={args} /></div>{/if}
-      {#if n.panic}<div class="mt-1 font-medium text-bad">Panicked at line {n.panic}</div>{:else if out}<div class="mt-1 line-clamp-2 font-mono wrap-anywhere {tip.M.failed(tip.i) ? 'text-bad' : ''}"><span class="mr-1.5 text-mut">→</span><Bits text={out} /></div>{/if}
+      {#if n.panic}<div class="mt-1 font-medium text-bad">{failedAt(tip.M, tip.i)}</div>{#if n.threw}<div class="mt-1 line-clamp-2 font-mono wrap-anywhere"><Bits text={cut(tidy(n.threw), 120)} /></div>{/if}{:else if out}<div class="mt-1 line-clamp-2 font-mono wrap-anywhere {tip.M.failed(tip.i) ? 'text-bad' : ''}"><span class="mr-1.5 text-mut">→</span><Bits text={out} /></div>{/if}
       {#if tip.M.risky(tip.i)}<div class="mt-1 font-medium text-warn">Possible problem noted</div>{/if}
     </div>
   {/if}
-  {#if !expanded}<Resizer name={size} size={height} min={TOP + BOTTOM + 2 * ROW} max={Math.min(content, most)} edge="bottom" label="Height of the timeline" />{/if}
+  {#if !expanded && !big}<Resizer name={size} size={height} min={TOP + BOTTOM + 2 * ROW} max={Math.min(content, most)} edge="bottom" label="Height of the timeline" />{/if}
 </section>

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -39,17 +40,22 @@ var (
 	seq    int
 	toks   int
 	w      *bufio.Writer
+	depth  = map[int]int{}             // open calls by goroutine
+	owed   = map[[2]int][]string{}     // calls, by goroutine and depth, that made one that panicked, and from where
+	debts  atomic.Int32                // len(owed), to read without the lock
 	seen   = map[int]bool{}
 	joins  = map[int]int{}
 	pend   []pending
 	mod    = os.Getenv("ZZMOD")
+	path   = os.Getenv("ZZPATH") // import path of dir
 	dir    = os.Getenv("ZZDIR")
 	redact *regexp.Regexp
 )
 
 func init() {
 	if p := os.Getenv("ZZTRACE"); p != "" {
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		os.Unsetenv("ZZTRACE") // what the test starts is a program of its own, and the coverage leaves it out, too
+		f, err := os.OpenFile(fmt.Sprintf("%s/%d-%d", p, time.Now().UnixNano(), os.Getpid()), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			panic(err)
 		}
@@ -74,6 +80,24 @@ func emit(e ev) {
 	g, st := gid()
 	mu.Lock()
 	defer mu.Unlock()
+	switch at := [2]int{g, depth[g]}; e.K {
+	case "e":
+		depth[g]++
+	case "b", "c":
+		settle(at)
+	case "x", "p":
+		if from := owed[at]; e.K == "x" && from != nil {
+			e.CS = from // a recover ended it, unless that was its last statement
+		}
+		settle(at)
+		if depth[g]--; e.K == "p" && depth[g] > 0 && len(e.CS) > 1 {
+			owed[[2]int{g, depth[g]}] = e.CS[1:]
+			debts.Store(int32(len(owed)))
+		}
+		if depth[g] <= 0 {
+			delete(depth, g)
+		}
+	}
 	e.G = g
 	if !seen[g] {
 		seen[g] = true
@@ -107,12 +131,34 @@ func emit(e ev) {
 	w.Flush()
 }
 
+func settle(at [2]int) {
+	if len(owed) > 0 {
+		delete(owed, at)
+		debts.Store(int32(len(owed)))
+	}
+}
+
+// A comes before a statement that follows a call. If that call made one that panicked,
+// something in between recovered, and the caller goes on.
+func A(line int) {
+	if debts.Load() == 0 {
+		return
+	}
+	g, _ := gid()
+	mu.Lock()
+	_, ok := owed[[2]int{g, depth[g]}]
+	mu.Unlock()
+	if ok {
+		emit(ev{K: "c", ID: line})
+	}
+}
+
 // inModule cuts the module's directory off a file's path, or with -trimpath its import path.
 func inModule(file string) (string, bool) {
 	if rel, ok := strings.CutPrefix(file, dir+"/"); ok {
 		return rel, true
 	}
-	return strings.CutPrefix(file, mod+"/")
+	return strings.CutPrefix(file, path+"/")
 }
 
 // frames returns module call sites, and the library function in between, if any.
@@ -126,7 +172,7 @@ func frames(skip int) (cs []string, via string, panicked bool) {
 		}
 		if rel, ok := inModule(f.File); ok && !strings.HasPrefix(rel, "zztrace/") {
 			cs = append(cs, rel+":"+strconv.Itoa(f.Line))
-		} else if len(cs) == 0 && !strings.HasPrefix(f.Function, "runtime.") {
+		} else if len(cs) == 0 && !strings.HasPrefix(f.Function, "runtime.") && !strings.HasPrefix(f.Function, mod+"/zztrace.") {
 			via = f.Function
 		}
 		if !more || len(cs) == 6 {
@@ -137,18 +183,32 @@ func frames(skip int) (cs []string, via string, panicked bool) {
 
 func Enter(id int, in ...any) int {
 	cs, via, _ := frames(4)
-	emit(ev{K: "e", ID: id, In: snap(in), CS: cs, Via: via})
+	emit(ev{K: "e", ID: id, In: mask(in, secrets[id][0]), CS: cs, Via: via})
 	return id
 }
 
 func Exit(id int, res []any, in []any) {
 	cs, _, p := frames(4)
 	if p {
-		emit(ev{K: "p", ID: id, In: snap(in), CS: cs})
+		emit(ev{K: "p", ID: id, In: mask(in, secrets[id][0]), CS: cs})
 		return
 	}
-	emit(ev{K: "x", ID: id, Out: snap(res), In: snap(in)})
+	emit(ev{K: "x", ID: id, Out: mask(res, secrets[id][1]), In: mask(in, secrets[id][0])})
 }
+
+// mask prints values, but not those at the given places.
+func mask(v []any, secret []int) []string {
+	v = append([]any(nil), v...)
+	for _, i := range secret {
+		v[i] = nil
+	}
+	out := snap(v)
+	for _, i := range secret {
+		out[i] = "‹redacted›"
+	}
+	return out
+}
+
 func B(id int) { emit(ev{K: "b", ID: id}) }
 func V(line int, kv ...any) {
 	e := ev{K: "v", ID: line}
@@ -182,7 +242,24 @@ func Join(t int) {
 	mu.Unlock()
 }
 
-func hide(n string) bool { return redact != nil && redact.MatchString(n) }
+// hide tells whether a name matches: as it is, or a part of it such as token in u.Token or "token".
+func hide(n string) bool {
+	if redact == nil {
+		return false
+	}
+	if u, err := strconv.Unquote(n); err == nil {
+		n = u
+	}
+	if redact.MatchString(n) {
+		return true
+	}
+	for _, p := range strings.Split(n, ".") {
+		if redact.MatchString(p) {
+			return true
+		}
+	}
+	return false
+}
 
 func snap(v []any) (out []string) {
 	for _, x := range v {

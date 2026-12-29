@@ -91,7 +91,17 @@
   * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; border-color: var(--line); }
 }
 
-/* Go source. The classes come from Go's type checker, see lib/tokens.ts. */
+/* A part of the page that fills the window. See lib/enlarge.svelte.ts. Menus and the palette are above it. */
+[data-pane]:focus-visible { outline-offset: -2px; }
+[data-enlarged] {
+  position: fixed !important; inset: clamp(6px, 2.5vmin, 28px) !important; z-index: 35 !important;
+  width: auto !important; height: auto !important; min-width: 0 !important; max-width: none !important; max-height: none !important; margin: 0 !important;
+  border: 1px solid var(--line) !important; border-radius: 12px !important; overflow: auto; background: var(--bg) !important;
+  box-shadow: var(--shadow), 0 0 0 100vmax oklch(0 0 0 / 0.35) !important; animation: veil 0.14s ease-out;
+}
+@media (prefers-reduced-motion: reduce) { [data-enlarged] { animation: none; } }
+
+/* Source. See lib/tokens.ts for where the classes come from. */
 .t-key { color: var(--s-key); font-weight: 500; }
 .t-type { color: var(--s-type); }
 .t-func { color: var(--s-func); }

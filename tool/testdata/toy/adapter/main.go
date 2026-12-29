@@ -1,0 +1,116 @@
+// An adapter for a language that doesn't exist. It "runs" main of ../project by playing
+// back what a runtime would log, and so holds each part of the contract that Go doesn't use.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+type m = map[string]any
+
+func main() {
+	var r struct{ Dir, Run, Out string }
+	if err := json.NewDecoder(os.Stdin).Decode(&r); err != nil {
+		fail(err)
+	}
+	if r.Run != "main" {
+		fail(fmt.Errorf("there is no test %s", r.Run))
+	}
+	files := map[string]string{}
+	for _, f := range []string{"app/main.toy", "lib/read.tab"} {
+		b, err := os.ReadFile(filepath.Join(r.Dir, f))
+		if err != nil {
+			fail(err)
+		}
+		files[f] = string(b)
+	}
+	fn := func(name, pkg, file string, line, end, seg int, params ...string) m {
+		return m{"name": name, "pkg": pkg, "file": file, "line": line, "body": line, "end": end, "seg": seg, "params": params, "results": []string{""}}
+	}
+	seg := func(fn int, a, b [2]int) m { return m{"fn": fn, "a": a, "b": b} }
+	text := m{"open": "\"", "close": "\"", "escape": true, "holes": [][2]string{{"${", "}"}, {"$", ""}}}
+	save(r.Out, "program.json", m{
+		"format": 1, "module": "toy", "command": "toy test main", "files": files,
+		"lang": m{"id": "toy", "name": "Toy", "pkgSep": ".", "task": "fiber", "panicked": "threw", "syntax": m{
+			"toy": m{"keywords": []string{"fn", "let", "for", "in", "try", "catch", "async", "await", "return", "throw"}, "line": []string{"#"},
+				"strings": []m{text, {"open": "\"\"\"", "close": "\"\"\"", "lines": true}}},
+			"tab": m{"keywords": []string{"async", "def", "return", "end"}, "line": []string{"--"}},
+		}},
+		"fns": []m{fn("main", "toy.app", "app/main.toy", 2, 13, 0), fn("fetch", "toy.app", "app/main.toy", 15, 18, 5, "n"),
+			fn("fail", "toy.app", "app/main.toy", 20, 23, 6, "why"), fn("read", "toy.lib", "lib/read.tab", 1, 3, 7, "n", "token")},
+		"segs": []m{seg(0, [2]int{2, 12}, [2]int{13, 1}), seg(0, [2]int{6, 1}, [2]int{7, 1}), seg(0, [2]int{9, 1}, [2]int{10, 1}), seg(0, [2]int{10, 1}, [2]int{12, 1}),
+			seg(0, [2]int{12, 1}, [2]int{13, 1}), seg(1, [2]int{15, 20}, [2]int{18, 1}), seg(2, [2]int{20, 15}, [2]int{23, 1}), seg(3, [2]int{1, 1}, [2]int{4, 1})},
+		"loops": []m{{"fn": 0, "line": 5, "body": 5, "end": 7, "seg": 1}},
+		"defs":  []m{{"sig": "async def read(n, token)", "file": "lib/read.tab", "line": 1}, {"sig": "let text", "file": "app/main.toy", "line": 3}},
+		"refs":  m{"app/main.toy": [][4]int{{16, 21, 4, 0}, {11, 31, 4, 1}}},
+	})
+
+	f, err := os.Create(filepath.Join(r.Out, "events.ndjson"))
+	if err != nil {
+		fail(err)
+	}
+	q, out := 0, json.NewEncoder(f)
+	log := func(g int, k string, id int, more m) {
+		q++
+		e := m{"q": q, "g": g, "k": k, "id": id}
+		for k, v := range more {
+			e[k] = v
+		}
+		if err := out.Encode(e); err != nil {
+			fail(err)
+		}
+	}
+	const thrown = `"two\n    lines {not code}"`
+	log(1, "e", 0, nil)
+	log(1, "v", 3, m{"n": []string{"text"}, "in": []string{thrown}})
+	for n := 1; n <= 2; n++ { // both tasks wait at once, and end on another thread
+		in := fmt.Sprint(n)
+		log(1, "b", 1, nil)
+		log(1, "v", 5, m{"n": []string{"n"}, "in": []string{in}})
+		log(1, "e", 1, m{"in": []string{in}, "cs": []string{"app/main.toy:6"}})
+		log(1, "e", 3, m{"in": []string{in, `toy.Token{user: "ada", secret: "s,}3"}`}, "cs": []string{"app/main.toy:16", "app/main.toy:6"}})
+		log(1, "s", 3, m{"tok": 10 + n})
+		log(1, "s", 1, m{"tok": 20 + n})
+	}
+	for n := 2; n >= 1; n-- {
+		raw := fmt.Sprint(n * 10)
+		log(2, "r", 3, m{"tok": 10 + n})
+		log(2, "x", 3, m{"out": []string{raw}, "in": []string{fmt.Sprint(n)}})
+		log(2, "r", 1, m{"tok": 20 + n})
+		log(2, "v", 16, m{"n": []string{"raw"}, "in": []string{raw}})
+		log(2, "x", 1, m{"out": []string{fmt.Sprint(n*10 + 1)}})
+	}
+	log(1, "b", 2, nil)
+	log(1, "e", 2, m{"in": []string{thrown}, "cs": []string{"app/main.toy:9"}})
+	log(1, "p", 2, m{"cs": []string{"app/main.toy:21"}, "out": []string{"error(" + thrown + ")"}})
+	log(1, "b", 3, nil)
+	log(1, "b", 4, nil)
+	log(1, "x", 0, nil)
+	if err := f.Close(); err != nil {
+		fail(err)
+	}
+
+	var blocks []m
+	for _, l := range []int{3, 5, 6, 9, 11, 16, 17, 21} {
+		blocks = append(blocks, m{"file": "app/main.toy", "line": l, "hits": 1})
+	}
+	save(r.Out, "coverage.json", m{"tool": "toycov", "counts": false, "blocks": append(blocks, m{"file": "app/main.toy", "line": 22, "hits": 0}, m{"file": "lib/read.tab", "line": 2, "hits": 1})})
+}
+
+func save(dir, name string, v any) {
+	b, err := json.Marshal(v)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, name), b, 0o600)
+	}
+	if err != nil {
+		fail(err)
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
+}

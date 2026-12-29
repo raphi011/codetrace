@@ -27,32 +27,56 @@ func view(args []string) {
 		f.BoolVar(&quiet, "no-open", false, "only write the page")
 	})
 	if out == "" {
-		out = strings.TrimSuffix(path, ".json") + ".html"
-	}
-	b, err := json.Marshal(t) // escapes <, > and &, so it can't end the script tag
-	must(err)
-	page := viewer
-	for _, x := range [][2]string{
-		{"<title>%TITLE%", "<title>" + strings.NewReplacer("&", "&amp;", "<", "&lt;").Replace(t.Title)},
-		{`id="trace">%TRACE%`, `id="trace">` + string(b)},
-	} {
-		before, after, ok := strings.Cut(page, x[0])
-		if !ok {
-			die("the built-in viewer is damaged: %s", x[0])
+		file, id, _ := strings.Cut(path, "#")
+		if out = strings.TrimSuffix(file, ".json"); id != "" {
+			out += "-" + strings.ReplaceAll(id, "/", "-")
 		}
-		page = before + x[1] + after
+		out += ".html"
 	}
+	writePage(t.Title, t, editing(here(), t), out, quiet)
+}
+
+func writePage(title string, data any, edit *Editing, out string, quiet bool) {
+	page, err := pageFrom(viewer, title, data, edit)
+	must(err)
 	must(os.WriteFile(out, []byte(page), 0o600))
 	abs, _ := filepath.Abs(out)
 	fmt.Println("wrote", abs)
-	if quiet {
-		return
+	if !quiet && browse(abs) != nil {
+		fmt.Println("open it in your browser")
 	}
+}
+
+// pageFrom puts a trace or a review into the viewer, and what it takes to open their files.
+func pageFrom(viewer, title string, data any, edit *Editing) (string, error) {
+	b, err := packed(data, edit)
+	if err != nil {
+		return "", err
+	}
+	e, err := json.Marshal(edit) // escapes <, > and &, so it can't end the script tag
+	if err != nil {
+		return "", err
+	}
+	page := viewer
+	for _, x := range [][2]string{
+		{"<title>%TITLE%", "<title>" + strings.NewReplacer("&", "&amp;", "<", "&lt;").Replace(title)},
+		{`id="trace">%TRACE%`, `id="trace">` + b},
+		{`id="editors">%EDITORS%`, `id="editors">` + string(e)},
+	} {
+		before, after, ok := strings.Cut(page, x[0])
+		if !ok {
+			return "", fmt.Errorf("the built-in viewer is damaged: %s", x[0])
+		}
+		page = before + x[1] + after
+	}
+	return page, nil
+}
+
+// browse opens a file in the reader's browser.
+func browse(file string) error {
 	cmd := map[string][]string{"darwin": {"open"}, "windows": {"rundll32", "url.dll,FileProtocolHandler"}}[runtime.GOOS]
 	if cmd == nil {
 		cmd = []string{"xdg-open"}
 	}
-	if err := exec.Command(cmd[0], append(cmd[1:], abs)...).Start(); err != nil {
-		fmt.Println("open it in your browser")
-	}
+	return exec.Command(cmd[0], append(cmd[1:], file)...).Start()
 }

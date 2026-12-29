@@ -8,7 +8,21 @@
 </head>
 <body>
 <div id="app"></div>
+<script>
+  // What fails before there is a page says so: a blank one looks as if there was nothing to show.
+  const failed = (e) => {
+    const app = document.getElementById('app'); if (!app || app.childElementCount) return;
+    const box = document.createElement('div'), say = (tag, text) => { const x = document.createElement(tag); x.textContent = text; box.append(x); };
+    box.setAttribute('role', 'alert'); box.style.cssText = 'max-width:34rem;margin:20vh auto 0;padding:2rem';
+    say('h2', 'This page can’t be shown'); say('p', String((e.reason || e.error || e).message || e.message)); say('p', 'Write it again with codetrace view. If that says the recording is damaged, record it again.'); app.append(box);
+  };
+  addEventListener('error', failed); addEventListener('unhandledrejection', failed);
+</script>
+<script type="application/json" id="chat">null</script>
+<script type="application/json" id="shelf">null</script>
 <script type="application/json" id="trace">%TRACE%</script>
+<script type="application/json" id="editors">%EDITORS%</script>
+<script type="application/json" id="notices"></script>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

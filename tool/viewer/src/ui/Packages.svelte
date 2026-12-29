@@ -1,7 +1,10 @@
 <script lang="ts">
   import { Eye, EyeOff, Layers } from '@lucide/svelte';
   import { Popover } from 'bits-ui';
+  import { pkg as about } from '../lib/context';
   import { viewer } from '../lib/viewer.svelte';
+
+  import Add from './Add.svelte';
 
   // The packages of the run, busiest first. Pointing at one lights up its calls, and a click folds them.
   let { compact = false }: { compact?: boolean } = $props();
@@ -27,9 +30,9 @@
       <ul class="min-h-0 overflow-y-auto p-1.5" onpointerleave={() => (viewer.lit = null)}>
         {#each list as p (p.pkg)}
           {const off = $derived(!!viewer.folded[p.pkg])}
-          <li>
+          <li class="group/pkg flex items-center gap-1">
             <button
-              class="group relative flex h-8 w-full items-center gap-2.5 rounded-md px-2 hover:bg-raised {off || !p.n ? 'text-mut' : ''}" aria-pressed={!off} title="{off ? 'Unfold' : 'Fold'} this package: {p.pkg}"
+              class="group relative flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 hover:bg-raised {off || !p.n ? 'text-mut' : ''}" aria-pressed={!off} title="{off ? 'Unfold' : 'Fold'} this package: {p.pkg}"
               onpointerenter={() => light(p.pkg)} onfocus={(e) => e.currentTarget.matches(':focus-visible') && light(p.pkg)} onblur={() => (viewer.lit = null)} onclick={() => viewer.foldPkg(p.pkg)}
             >
               <span class="size-2.5 shrink-0 rounded-full" style:background={off ? 'transparent' : M.hue(p.pkg)} style:box-shadow="inset 0 0 0 2px {M.hue(p.pkg)}"></span>
@@ -40,6 +43,7 @@
               {:else}<span class="shrink-0 text-xs text-mut">{p.all === 1 ? '1 call, hidden' : `${p.all} calls, all hidden`}</span>{/if}
               <span class="shrink-0 text-mut {off ? '' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'}">{#if off}<EyeOff size={14} />{:else}<Eye size={14} />{/if}</span>
             </button>
+            <Add what={() => about(p.pkg)} name={M.last(p.pkg)} class="opacity-0 group-hover/pkg:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100" />
           </li>
         {/each}
       </ul>
