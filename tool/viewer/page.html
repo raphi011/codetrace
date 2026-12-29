@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; font-src data:">
+<title>%TITLE%</title>
+<style>%FONTS%</style>
+<style>%STYLE%</style>
+</head>
+<body>
+<div id="app"></div>
+<template id="tpl">%TEMPLATE%</template>
+<script>%PREACT%</script>
+<script>window.CODETRACE_SAMPLE=%TRACE%;</script>
+<script>
+class DCLogic extends preact.Component {}
+%LOGIC%
+%RUNTIME%
+</script>
+</body>
+</html>

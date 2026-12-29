@@ -1,0 +1,35 @@
+# codetrace
+
+Records what one Go test really did, lets an agent explain it with checked notes, and shows it as one readable page. Your repository is never modified, and the page loads nothing from the network.
+
+    cd tool && go install . && cd ..
+    codetrace record -dir shop -pkg ./api -run TestCreateOrder -title "POST /orders"
+    codetrace annotate notes.json
+    codetrace view
+
+In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.gitignore`: they hold your source and real values.
+
+| Command | What it does |
+|---|---|
+| `record -run TestName` | runs the test twice, once for Go's coverage counts and once recorded, and compares them |
+| `view` | writes and opens the page |
+| `outline`, `show ID` | the trace as text, for an agent or the terminal |
+| `annotate FILE` | checks notes against the recording and adds the valid ones |
+| `notes` | lists the notes, `annotate -drop ID` removes one |
+| `guide` | the note format |
+
+Notes on functions are kept in your user cache folder and reused until the function's source changes. Set `CODETRACE_CACHE` to use another file.
+
+`record -redact 'iban|token'` hides matching field and variable names. Values inside other strings are not caught, so use test data.
+
+## Limits
+- Works on tests, not on a running server yet.
+- Only calls into your module are recorded. Packages that use cgo are skipped.
+- `go f(x)` from the same line is matched by order, `go func() {...}()` is exact.
+- Large values are cut and marked with `…`.
+- The order between goroutines is the order events were logged.
+- The checker proves the values in a fact, not its wording. Reasons and possible problems are the agent's opinion.
+- If a test behaves differently from run to run, the coverage comparison can report a mismatch.
+
+The viewer's source is `tool/viewer/Main.dc.html`, the Claude Design file. Replace it with a newer version of the design and rebuild.
+Includes Preact (MIT) and IBM Plex (SIL Open Font License 1.1).

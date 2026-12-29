@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Go trace viewer</title>
+<script src="./support.js"></script>
+<script src="/_blob/4ed1a3351c62a55ccfa6e04ef454878f"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+.tv{--bg:#fff;--side:#f3f3f0;--line:#dcdcd6;--ink:#17181a;--mut:#5d6068;--kw:#17181a;--str:#28663a;--com:#6a6d74;--num:#8a4b08;--bad:#b42318;--chip:#eeeeea;--warn:#8a4b00;color-scheme:light}
+.tv.dark{--bg:#17181b;--side:#1f2124;--line:#363940;--ink:#eceded;--mut:#a5a9b2;--kw:#fff;--str:#93cf9f;--com:#9a9ea7;--num:#e5b377;--bad:#ff9a8d;--chip:#2b2d32;--warn:#ffc06b;color-scheme:dark}
+.tv button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+.tv button:focus-visible,.tv input:focus-visible,.tv a:focus-visible,.tv select:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
+.tv .d:hover{text-decoration:underline;text-underline-offset:3px}
+.tv .k{color:var(--kw);font-weight:600}.tv .s{color:var(--str)}.tv .c{color:var(--com);font-style:italic}.tv .n{color:var(--num)}
+.tv .m{color:var(--mut)}
+.tv .row:hover .ln{color:var(--ink)}
+.tv *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}.tv .bare{scrollbar-width:none}
+.tv .map button:hover{filter:brightness(1.15)}
+.tv .val:hover{box-shadow:inset 0 0 0 1px var(--mut)}
+@keyframes tv-flash{from{box-shadow:inset 0 0 0 2px var(--ink)}to{box-shadow:inset 0 0 0 2px transparent}}
+.tv .flash{animation:tv-flash 1.6s ease-out}
+@media(prefers-reduced-motion:reduce){.tv .flash{animation:none;box-shadow:inset 0 0 0 2px var(--mut)}}
+.tv .hov:hover{background:var(--chip)}
+.tv a{color:inherit}.tv a:hover{color:var(--mut)}
+</style>
+</helmet>
+<div ref="{{rootRef}}" onKeyDown="{{onKey}}" class="{{theme}}" style="{{rootStyle}}">
+
+<header style="{{headStyle}}">
+  <div style="flex: 1 1 280px; min-width: 0">
+    <h1 style="margin: 0; font-size: 22px; line-height: 1.2; font-weight: 700">{{title}}</h1>
+    <div style="font-size: 14px; color: var(--mut); margin-top: 1px">{{summary}} <span title="{{checkTip}}" style="{{checkStyle}}"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px; vertical-align: -1px"><path d="{{checkIcon}}"></path></svg>{{check}}</span></div>
+  </div>
+  <div style="flex: none; display: flex; border: 1px solid var(--ink); border-radius: 6px; overflow: hidden">
+    <button onClick="{{toRead}}" aria-pressed="{{isRead}}" style="{{readTab}}">Read</button>
+    <button onClick="{{toCalls}}" aria-pressed="{{isCalls}}" style="{{callsTab}}">Call tree</button>
+  </div>
+  <div style="{{findStyle}} display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 6px; padding-left: 10px">
+    <label for="tv-find" aria-label="Find a call or value" style="display: grid; color: var(--mut)"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6.2" cy="6.2" r="4.4"></circle><path d="M9.6 9.6L14 14"></path></svg></label>
+    <input id="tv-find" value="{{query}}" onChange="{{onFind}}" onKeyDown="{{onFindKey}}" placeholder="Find call or value" style="flex: 1; min-width: 0; height: 42px; border: 0; background: transparent; color: var(--ink); font: 16px 'IBM Plex Sans', sans-serif; outline-offset: -2px">
+    <span style="font-size: 13px; color: var(--mut); padding-right: 10px; white-space: nowrap">{{found}}</span>
+  </div>
+  <label class="hov" style="position: relative; display: flex; align-items: center; height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap">{{openLabel}}<input type="file" accept=".json" onChange="{{onFile}}" style="position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer"></label>
+</header>
+
+<div class="bare" style="{{barStyle}}">
+  <sc-for list="{{pkgs}}" as="p" hint-placeholder-count="6">
+    <button onClick="{{p.toggle}}" aria-pressed="{{p.shown}}" title="{{p.hint}}" style="{{p.style}}"><span aria-hidden="true" style="{{p.dot}}"></span>{{p.name}}</button>
+  </sc-for>
+  <span style="flex: 1 1 10px"></span>
+  <label style="flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 8px; cursor: pointer"><input type="checkbox" checked="{{notesOn}}" onChange="{{flipNotes}}" style="width: 17px; height: 17px; accent-color: var(--ink)">Explanations</label>
+  <label style="flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 8px; cursor: pointer"><input type="checkbox" checked="{{skipOn}}" onChange="{{flipSkip}}" style="width: 17px; height: 17px; accent-color: var(--ink)">Code that didn't run</label>
+</div>
+
+<sc-if value="{{map}}" hint-placeholder-val="{{ false }}">
+<div class="map" aria-hidden="true" style="{{mapStyle}}">
+  <div style="position: relative; height: 100%">
+    <sc-for list="{{map}}" as="g" hint-placeholder-count="20"><button tabindex="-1" onClick="{{g.go}}" title="{{g.tip}}" style="{{g.style}}"></button></sc-for>
+    <span style="{{mapMark}}"></span>
+  </div>
+</div>
+</sc-if>
+
+<sc-if value="{{error}}" hint-placeholder-val="{{ false }}"><p role="alert" style="flex: none; margin: 0; padding: 10px 20px; color: var(--bad); font-size: 14px">{{error}}</p></sc-if>
+
+<div style="flex: 1; min-height: 0; display: flex; position: relative">
+
+  <sc-if value="{{showOutline}}" hint-placeholder-val="{{ true }}">
+  <nav aria-label="Calls in order" style="flex: none; width: 236px; overflow-y: auto; border-right: 1px solid var(--line); background: var(--side); padding: 8px 0; font-size: 13px">
+    <sc-for list="{{outline}}" as="o" hint-placeholder-count="20">
+      <button class="hov" onClick="{{o.go}}" style="{{o.style}}"><span aria-hidden="true" style="{{o.bar}}"></span><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{o.name}}</span></button>
+    </sc-for>
+  </nav>
+  </sc-if>
+
+  <sc-if value="{{isRead}}" hint-placeholder-val="{{ true }}">
+  <main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+    <div style="{{crumbStyle}}">
+      <div aria-label="Current call stack" style="flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; white-space: nowrap">
+        <sc-for list="{{crumbs}}" as="c" hint-placeholder-count="3"><button onClick="{{c.go}}" style="{{c.style}}">{{c.name}}</button><span aria-hidden="true" style="color: var(--mut); padding: 0 7px">{{c.sep}}</span></sc-for>
+      </div>
+      <button class="hov" onClick="{{ask}}" title="Copies a prompt about this call for Claude Code" style="{{askStyle}}">{{askText}}</button>
+      <button class="hov" onClick="{{prevCall}}" title="Previous call (k)" aria-label="Previous call" style="flex: none; width: 40px; height: 40px; display: grid; place-items: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10l5-5 5 5"></path></svg></button>
+      <button class="hov" onClick="{{nextCall}}" title="Next call (j)" aria-label="Next call" style="flex: none; width: 40px; height: 40px; display: grid; place-items: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6l5 5 5-5"></path></svg></button>
+    </div>
+    <div ref="{{boxRef}}" onScroll="{{onScroll}}" style="flex: 1; min-height: 0; overflow-y: auto; position: relative; padding-bottom: 120px">
+      <sc-if value="{{intro}}" hint-placeholder-val="{{ false }}">
+      <section aria-label="What happened" style="{{intro.style}}">
+        <p style="margin: 0; flex: 1 1 340px; max-width: 62ch; font-size: 18px; line-height: 1.5; text-wrap: pretty"><sc-for list="{{intro.parts}}" as="w" hint-placeholder-count="1"><span>{{w.t}}</span><sc-if value="{{w.v}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{w.go}}" title="Show where this was recorded" style="display: inline; font-weight: 700">{{w.v}}</button></sc-if></sc-for></p>
+        <sc-if value="{{intro.risks}}" hint-placeholder-val="{{ false }}">
+        <div style="flex: 1 1 280px; min-width: 0; font-size: 14px; line-height: 1.45">
+          <h2 style="margin: 0 0 2px; font-size: 14px; font-weight: 600; color: var(--warn)">{{intro.riskTitle}}</h2>
+          <sc-for list="{{intro.risks}}" as="q" hint-placeholder-count="3"><button class="hov" onClick="{{q.go}}" style="display: flex; gap: 8px; width: 100%; min-height: 32px; align-items: center; padding: 3px 8px; margin-left: -8px; border-radius: 5px"><span aria-hidden="true" style="{{q.dot}}"></span><span style="flex: 1; min-width: 0; text-wrap: pretty">{{q.t}}</span></button></sc-for>
+        </div>
+        </sc-if>
+      </section>
+      </sc-if>
+      <sc-for list="{{rows}}" as="r" hint-placeholder-count="30">
+        <div class="{{r.cls}}" data-n="{{r.anchor}}" data-at="{{r.at}}" style="{{r.style}}">
+          <sc-for list="{{r.rails}}" as="b" hint-placeholder-count="2"><span aria-hidden="true" style="{{b}}"></span></sc-for>
+
+          <sc-if value="{{r.isHead}}" hint-placeholder-val="{{ false }}">
+          <div style="flex: 1; min-width: 0; padding: 5px 12px 6px 8px">
+            <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px">
+              <button onClick="{{r.toggle}}" aria-expanded="{{r.open}}" style="{{r.nameStyle}}"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 11 11" style="{{r.caret}}"><path d="M2 1l7 4.5L2 10z" fill="currentColor"></path></svg>{{r.name}}</button>
+              <button class="d" onClick="{{r.toDef}}" style="font: 13px 'IBM Plex Mono', monospace; color: var(--mut); min-height: 26px">{{r.where}}</button>
+              <span style="{{r.tagStyle}}">{{r.tag}}</span>
+            </div>
+            <sc-if value="{{r.brief}}" hint-placeholder-val="{{ false }}"><div style="font: 13px/1.5 'IBM Plex Mono', monospace; padding-left: 19px; overflow-wrap: anywhere"><sc-for list="{{r.brief}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></div></sc-if>
+            <sc-if value="{{r.note}}" hint-placeholder-val="{{ false }}"><p style="margin: 1px 0 4px; padding-left: 19px; max-width: 68ch; font-size: 15px; line-height: 1.5; text-wrap: pretty">{{r.note}}</p></sc-if>
+          </div>
+          </sc-if>
+
+          <sc-if value="{{r.isCode}}" hint-placeholder-val="{{ true }}">
+          <button class="ln" onClick="{{r.toLine}}" aria-label="{{r.lnLabel}}" style="{{r.lnStyle}}">{{r.ln}}</button>
+          <div style="{{r.codeStyle}}"><sc-for list="{{r.toks}}" as="k" hint-placeholder-count="4"><sc-if value="{{k.go}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{k.go}}" title="{{k.tip}}" style="display: inline">{{k.t}}</button></sc-if><sc-if value="{{k.plain}}" hint-placeholder-val="{{ true }}"><span class="{{k.c}}">{{k.t}}</span></sc-if></sc-for><sc-if value="{{r.fold}}" hint-placeholder-val="{{ false }}"><button onClick="{{r.unfold}}" style="display: inline; margin: 0 8px; padding: 1px 8px; border: 1px dashed var(--mut); border-radius: 10px; color: var(--mut); font: 13px 'IBM Plex Sans', sans-serif">{{r.fold}}</button><span>{{r.close}}</span></sc-if><sc-for list="{{r.vals}}" as="v" hint-placeholder-count="0"><button class="val" onClick="{{v.go}}" title="Show the full value" style="{{v.style}}"><span class="m">{{v.n}} </span><sc-for list="{{v.v}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></button></sc-for></div>
+          </sc-if>
+
+          <sc-if value="{{r.isRound}}" hint-placeholder-val="{{ false }}">
+          <div style="flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 5px 12px 4px 8px; font-size: 14px">
+            <sc-if value="{{r.prev}}" hint-placeholder-val="{{ false }}"><button class="hov" onClick="{{r.prev}}" aria-label="Previous round" style="width: 36px; height: 32px; border: 1px solid var(--line); border-radius: 5px; text-align: center">‹</button></sc-if>
+            <strong style="font-weight: 600; font-size: 13px; padding: 1px 9px; border-radius: 10px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line)">{{r.round}}</strong>
+            <sc-if value="{{r.next}}" hint-placeholder-val="{{ false }}"><button class="hov" onClick="{{r.next}}" aria-label="Next round" style="width: 36px; height: 32px; border: 1px solid var(--line); border-radius: 5px; text-align: center">›</button></sc-if>
+            <span style="font: 13px 'IBM Plex Mono', monospace; overflow-wrap: anywhere"><sc-for list="{{r.roundVals}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></span>
+          </div>
+          </sc-if>
+
+          <sc-if value="{{r.isRet}}" hint-placeholder-val="{{ false }}">
+          <div style="flex: 1; min-width: 0; padding: 3px 12px 9px 8px; font-size: 14px; line-height: 1.5">
+            <span style="{{r.retStyle}}">{{r.verb}}</span> <span style="font: 13px 'IBM Plex Mono', monospace; overflow-wrap: anywhere"><sc-for list="{{r.ret}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></span>
+            <sc-if value="{{r.back}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{r.toCaller}}" style="display: inline; color: var(--mut); margin-left: 6px">{{r.back}}</button></sc-if>
+            <sc-for list="{{r.diffs}}" as="x" hint-placeholder-count="0"><div style="font: 13px/1.5 'IBM Plex Mono', monospace; overflow-wrap: anywhere"><span style="font-family: 'IBM Plex Sans', sans-serif; color: var(--mut)">changed</span> {{x.k}} <del style="color: var(--mut)">{{x.a}}</del> → <strong style="font-weight: 600">{{x.b}}</strong></div></sc-for>
+          </div>
+          </sc-if>
+
+          <sc-if value="{{r.isNote}}" hint-placeholder-val="{{ false }}">
+          <div style="{{r.noteBox}}">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="{{r.noteInk}}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="flex: none; margin-top: 3px"><path d="{{r.noteIcon}}"></path></svg>
+            <p style="margin: 0; flex: 1; min-width: 0; max-width: 68ch; font-size: 15px; line-height: 1.5; text-wrap: pretty"><span style="{{r.kindStyle}}">{{r.kind}}</span><sc-for list="{{r.parts}}" as="w" hint-placeholder-count="1"><span>{{w.t}}</span><sc-if value="{{w.v}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{w.go}}" title="Show where this was recorded" style="display: inline; font-weight: 700; overflow-wrap: anywhere">{{w.v}}</button></sc-if></sc-for></p>
+          </div>
+          </sc-if>
+
+          <sc-if value="{{r.isMore}}" hint-placeholder-val="{{ false }}">
+          <button class="hov" onClick="{{r.more}}" style="flex: 1; min-height: 40px; padding: 4px 12px 4px 27px; font-size: 14px; font-weight: 500">{{r.moreText}}</button>
+          </sc-if>
+        </div>
+      </sc-for>
+    </div>
+  </main>
+  </sc-if>
+
+  <sc-if value="{{isCalls}}" hint-placeholder-val="{{ false }}">
+  <main style="flex: 1; min-width: 0; overflow-y: auto; padding: 6px 0 80px">
+    <sc-if value="{{treeHead}}" hint-placeholder-val="{{ true }}"><div style="display: flex; padding: 6px 44px 6px 55px; font-size: 13px; color: var(--mut)"><span style="flex: 0 0 378px">Call</span><span style="flex: 1">Given</span><span style="flex: 0 0 260px">Returned</span></div></sc-if>
+    <sc-for list="{{tree}}" as="t" hint-placeholder-count="20">
+      <div style="{{t.style}}">
+        <sc-for list="{{t.rails}}" as="b" hint-placeholder-count="2"><span aria-hidden="true" style="{{b}}"></span></sc-for>
+        <button onClick="{{t.toggle}}" aria-label="{{t.toggleLabel}}" aria-expanded="{{t.open}}" style="{{t.caretBox}}"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 11 11" style="{{t.caret}}"><path d="M2 1l7 4.5L2 10z" fill="currentColor"></path></svg></button>
+        <button class="hov" onClick="{{t.pick}}" style="{{t.cells}}">
+          <span style="{{t.nameCell}}"><span style="{{t.nameStyle}}">{{t.name}}</span> <span style="{{t.tagStyle}}">{{t.tag}}</span></span>
+          <span style="{{t.argCell}}"><sc-for list="{{t.args}}" as="y" hint-placeholder-count="1"><span class="{{y.c}}">{{y.t}}</span></sc-for></span>
+          <span style="{{t.outCell}}">{{t.out}}</span>
+        </button>
+        <button class="hov" onClick="{{t.read}}" title="Read from here" aria-label="{{t.readLabel}}" style="flex: none; width: 44px; display: grid; place-items: center; color: var(--mut)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h12M2 7h7M2 11h5M10 9l3 3-3 3"></path></svg></button>
+      </div>
+    </sc-for>
+  </main>
+  </sc-if>
+
+  <sc-if value="{{panel}}" hint-placeholder-val="{{ false }}">
+  <aside aria-label="{{panel.title}}" style="{{panelStyle}}">
+    <div style="flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 16px; border-bottom: 1px solid var(--line)">
+      <h2 style="flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere">{{panel.title}}</h2>
+      <sc-if value="{{canBack}}" hint-placeholder-val="{{ false }}"><button class="hov" onClick="{{panelBack}}" style="height: 40px; padding: 0 12px; font-size: 14px; border-radius: 5px">Back</button></sc-if>
+      <button class="hov" onClick="{{panelClose}}" aria-label="Close" style="width: 44px; height: 40px; display: grid; place-items: center; border-radius: 5px"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" stroke="currentColor" stroke-width="1.8"><path d="M2 2l10 10M12 2L2 12"></path></svg></button>
+    </div>
+    <div ref="{{panelRef}}" style="flex: 1; min-height: 0; overflow: auto; position: relative">
+      <sc-if value="{{panel.sig}}" hint-placeholder-val="{{ false }}"><p style="margin: 0; padding: 12px 16px; font: 13px/1.5 'IBM Plex Mono', monospace; overflow-wrap: anywhere; border-bottom: 1px solid var(--line)">{{panel.sig}}</p></sc-if>
+      <sc-if value="{{panel.url}}" hint-placeholder-val="{{ false }}"><p style="margin: 0; padding: 14px 16px; font-size: 14px; line-height: 1.5">This lives outside your module, so it isn't in the trace.<br><a href="{{panel.url}}" target="_blank" rel="noopener">Read the docs on pkg.go.dev</a></p></sc-if>
+      <sc-if value="{{panel.calls}}" hint-placeholder-val="{{ false }}">
+      <div style="padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 14px">
+        <div style="color: var(--mut)">{{panel.callsTitle}}</div>
+        <sc-for list="{{panel.calls}}" as="q" hint-placeholder-count="2"><button class="hov" onClick="{{q.go}}" style="display: block; width: 100%; min-height: 36px; padding: 6px 8px; margin: 0 -8px; box-sizing: content-box; font: 13px/1.45 'IBM Plex Mono', monospace; overflow-wrap: anywhere; border-radius: 5px">{{q.t}}</button></sc-for>
+      </div>
+      </sc-if>
+      <sc-if value="{{panel.full}}" hint-placeholder-val="{{ false }}"><pre style="margin: 0; padding: 14px 16px; font: 13px/1.6 'IBM Plex Mono', monospace; white-space: pre-wrap; overflow-wrap: anywhere">{{panel.full}}</pre></sc-if>
+      <sc-for list="{{panel.lines}}" as="l" hint-placeholder-count="0"><div data-l="{{l.n}}" style="{{l.style}}"><span style="flex: none; width: 44px; padding-right: 10px; text-align: right; color: var(--mut)">{{l.n}}</span><div style="{{l.code}}"><sc-for list="{{l.toks}}" as="k" hint-placeholder-count="3"><sc-if value="{{k.go}}" hint-placeholder-val="{{ false }}"><button class="d" onClick="{{k.go}}" title="{{k.tip}}" style="display: inline">{{k.t}}</button></sc-if><sc-if value="{{k.plain}}" hint-placeholder-val="{{ true }}"><span class="{{k.c}}">{{k.t}}</span></sc-if></sc-for></div></div></sc-for>
+    </div>
+    <sc-if value="{{panel.file}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line); font-size: 14px">
+      <label for="tv-ed" style="color: var(--mut)">Open in</label>
+      <select id="tv-ed" value="{{editor}}" onChange="{{setEditor}}" style="height: 40px; padding: 0 6px; font: 16px 'IBM Plex Sans', sans-serif; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 5px"><option value="hx">Helix</option><option value="code">VS Code</option><option value="goland">GoLand</option></select>
+      <button class="hov" onClick="{{copyCmd}}" style="height: 40px; padding: 0 14px; border: 1px solid var(--ink); border-radius: 5px; font-weight: 500">{{copyText}}</button>
+    </div>
+    </sc-if>
+  </aside>
+  </sc-if>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"view":{"editor":null,"default":"read"},"h":{"editor":null,"default":"100vh"},"def":{"editor":null,"default":""},"start":{"editor":null,"default":""},"$preview":{"width":1320,"height":900}}'>
+const HUES = { light: ['#2f4fc4', '#b8400a', '#0b7268', '#8f1d5a', '#8a6100', '#6530c9', '#3d6b1f', '#a3262b'], dark: ['#94aaff', '#ff9d66', '#5fd0c2', '#f08cc0', '#e2ba4c', '#bda0ff', '#a6d383', '#ff9c9c'] };
+const KW = new Set('break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var'.split(' '));
+const MONO = "'IBM Plex Mono', monospace";
+const mix = (c, p) => `color-mix(in srgb, ${c} ${p}%, var(--bg))`;
+
+// Values arrive as text such as &orders.Order{ID: "A", Items: [...]}.
+const outside = (s, f) => s.split(/("(?:[^"\\]|\\.)*")/).map((x, i) => (i % 2 ? x : f(x))).join('');
+const tidy = (s) => outside(s, (x) => x.replace(/&/g, '').replace(/\b\w+\.\w+(?=\{)/g, '').replace(/\w+: \{…\}(, )?/g, '').replace(/^error\(/, '').replace(/\)$/, ''));
+const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+const vt = (s) => String(s).split(/("(?:[^"\\]|\\.)*"?|\b\d[\d.]*\b|[\w\]]+(?=: | = ))/).map((t, i) => ({ t, c: i % 2 ? (t[0] === '"' ? 's' : /^\d/.test(t) ? 'n' : 'm') : '' })).filter((x) => x.t);
+const bare = (v) => { const s = tidy(String(v)); try { return s[0] === '"' ? JSON.parse(s) : s; } catch (e) { return s; } };
+const ICON = { fact: 'M3 8.5l3.2 3.2L13 5', why: 'M8 11.5v.1M5.8 6a2.2 2.2 0 1 1 3.4 1.9C8.4 8.400 8 8.800 8 9.600', risk: 'M8 2.500L14.500 13.500H1.500zM8 6.500v3.200M8 11.700v.1' };
+const dull = (s) => s === '{…}' || s === 'func' || s === '{}';
+function split(s) {
+  const out = []; let d = 0, q = false, a = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === '\\') i++; else if (c === '"') q = false; continue; }
+    if (c === '"') q = true; else if ('{[('.includes(c)) d++; else if ('}])'.includes(c)) d--;
+    else if (c === ',' && !d && s[i + 1] === ' ') { out.push(s.slice(a, i)); a = i + 2; }
+  }
+  out.push(s.slice(a)); return out;
+}
+function fields(s) {
+  const m = /^(?:map)?\{([\s\S]*)\}$/.exec(s); if (!m) return null;
+  const o = {};
+  for (const p of split(m[1])) { const k = /^("(?:[^"\\]|\\.)*"|\w+): ([\s\S]*)$/.exec(p); if (!k) return null; o[k[1]] = k[2]; }
+  return o;
+}
+function diff(a, b, path, out) {
+  if (a === b) return out;
+  const x = fields(a), y = fields(b);
+  if (x && y) { for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) diff(x[k] ?? 'none', y[k] ?? 'none', path + (k[0] === '"' ? `[${k}]` : '.' + k), out); return out; }
+  out.push({ k: path, a: cut(a, 70), b: cut(b, 160) }); return out;
+}
+function pretty(s) {
+  let o = '', d = 0, q = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { o += c; if (c === '\\') o += s[++i] ?? ''; else if (c === '"') q = false; continue; }
+    if (c === '"') { q = true; o += c; } else if ('{['.includes(c) && s[i + 1] !== '…' && !'}]'.includes(s[i + 1])) { d++; o += c + '\n' + '  '.repeat(d); }
+    else if ('}]'.includes(c) && !'{['.includes(s[i - 1]) && s[i - 1] !== '…') { d--; o += '\n' + '  '.repeat(Math.max(0, d)) + c; }
+    else if (c === ',' && s[i + 1] === ' ') { o += ',\n' + '  '.repeat(d); i++; } else o += c;
+  }
+  return o;
+}
+function tokenize(src, refs) {
+  const at = new Map((refs || []).map((r) => [r[0] + ':' + r[1], r[3]]));
+  const lines = [[]]; let col = 1;
+  const put = (t, c, id) => t.split('\n').forEach((p, i) => {
+    if (i) { lines.push([]); col = 1; }
+    if (!p) return;
+    const L = lines[lines.length - 1], def = id ? at.get(lines.length + ':' + col) : undefined, z = L[L.length - 1];
+    if (def === undefined && !c && z && !z.c && z.def === undefined) z.t += p; else L.push({ t: p, c, def });
+    col += p.length;
+  });
+  const re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*"|`[^`]*`|'(?:[^'\\\n]|\\.)*')|(\b\d[\w.]*)|([A-Za-z_]\w*)|(\s+|[\s\S])/g;
+  let m; while ((m = re.exec(src))) m[1] ? put(m[1], 'c') : m[2] ? put(m[2], 's') : m[3] ? put(m[3], 'n') : m[4] ? put(m[4], KW.has(m[4]) ? 'k' : '', true) : put(m[5], '');
+  return lines;
+}
+function prepare(T) {
+  const kids = T.nodes.map(() => []), roots = [], pk = [];
+  T.nodes.forEach((n, i) => { (n.up < 0 ? roots : kids[n.up]).push(i); const p = T.fns[n.fn].pkg; if (!pk.includes(p)) pk.push(p); });
+  kids.forEach((k) => k.sort((a, b) => T.nodes[a].at - T.nodes[b].at));
+  const main = roots.reduce((a, b) => (T.nodes[b].to - T.nodes[b].from > T.nodes[a].to - T.nodes[a].from ? b : a), roots[0]);
+  const sig = (i) => T.nodes[i].fn + '(' + [...new Set(T.nodes[i].segs.map((s) => s[0]))].join() + (T.nodes[i].panic ? '!' : '') + kids[i].map(sig).join('') + ')';
+  const order = []; const walk = (i) => { order.push(i); kids[i].forEach(walk); }; roots.forEach(walk);
+  const seen = new Set(), same = []; order.forEach((i) => { const s = sig(i); same[i] = seen.has(s); seen.add(s); });
+  const depth = T.nodes.map((n) => 0); T.nodes.forEach((n, i) => { if (n.up >= 0) depth[i] = depth[n.up] + 1; });
+  const code = {}; for (const f in T.files) code[f] = tokenize(T.files[f], T.refs[f]);
+  const last = (s) => s.split('/').pop();
+  const segsOf = {}; T.segs.forEach((s, i) => (segsOf[T.fns[s.fn].file] ||= []).push(i));
+  const old = T.notes && !T.notes.list, notes = { summary: (!old && T.notes && T.notes.summary) || null, functions: (old ? T.notes : T.notes && T.notes.functions) || {}, list: (!old && T.notes && T.notes.list) || [] };
+  const byCall = T.nodes.map(() => []); notes.list.forEach((n) => byCall[n.call] && byCall[n.call].push(n));
+  const top = (i) => { while (T.nodes[i].up >= 0) i = T.nodes[i].up; return i; }, setup = T.nodes.map((n, i) => top(i) !== main);
+  // The run map: time runs left to right, depth goes down. Calls that overlap in time get rows of their own.
+  const m = T.nodes[main], span = m.to - m.from + 1, map = [], lanes = [];
+  const place = (i, row) => {
+    const n = T.nodes[i]; while ((lanes[row] ||= []).some((x) => x[0] < n.to && n.from < x[1])) row++;
+    lanes[row].push([n.from, n.to]); if (map.length < 600) map.push({ i, row, l: ((n.from - m.from) / span) * 100, w: ((n.to - n.from + 1) / span) * 100 }); kids[i].forEach((k) => place(k, row + 1));
+  };
+  place(main, 0);
+  return { T, kids, roots, main, same, order, depth, code, pk, last, segsOf, notes, byCall, setup, map, rows: lanes.length };
+}
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { view: props.view || 'read', open: {}, folded: {}, iter: {}, all: {}, unf: {}, notes: true, skip: false, act: 0, sel: -1, q: '', hit: 0, panels: [], editor: 'hx', copied: false, w: 1320, error: '', tShut: {}, setup: false, flash: '', asked: false };
+    this.rootRef = (e) => { this.root = e; }; this.boxRef = (e) => { this.box = e; }; this.panelRef = (e) => { this.pbox = e; };
+  }
+  data() {
+    if (!this.M) { const T = this.loaded || (typeof window !== 'undefined' && window.CODETRACE_SAMPLE); if (T) { this.M = prepare(T); } }
+    return this.M;
+  }
+  componentDidMount() {
+    const M = this.data();
+    if (M && !this.state.act) this.setState({ act: M.main });
+    if (this.root) { this.ro = new ResizeObserver(() => { const w = this.root && this.root.clientWidth; if (w && w !== this.state.w) this.setState({ w }); }); this.ro.observe(this.root); }
+    if (M && this.props.start) { const i = M.order.find((x) => this.full(x) === this.props.start); if (i !== undefined) this.go(i); }
+    if (M && this.props.def) { const k = M.T.fns.find((f) => M.last(f.pkg) + '.' + f.name === this.props.def); if (k) this.show({ file: k.file, line: k.line }); }
+    if (!M) this.poll = setTimeout(() => this.forceUpdate(), 400);
+  }
+  componentWillUnmount() { this.ro && this.ro.disconnect(); clearTimeout(this.poll); clearTimeout(this.dim); }
+  full(i) { const f = this.M.T.fns[this.M.T.nodes[i].fn]; return this.M.last(f.pkg) + '.' + f.name; }
+  label(i) {
+    const f = this.M.T.fns[this.M.T.nodes[i].fn];
+    return this.M.last(f.pkg) + '.' + f.name.replace(/(\.func\d+)+$/, f.defer ? ' (deferred)' : ' (inner)');
+  }
+  hue(i) { const M = this.M; return HUES[this.props.dark ? 'dark' : 'light'][M.pk.indexOf(M.T.fns[M.T.nodes[i].fn].pkg) % 8]; }
+  isOpen(i) {
+    const M = this.M, s = this.state;
+    if (s.open[i] !== undefined) return s.open[i];
+    if (s.folded[M.T.fns[M.T.nodes[i].fn].pkg]) return false;
+    return (!M.same[i] || M.byCall[i].length > 0) && (M.T.nodes[i].up >= 0 || i === M.main);
+  }
+  go(i, line) {
+    const open = { ...this.state.open }; open[i] = true;
+    for (let u = this.M.T.nodes[i].up; u >= 0; u = this.M.T.nodes[u].up) open[u] = true;
+    const T = this.M.T, all = { ...this.state.all }, iter = { ...this.state.iter };
+    // Turn every loop on the way to the round that holds this call.
+    for (let u = i; T.nodes[u].up >= 0; u = T.nodes[u].up) {
+      const n = T.nodes[u], p = T.nodes[n.up]; let lo = p.from, hi = p.to + 1; all[n.up + ':' + n.line] = true;
+      for (const l of T.loops.filter((x) => x.fn === p.fn && n.line > x.body && n.line < x.end).sort((a, b) => a.line - b.line)) {
+        const h = p.segs.filter((x) => x[0] === l.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]); let k = 0; while (k + 1 < h.length && h[k + 1] <= n.at) k++;
+        if (!h.length) break; iter[n.up + ':' + l.line + ':' + lo] = k; lo = h[k]; hi = h[k + 1] ?? hi;
+      }
+    }
+    const flash = i + ':' + (line || 'head');
+    this.setState({ open, all, iter, view: 'read', act: i, setup: this.state.setup || this.M.setup[i], flash }, () => setTimeout(() => {
+      const b = this.box; if (!b) return;
+      const e = b.querySelector(`[data-at="${flash}"]`) || b.querySelector(`[data-n="${i}"]`); if (!e) return;
+      const y = Math.max(0, e.offsetTop - (line ? 90 : 6)), calm = Math.abs(y - b.scrollTop) > 1600 || (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+      b.scrollTo({ top: y, behavior: calm ? 'auto' : 'smooth' });
+    }, 30));
+    clearTimeout(this.dim); this.dim = setTimeout(() => this.setState({ flash: '' }), 1800);
+  }
+  show(p) {
+    this.setState((s) => ({ panels: [...s.panels, p], copied: false }), () => setTimeout(() => {
+      const e = this.pbox && p.line && this.pbox.querySelector(`[data-l="${p.line}"]`);
+      if (this.pbox) this.pbox.scrollTop = e ? Math.max(0, e.offsetTop - 130) : 0;
+    }, 30));
+  }
+  def(k) { const d = this.M.T.defs[k]; this.show(d.file ? { file: d.file, line: d.line, sig: d.sig } : { url: d.url, sig: d.sig, name: d.sig.split(' ').slice(0, 2).join(' ') }); }
+  toks(line, strip) {
+    let first = true;
+    return (line || []).map((k) => {
+      let t = k.t.replace(/\t/g, '  '); if (first && strip) t = t.replace(/^ +/, ''); if (t) first = false;
+      return k.def === undefined ? { t, c: k.c, plain: true } : { t, go: () => this.def(k.def), tip: this.M.T.defs[k.def].sig };
+    }).filter((k) => k.t);
+  }
+  tag(i) {
+    const n = this.M.T.nodes[i], f = this.M.T.fns[n.fn];
+    return n.panic ? 'panicked' : n.go ? 'own goroutine, runs in parallel' : f.defer ? 'runs on the way out' : n.via ? 'called by ' + n.via.replace(/^.*\//, '') : '';
+  }
+  args(i, max) {
+    const n = this.M.T.nodes[i], f = this.M.T.fns[n.fn];
+    const recv = f.name.includes('.') && !f.lit && n.in.length > 1;
+    return n.in.map((v, j) => [f.params[j], tidy(v)]).filter((x, j) => !dull(x[1]) && !(recv && j === 0)).map((x) => x[0] + ' = ' + cut(x[1], max)).join(', ');
+  }
+  outs(i, max) { const n = this.M.T.nodes[i]; return n.out.map((v) => cut(tidy(v), max)).join(', '); }
+  // Turns note text with {placeholders} into words and clickable recorded values.
+  parts(n) {
+    return n.text.split(/\{([^{}]+)\}/).reduce((o, t, i) => {
+      if (i % 2 === 0) { o.push({ t }); return o; }
+      const e = (n.evidence || []).find((x) => (x.as || x.name) === t); if (!e) { o.push({ t: '{' + t + '}' }); return o; }
+      o[o.length - 1] = { ...o[o.length - 1], v: bare(e.value), go: () => this.go(e.call, /^return|^after /.test(e.name || '') ? 'ret' : e.line || this.M.T.fns[this.M.T.nodes[e.call].fn].line) }; return o;
+    }, []);
+  }
+  words(n) { return this.parts(n).map((x) => x.t + (x.v || '')).join(''); }
+  failed(i) { const n = this.M.T.nodes[i]; return !!n.panic || n.out.some((v) => /^error\(/.test(v)); }
+
+  build() {
+    const M = this.M, T = M.T, s = this.state, rows = [], small = s.w < 700, told = new Set(), shown = new Set();
+    const rail = (c, inner) => `flex: none; width: ${small ? 3 : 5}px; margin-right: ${small ? 1 : 2}px; background: ${inner ? c : mix(c, 45)}`;
+    const push = (rs, tint, o) => { const c = rs[rs.length - 1]; rows.push({ at: '', anchor: '', ...o, cls: o.at && o.at === s.flash ? 'row flash' : 'row', rails: rs.map((x, j) => rail(x, j === rs.length - 1)), style: `display: flex; align-items: stretch; background: ${mix(c, tint)}` }); return rows[rows.length - 1]; };
+    const frame = (i, outer) => {
+      const n = T.nodes[i], f = T.fns[n.fn], c = this.hue(i), rs = [...outer, c], open = this.isOpen(i), segs = M.segsOf[f.file], code = M.code[f.file];
+      const res = this.outs(i, 90), fnote = T.nodes.length && M.notes.functions[this.full(i)], bad = this.failed(i), tag = this.tag(i);
+      push(rs, 13, {
+        isHead: true, anchor: i, at: i + ':head', open, name: this.label(i), where: `${f.file}:${f.line}`, tag: tag || (!open && M.same[i] ? 'same path as before' : ''),
+        tagStyle: `font-size: 13px; color: ${n.panic ? 'var(--bad)' : 'var(--mut)'}; font-weight: ${n.panic ? 600 : 400}`,
+        nameStyle: `font: 600 15px ${MONO}; color: ${c}; min-height: 28px; overflow-wrap: anywhere`, caret: `margin-right: 8px; transform: rotate(${open ? 90 : 0}deg)`,
+        toggle: () => this.setState({ open: { ...this.state.open, [i]: !open } }), toDef: () => this.show({ file: f.file, line: f.line }),
+        brief: open ? null : vt((this.args(i, 60) || 'no arguments') + (n.panic ? ' → panic' : res ? ' → ' + res : '')), note: s.notes && open && !told.has(n.fn) ? fnote || '' : '',
+      });
+      if (open && s.notes) told.add(n.fn);
+      const tell = (L, round) => {
+        if (!s.notes) return;
+        for (const x of M.byCall[i]) {
+          if ((x.line || 0) !== L || shown.has(x)) continue;
+          const pin = (x.evidence || []).find((e) => e.call === i && e.line === L && e.round); if (pin && round && pin.round !== round) continue;
+          shown.add(x); const k = x.kind, ink = k === 'risk' ? 'var(--warn)' : k === 'fact' ? c : 'var(--mut)';
+          push(rs, 4, { isNote: true, parts: this.parts(x), kind: k === 'risk' ? 'Possible problem ' : k === 'why' ? 'Likely reason ' : '', kindStyle: `font-weight: 600; color: ${ink}`, noteInk: ink, noteIcon: ICON[k], noteBox: `flex: 1; min-width: 0; display: flex; gap: 9px; margin: 4px 12px 7px ${small ? 10 : 48}px; padding: 7px 12px 8px 10px; border-radius: 6px; background: var(--bg); box-shadow: inset 0 0 0 1px ${k === 'risk' ? mix('var(--warn)', 45) : mix(c, 28)}` });
+        }
+      };
+      if (!open) return;
+      tell(0);
+      const raw = T.files[f.file].split('\n'), tabs = (L) => /^\t*/.exec(raw[L - 1])[0].length, base = tabs(f.line);
+      const kids = M.kids[i], used = new Set();
+      const stop = kids.map((k) => T.nodes[k]).find((k) => k.panic && !k.go);
+      // 'yes', 'no', or 'lit' for code of an inner function, which is shown where it runs.
+      const status = (L, lo, hi) => {
+        const col = tabs(L) + 1; let best = -1;
+        for (const x of segs) { const g = T.segs[x], a = g.a, b = g.b; if ((a[0] < L || (a[0] === L && a[1] <= col)) && (L < b[0] || (L === b[0] && col < b[1])) && (best < 0 || a[0] > T.segs[best].a[0] || (a[0] === T.segs[best].a[0] && a[1] >= T.segs[best].a[1]))) best = x; }
+        if (L === f.line || L === f.end || best < 0) return 'yes';
+        if (T.segs[best].fn !== n.fn) return L > f.line && L < f.end && T.fns[T.segs[best].fn].line >= f.line && T.fns[T.segs[best].fn].end <= f.end ? 'lit' : 'yes';
+        if (n.panic && L > n.panic) return 'no';
+        if (!n.panic && stop && stop.line < L && stop.at >= lo && stop.at < hi) return 'no';
+        return n.segs.some((x) => x[0] === best && x[1] >= lo && x[1] < hi) ? 'yes' : 'no';
+      };
+      const vals = (L, lo, hi) => {
+        const o = {}; for (const v of n.vals) if (v.line === L && v.q >= lo && v.q < hi) v.n.forEach((k, j) => { o[k] = v.v[j]; });
+        return Object.entries(o);
+      };
+      const chip = ([k, v]) => ({ n: k, v: vt(cut(tidy(v), small ? 60 : 100)), go: () => this.show({ name: k, full: pretty(v) }), style: `display: inline; margin-left: 10px; padding: 1px 7px; border-radius: 4px; background: var(--chip); font: 13px/1.5 ${MONO}; overflow-wrap: anywhere; box-shadow: ${/^error\(/.test(v) ? 'inset 0 0 0 1px var(--bad)' : 'none'}` });
+      const line = (L, vs, dim) => push(rs, 4, {
+        isCode: true, at: i + ':' + L, ln: L, lnLabel: `Open ${f.file} at line ${L}`, toLine: () => this.show({ file: f.file, line: L }), toks: this.toks(code[L - 1], true),
+        lnStyle: `flex: none; align-self: flex-start; width: ${small ? 34 : 48}px; padding-right: ${small ? 8 : 12}px; text-align: right; font: 13px/24px ${MONO}; color: var(--mut)`,
+        codeStyle: `flex: 1; min-width: 0; padding: 0 12px 0 ${Math.max(0, tabs(L) - base) * 2 + 2}ch; text-indent: -2ch; font: ${small ? 13 : 14}px/24px ${MONO}; white-space: pre-wrap; overflow-wrap: anywhere${dim ? '; opacity: .62' : ''}`,
+        vals: vs.filter((x) => !dull(tidy(x[1]))).map(chip), fold: '', close: '',
+      });
+      const calls = (L, lo, hi) => {
+        const at = kids.filter((k) => T.nodes[k].line === L && T.nodes[k].at >= lo && T.nodes[k].at < hi); at.forEach((k) => used.add(k));
+        const key = i + ':' + L, many = at.length > 5 && !s.all[key];
+        (many ? at.slice(0, 1) : at).forEach((k) => frame(k, rs));
+        if (many) push(rs, 4, { isMore: true, moreText: `Show ${at.length - 1} more calls from this line`, more: () => this.setState({ all: { ...this.state.all, [key]: true } }) });
+      };
+      const body = (a, b, lo, hi, round) => {
+        for (let L = a; L <= b; L++) {
+          if (!raw[L - 1].trim()) { if (L > a && L < b && raw[L - 2].trim()) push(rs, 4, { style: '' }).style = `display: flex; align-items: stretch; height: 10px; background: ${mix(c, 4)}`; continue; }
+          let st = status(L, lo, hi);
+          if (st !== 'yes') {
+            let e = L; while (e < b && (!raw[e].trim() ? status(Math.min(e + 2, b), lo, hi) : status(e + 1, lo, hi)) === st) e++;
+            const key = i + ':' + L, count = raw.slice(L - 1, e).filter((x) => x.trim()).length, prev = rows[rows.length - 1];
+            const own = !prev.isCode || prev.after || prev.fold || !/[{:]\s*(\/\/.*)?$/.test(raw[L - 2]);
+            if ((s.skip && st === 'no') || s.unf[key]) { for (let j = L; j <= e; j++) if (raw[j - 1].trim()) line(j, [], true); L = e; continue; }
+            const host = own ? line(L, []) : prev; if (own) { host.ln = ''; host.toks = []; host.codeStyle = host.codeStyle.replace('text-indent: -2ch', 'text-indent: -3ch'); }
+            host.fold = `${count} ${count === 1 ? 'line' : 'lines'} ${st === 'no' ? "didn't run" : 'shown where this function runs'}`;
+            host.unfold = () => this.setState({ unf: { ...this.state.unf, [key]: true } });
+            const nx = e < b || b === f.end - 0 ? raw[e] : undefined;
+            if (!own && nx !== undefined && e < b && /^\s*[})]+[(),]*$/.test(nx)) { host.close = nx.trim(); e++; calls(e, lo, hi); }
+            L = e; continue;
+          }
+          const lp = T.loops.find((x) => x.fn === n.fn && x.line === L && x.end > L);
+          if (lp) {
+            const hits = n.segs.filter((x) => x[0] === lp.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]);
+            for (let j = L; j <= lp.body; j++) line(j, []);
+            calls(L, lo, hi);
+            if (hits.length) {
+              const key = i + ':' + L + ':' + lo, roll = hits.length > 3, cur = Math.min(s.iter[key] || 0, hits.length - 1);
+              hits.forEach((h, x) => {
+                const end = hits[x + 1] ?? hi;
+                if (roll && x !== cur) { kids.forEach((k) => { if (T.nodes[k].at >= h && T.nodes[k].at < end) used.add(k); }); return; }
+                const set = (d) => () => this.setState({ iter: { ...this.state.iter, [key]: cur + d } });
+                push(rs, 9, { isRound: true, round: `Round ${x + 1} of ${hits.length}`, roundVals: vt(vals(L, h, end).map(([k, v]) => k + ' = ' + cut(tidy(v), 120)).join(', ')), prev: roll && cur > 0 ? set(-1) : null, next: roll && cur < hits.length - 1 ? set(1) : null });
+                body(lp.body + 1, lp.end - 1, h, end, x + 1);
+              });
+              line(lp.end, []);
+            } else { const p = rows[rows.length - 1]; if (p.isCode) { p.fold = 'never ran'; p.unfold = () => this.setState({ skip: true }); p.close = '}'; } }
+            tell(L); L = lp.end; continue;
+          }
+          if (L === f.line) { line(L, n.in.map((v, j) => [f.params[j], v])); calls(L, lo, hi); tell(L); continue; }
+          const vs = vals(L, lo, hi), row = line(L, []), size = rows.length;
+          calls(L, lo, hi);
+          if (rows.length === size) row.vals = vs.filter((x) => !dull(tidy(x[1]))).map(chip);
+          else if (vs.some((x) => !dull(tidy(x[1])))) { const a = line(L, vs); a.toks = [{ t: 'after the call', c: 'c', plain: true }]; a.after = true; a.at = ''; }
+          tell(L, round);
+        }
+      };
+      body(f.line, f.end, n.from, n.to + 1);
+      kids.filter((k) => !used.has(k)).forEach((k) => frame(k, rs));
+      const caller = n.up >= 0 && T.fns[T.nodes[n.up].fn], df = [];
+      n.in.forEach((v, j) => { if (n.post[j] !== undefined) diff(tidy(v), tidy(n.post[j]), f.params[j], df); });
+      push(rs, 9, {
+        isRet: true, at: i + ':ret', verb: n.panic ? `Panicked at line ${n.panic}` : n.out.length ? 'Returned' : n.go ? 'Goroutine finished' : 'Done',
+        retStyle: `font-weight: 600; color: ${bad ? 'var(--bad)' : c}`, ret: n.panic ? [] : vt(res),
+        back: caller && !n.go && !n.via ? `back to ${M.last(caller.file)}:${n.line || caller.line}` : '', toCaller: () => this.go(n.up), diffs: df.slice(0, 4),
+      });
+    };
+    const pre = M.roots.filter((x) => M.setup[x]);
+    if (pre.length) rows.push({ cls: 'row', at: '', anchor: '', rails: [], isMore: true, moreText: `${s.setup ? 'Hide' : 'Show'} ${pre.length} setup ${pre.length === 1 ? 'call' : 'calls'} outside the request`, more: () => this.setState({ setup: !s.setup }), style: 'display: flex; color: var(--mut); border-bottom: 1px solid var(--line)' });
+    if (s.setup) pre.forEach((x) => frame(x, []));
+    frame(M.main, []);
+    return rows;
+  }
+
+  renderVals() {
+    const M = this.data(), s = this.state, dark = !!this.props.dark, small = s.w < 700;
+    const base = {
+      rootRef: this.rootRef, boxRef: this.boxRef, panelRef: this.panelRef, theme: dark ? 'tv dark' : 'tv',
+      rootStyle: `height: ${this.props.h || '100vh'}; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-family: 'IBM Plex Sans', sans-serif; font-size: 16px; overflow: hidden`,
+      headStyle: `flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: ${small ? '8px' : '10px 20px'}; padding: ${small ? '10px 12px' : '12px 20px'}; border-bottom: 1px solid var(--line)`,
+      barStyle: `flex: none; display: flex; align-items: center; gap: ${small ? '0' : '4px 6px'}; padding: ${small ? '4px 6px' : '6px 20px'}; ${small ? 'overflow-x: auto; white-space: nowrap' : 'flex-wrap: wrap'}; border-bottom: 1px solid var(--line); background: var(--side); font-size: 14px`,
+      error: s.error, rows: [], tree: [], outline: [], crumbs: [], pkgs: [], panel: null, isRead: s.view === 'read', isCalls: s.view === 'calls', title: 'Loading trace', summary: '', check: '', map: null, intro: null, treeHead: false, openLabel: small ? 'Open' : 'Open trace', findStyle: small ? 'flex: 1 1 110px; min-width: 0;' : 'flex: 1 1 170px; max-width: 250px; min-width: 0;',
+    };
+    if (!M) return base;
+    const T = M.T, tab = (on) => `min-height: 42px; padding: 0 ${small ? 10 : 16}px; font-size: 14px; font-weight: 600; background: ${on ? 'var(--ink)' : 'transparent'}; color: ${on ? 'var(--bg)' : 'var(--ink)'}`;
+    const bad = T.check.mismatches.length, live = s.view === 'read';
+    const q = s.q.trim().toLowerCase();
+    const hits = q ? M.order.filter((i) => (this.label(i) + ' ' + this.args(i, 9999) + ' ' + this.outs(i, 9999)).toLowerCase().includes(q)) : [];
+    const line = M.order.filter((i) => s.setup || !M.setup[i]), step = (d) => () => this.go(line[Math.min(line.length - 1, Math.max(0, line.indexOf(s.act) + d))]);
+    const chain = []; for (let u = s.act; u >= 0; u = T.nodes[u].up) chain.unshift(u);
+    const crumbs = chain.slice(small || (s.panels.length && s.w < 1500) ? -2 : -4);
+    const p = s.panels[s.panels.length - 1];
+    let panel = null;
+    if (p) {
+      panel = { title: p.file ? `${p.file}:${p.line}` : p.name, sig: p.sig || '', url: p.url || '', full: p.full || '', file: p.file || '', lines: [], calls: null, callsTitle: '' };
+      if (p.file) {
+        panel.lines = M.code[p.file].map((l, i) => ({ n: i + 1, toks: this.toks(l, false), style: `display: flex; font: 13px/22px ${MONO}; background: ${i + 1 === p.line ? 'var(--chip)' : 'transparent'}; box-shadow: ${i + 1 === p.line ? 'inset 0 0 0 1px var(--mut)' : 'none'}`, code: 'flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 12px' }));
+        const fi = T.fns.findIndex((f) => f.file === p.file && f.line === p.line);
+        const cs = fi < 0 ? [] : M.order.filter((i) => T.nodes[i].fn === fi);
+        if (cs.length) { panel.callsTitle = `Called ${cs.length === 1 ? 'once' : cs.length + ' times'} in this trace`; panel.calls = cs.slice(0, 20).map((i) => ({ t: (this.args(i, 50) || 'no arguments') + (T.nodes[i].panic ? ' → panic' : this.outs(i, 50) ? ' → ' + this.outs(i, 50) : ''), go: () => { if (small) this.setState({ panels: [] }); this.go(i); } })); }
+      }
+    }
+    const cmd = p && p.file ? { hx: `hx ${T.root}/${p.file}:${p.line}`, code: `code -g ${T.root}/${p.file}:${p.line}`, goland: `goland --line ${p.line} ${T.root}/${p.file}` }[s.editor] : '';
+    const actHue = this.hue(s.act), actName = this.label(s.act), row = small ? 7 : 10;
+    const map = live && M.map.length > 1 ? M.map.map((g) => { const c = this.hue(g.i), on = chain.includes(g.i), bad = !!T.nodes[g.i].panic; return { go: () => this.go(g.i), tip: this.label(g.i), style: `position: absolute; left: ${g.l}%; width: max(2px, calc(${g.w}% - 1px)); top: ${g.row * row}px; height: ${row - 1}px; background: ${bad ? 'var(--bad)' : on ? c : mix(c, 48)}; border-radius: 1px` }; }) : null;
+    const risks = M.notes.list.filter((n) => n.kind === 'risk');
+    const intro = s.notes && (M.notes.summary || risks.length) ? {
+      style: `display: flex; flex-wrap: wrap; gap: 14px 40px; padding: ${small ? '14px 14px 12px' : '20px 24px 16px'}; border-bottom: 1px solid var(--line)`, parts: M.notes.summary ? this.parts(M.notes.summary) : [],
+      riskTitle: `${risks.length} possible ${risks.length === 1 ? 'problem' : 'problems'} to look at`, risks: risks.length ? risks.map((n) => ({ t: this.words(n), go: () => this.go(n.call, n.line), dot: `flex: none; width: 10px; height: 10px; border-radius: 3px; background: ${this.hue(n.call)}` })) : null } : null;
+    const copy = (text, done) => { try { navigator.clipboard.writeText(text).then(done, () => this.show({ name: 'Copy this', full: text })); } catch (e) { this.show({ name: 'Copy this', full: text }); } };
+    const tree = [];
+    if (s.view === 'calls') {
+      const walk = (i, outer) => {
+        const c = this.hue(i), rs = [...outer, c], n = T.nodes[i], shut = s.tShut[i] ?? !!s.folded[T.fns[n.fn].pkg], has = M.kids[i].length > 0, out = this.outs(i, 80);
+        tree.push({
+          rails: rs.map((x, j) => `flex: none; width: ${j === rs.length - 1 ? 5 : 1}px; margin-left: ${small ? (j ? 6 : 8) : (j ? 13 : 16)}px; background: ${j === rs.length - 1 ? x : mix(x, 55)}`),
+          style: `display: flex; align-items: stretch; background: ${s.sel === i ? mix(c, 14) : 'transparent'}`, name: this.label(i), nameStyle: `font: 600 14px ${MONO}; color: ${c}`,
+          tag: [n.go ? 'in parallel' : '', M.byCall[i].some((x) => x.kind === 'risk') ? 'possible problem' : ''].filter(Boolean).join(', '), tagStyle: `font-size: 13px; color: ${M.byCall[i].some((x) => x.kind === 'risk') ? 'var(--warn)' : 'var(--mut)'}`,
+          args: vt(this.args(i, 60)), out: n.panic ? 'panicked' : (small && out ? '→ ' : '') + out, readLabel: 'Read from ' + this.label(i),
+          cells: `flex: 1; min-width: 0; display: flex; align-items: center; min-height: 36px; padding: ${small ? '5px 0' : '0'}; ${small ? 'flex-wrap: wrap' : ''}`,
+          nameCell: small ? 'flex: 1 1 100%' : `flex: 0 0 ${Math.max(160, 366 - M.depth[i] * 14)}px; padding-right: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`, argCell: `flex: 1 1 ${small ? '100%' : '0'}; min-width: 0; font: 13px/1.5 ${MONO}; padding-right: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`,
+          outCell: `flex: 0 1 ${small ? '100%' : '260px'}; min-width: 0; font: 600 13px/1.5 ${MONO}; color: ${this.failed(i) ? 'var(--bad)' : 'inherit'}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`,
+          open: !shut, toggleLabel: (shut ? 'Expand ' : 'Collapse ') + this.label(i), toggle: () => this.setState({ tShut: { ...this.state.tShut, [i]: !shut } }),
+          caretBox: `flex: none; width: 34px; display: grid; place-items: center; color: var(--mut); visibility: ${has ? 'visible' : 'hidden'}`, caret: `transform: rotate(${shut ? 0 : 90}deg)`,
+          pick: () => { const f = T.fns[n.fn]; this.setState({ sel: i, panels: [] }, () => this.show({ file: f.file, line: f.line })); }, read: () => this.go(i),
+        });
+        if (!shut) M.kids[i].forEach((k) => walk(k, rs));
+      };
+      M.roots.forEach((r) => walk(r, []));
+    }
+    return {
+      ...base, title: T.title, summary: `${T.nodes.length} calls`, map, intro, treeHead: !live && !small,
+      check: bad ? 'Recording is incomplete' : 'Recording is complete', checkIcon: bad ? 'M2 2l8 8M10 2l-8 8' : 'M2 6.5L5 9.500L10.500 3',
+      checkTip: bad ? `${bad} of ${T.check.blocks} code blocks don't match Go's own coverage counts: ${T.check.mismatches.slice(0, 5).join('; ')}` : `All ${T.check.blocks} code blocks match Go's own coverage counts`,
+      checkStyle: `margin-left: 8px; font-weight: 500; white-space: nowrap; color: ${bad ? 'var(--bad)' : 'var(--ink)'}`,
+      mapStyle: `flex: none; height: ${Math.min(M.rows, 12) * row}px; padding: 6px ${small ? 12 : 20}px; border-bottom: 1px solid var(--line); overflow: hidden`,
+      mapMark: `position: absolute; top: -6px; bottom: -6px; width: 2px; background: var(--ink); pointer-events: none; left: ${Math.max(0, ((T.nodes[s.act].from - T.nodes[M.main].from) / (T.nodes[M.main].to - T.nodes[M.main].from + 1)) * 100)}%; visibility: ${M.setup[s.act] ? 'hidden' : 'visible'}`,
+      crumbStyle: `flex: none; display: flex; align-items: center; gap: 4px; min-height: 42px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); font-size: 13px; background: ${mix(actHue, 9)}`,
+      ask: () => copy(`In ${T.title}, look at call #${s.act} (${actName}). Run "codetrace show ${s.act}" to see what it did, then answer: `, () => { this.setState({ asked: true }); setTimeout(() => this.setState({ asked: false }), 1600); }),
+      askText: s.asked ? 'Copied' : 'Copy for Claude', askStyle: small ? 'display: none' : 'flex: none; height: 32px; padding: 0 12px; border-radius: 5px; font-size: 13px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--line)',
+      onKey: (e) => { if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey || !live) return; if (e.key === 'j') step(1)(); if (e.key === 'k') step(-1)(); },
+      toRead: () => this.go(s.sel >= 0 ? s.sel : s.act), toCalls: () => this.setState({ view: 'calls', sel: s.act }), readTab: tab(live), callsTab: tab(!live),
+      query: s.q, onFind: (e) => this.setState({ q: e.target.value, hit: -1 }), found: q ? (hits.length ? (s.hit >= 0 ? `${s.hit + 1} of ${hits.length}` : `${hits.length} found`) : 'none') : '',
+      onFindKey: (e) => { if (e.key === 'Enter' && hits.length) { const h = ((s.hit ?? -1) + (e.shiftKey ? -1 : 1) + hits.length) % hits.length; this.setState({ hit: h }); this.go(hits[h]); } },
+      onFile: (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        f.text().then((t) => { const d = JSON.parse(t); if (![1, 2].includes(d.version) || !Array.isArray(d.nodes) || !d.nodes.length) throw 0; const m = prepare(d); this.loaded = d; this.M = m; this.setState({ error: '', open: {}, iter: {}, all: {}, unf: {}, tShut: {}, folded: {}, panels: [], sel: -1, act: m.main, q: '', setup: false }); })
+          .catch(() => this.setState({ error: `${f.name} isn't a trace this viewer can read. Record one with codetrace record.` }));
+        e.target.value = '';
+      },
+      pkgs: M.pk.map((k, i) => { const c = HUES[dark ? 'dark' : 'light'][i % 8], off = !!s.folded[k]; return { name: M.last(k), shown: !off, hint: off ? 'Unfold this package' : 'Fold this package', toggle: () => { const open = { ...s.open }; T.nodes.forEach((n, j) => { if (T.fns[n.fn].pkg === k) delete open[j]; }); this.setState({ open, folded: { ...s.folded, [k]: !off } }); }, style: `flex: none; display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 10px; border-radius: 5px; font-weight: 500; color: ${off ? 'var(--mut)' : 'var(--ink)'}; text-decoration: ${off ? 'line-through' : 'none'}`, dot: `width: 12px; height: 12px; border-radius: 3px; background: ${off ? 'transparent' : c}; box-shadow: inset 0 0 0 2px ${c}` }; }),
+      notesOn: s.notes, flipNotes: () => this.setState({ notes: !s.notes }), skipOn: s.skip, flipSkip: () => this.setState({ skip: !s.skip, unf: {} }),
+      showOutline: live && s.w > 1000,
+      outline: live && s.w > 1000 ? line.reduce((o, i) => {
+        // Long runs of the same call shrink to the first, the current and the last one.
+        const g = o[o.length - 1], key = T.nodes[i].fn + ':' + T.nodes[i].up; if (g && g.key === key) g.of.push(i); else o.push({ key, of: [i] }); return o;
+      }, []).flatMap((g) => (g.of.length < 7 ? g.of : g.of.flatMap((i, x) => (x === 0 || x === g.of.length - 1 || i === s.act ? [i] : x === 1 ? [{ n: g.of.length, go: i }] : [])))).map((i) => {
+        if (typeof i === 'object') return { name: `${i.n} calls in a row`, go: () => this.go(i.go), bar: 'flex: none; width: 12px', style: `display: flex; width: 100%; align-items: center; height: 28px; padding: 3px 8px 3px ${12 + M.depth[i.go] * 11}px; font-size: 13px; color: var(--mut)` }; const c = this.hue(i), on = i === s.act; return { name: this.label(i).replace(/^\w+\./, ''), go: () => this.go(i), bar: `flex: none; width: 4px; align-self: stretch; margin-right: 8px; border-radius: 2px; background: ${c}`, style: `display: flex; width: 100%; align-items: center; height: 28px; padding: 3px 8px 3px ${12 + M.depth[i] * 11}px; font: ${on ? 600 : 400} 13px ${MONO}; background: ${on ? mix(c, 18) : 'transparent'}; color: ${this.failed(i) ? 'var(--bad)' : 'var(--ink)'}` }; }) : [],
+      crumbs: live ? crumbs.map((i, x) => ({ name: small ? this.label(i).replace(/^\w+\.(\w+\.)?/, '') : this.label(i), sep: x < crumbs.length - 1 ? '›' : '', go: () => this.go(i), style: `font: 600 13px ${MONO}; color: ${this.hue(i)}; min-height: 38px` })) : [],
+      prevCall: step(-1), nextCall: step(1), rows: live ? this.build() : [], tree,
+      onScroll: () => {
+        if (this.tick) return; this.tick = requestAnimationFrame(() => {
+          this.tick = 0; if (!this.box) return; let a = this.state.act; const y = this.box.scrollTop + 100;
+          for (const e of this.box.querySelectorAll('[data-at]')) { const v = e.getAttribute('data-at'); if (!v) continue; if (e.offsetTop > y) break; a = parseInt(v, 10); }
+          if (a !== this.state.act) this.setState({ act: a });
+        });
+      },
+      panel, canBack: s.panels.length > 1, panelBack: () => this.setState({ panels: s.panels.slice(0, -1) }), panelClose: () => this.setState({ panels: [] }),
+      panelStyle: s.w < 900 ? 'position: absolute; left: 0; right: 0; bottom: 0; height: 62%; display: flex; flex-direction: column; background: var(--bg); border-top: 2px solid var(--ink); z-index: 2' : `flex: none; width: ${s.w > 1200 ? 440 : 380}px; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--bg)`,
+      editor: s.editor, setEditor: (e) => this.setState({ editor: e.target.value, copied: false }), copyText: s.copied ? 'Copied' : 'Copy command',
+      copyCmd: () => copy(cmd, () => this.setState({ copied: true })),
+    };
+  }
+}
+</script>
+</body>
+</html>
