@@ -430,9 +430,9 @@ class Component extends DCLogic {
       });
       const calls = (L, lo, hi) => {
         const at = kids.filter((k) => T.nodes[k].line === L && T.nodes[k].at >= lo && T.nodes[k].at < hi); at.forEach((k) => used.add(k));
-        const key = i + ':' + L, many = at.length > 5 && !s.all[key];
+        const key = i + ':' + L, long = at.length > 5, many = long && !s.all[key];
         (many ? at.slice(0, 1) : at).forEach((k) => frame(k, rs));
-        if (many) push(rs, 4, { isMore: true, moreText: `Show ${at.length - 1} more calls from this line`, more: () => this.setState({ all: { ...this.state.all, [key]: true } }) });
+        if (long) push(rs, 4, { isMore: true, moreText: many ? `Show ${at.length - 1} more calls from this line` : `Hide ${at.length - 1} of these calls`, more: () => this.setState({ all: { ...this.state.all, [key]: many } }) });
       };
       const body = (a, b, lo, hi, round) => {
         for (let L = a; L <= b; L++) {
@@ -442,6 +442,10 @@ class Component extends DCLogic {
             let e = L; while (e < b && (!raw[e].trim() ? status(Math.min(e + 2, b), lo, hi) : status(e + 1, lo, hi)) === st) e++;
             const key = i + ':' + L, count = raw.slice(L - 1, e).filter((x) => x.trim()).length, prev = rows[rows.length - 1];
             const own = !prev.isCode || prev.after || prev.fold || !/[{:]\s*(\/\/.*)?$/.test(raw[L - 2]);
+            if (s.unf[key] && !(s.skip && st === 'no')) { // the button that showed them hides them again
+              const host = own ? line(L, []) : prev; if (own) { host.at += ':fold'; host.ln = ''; host.toks = []; }
+              host.fold = `Hide ${count} ${count === 1 ? 'line' : 'lines'}`; host.unfold = () => this.setState({ unf: { ...this.state.unf, [key]: false } });
+            }
             if ((s.skip && st === 'no') || s.unf[key]) { for (let j = L; j <= e; j++) if (raw[j - 1].trim()) line(j, [], true); L = e; continue; }
             const host = own ? line(L, []) : prev; if (own) { host.ln = ''; host.toks = []; host.codeStyle = host.codeStyle.replace('text-indent: -2ch', 'text-indent: -3ch'); }
             host.fold = `${count} ${count === 1 ? 'line' : 'lines'} ${st === 'no' ? "didn't run" : 'shown where this function runs'}`;
