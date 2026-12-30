@@ -19,7 +19,8 @@ One recorded fact that a sentence rests on. Notes, stories and findings all use 
 | a panic or an exception left it | `"check": "panicked"`. The name `threw` has its value, where it was recorded |
 
 - Fields work in any name: `it.Qty`, `order.Items[0].SKU`.
-- In a loop, `"round": 2` picks the round.
+- In a loop, `"round": 2` picks the round of the innermost loop around `line`, for a value and for `ran` and `not_run`. `"ran"` needs a line with code of its own, not a `}`.
+- Give no other keys than those in the table: codetrace refuses what a check wouldn't look at.
 - `show` cuts long values: `-full` has the field you need, and naming that field is shorter for the reader than the whole value.
 - A type that wraps a number or a text shows it in a field: read it with that name, such as `amount.i`.
 - An inner function (a closure, a lambda) is a call of its own: its lines and variables are evidence under its ID, which `outline` lists below the call that ran it.

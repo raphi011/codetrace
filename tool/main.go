@@ -4,6 +4,9 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -35,6 +38,8 @@ type Seg struct {
 	Fn int    `json:"fn"`
 	A  [2]int `json:"a"` // start line, col
 	B  [2]int `json:"b"` // end, exclusive
+
+	Under *int `json:"under,omitempty"` // it can run without a start, if the segment with this index did. Then nothing tells
 }
 type Loop struct {
 	Fn   int `json:"fn"`
@@ -44,6 +49,7 @@ type Loop struct {
 	Seg  int `json:"seg"`
 }
 type Def struct {
+	Kind string `json:"kind,omitempty"` // type, func, field, const, var, param or package
 	Sig  string `json:"sig"`
 	Name string `json:"name,omitempty"` // a short title, else the start of sig
 	File string `json:"file,omitempty"`
@@ -68,12 +74,27 @@ type Node struct {
 	Panic   int      `json:"panic,omitempty"` // line where a panic or an exception left it
 	Threw   string   `json:"threw,omitempty"` // the panic or exception
 	Waits   [][3]int `json:"waits,omitempty"` // suspended from, to, at line
-	Stops   [][3]int `json:"stops,omitempty"` // when it left a segment early, after which line, and the line where it went on, or 0
+	Stops   []stop   `json:"stops,omitempty"` // when it left a segment early
 	Open    bool     `json:"open,omitempty"`
 	Dropped bool     `json:"dropped,omitempty"` // suspended and never resumed, such as a cancelled task
 	Segs    [][2]int `json:"segs"`              // segment, seq
 	Vals    []Val    `json:"vals"`
 	Rest    []Rest   `json:"rest,omitempty"` // calls that were counted, not recorded
+
+	left map[int][]leaving // by when a segment started: how it was left early
+	made [][2]int          // where it made calls, and when
+	past bool              // code that isn't recorded is between its caller and it, and may have caught what it threw
+}
+
+// stop is when a call left a segment early, after which line, the line where it went on, or 0, or untold if nothing tells,
+// and the column that it left, or 0. A file has that only where there is one.
+type stop [4]int
+
+func (s stop) MarshalJSON() ([]byte, error) {
+	if s[3] == 0 {
+		return json.Marshal(s[:3])
+	}
+	return json.Marshal([4]int(s))
 }
 
 // Rest are calls of a function that a call made, itself or through others that aren't recorded either.
@@ -113,13 +134,17 @@ type Trace struct {
 	Test    string              `json:"test,omitempty"` // passed or failed, if the adapter tells
 	Why     string              `json:"why,omitempty"`  // what a failed test said
 
-	silent []int  // segments that ran in calls that were left out
-	after  *Trace // the run with the fix, while a finding is checked
+	quiet map[int]int   // how often segments ran in calls that aren't recorded, or -1 where that isn't known
+	odd   []string      // what contradicts itself in it
+	known *knownLines   // its lines, once they were needed
+	jumps map[int][]int // the j of each call, also those that left nothing out
+	after *Trace        // the run with the fix, while a finding is checked
 }
 type Check struct {
 	Tool       string   `json:"tool,omitempty"` // the independent witness, if there was one
 	Counts     bool     `json:"counts"`         // it counted, not only told what ran
 	Blocks     int      `json:"blocks"`
+	Counted    int      `json:"counted,omitempty"` // blocks that it counted, if it did for some
 	Mismatches []string `json:"mismatches"`
 	Causes     []Cause  `json:"causes,omitempty"`    // of the mismatches, in their order
 	Outside    []string `json:"outside,omitempty"`   // of code that the focus didn't reach
@@ -169,11 +194,12 @@ func record(args []string) {
 	focus := fl.String("focus", "", "regexp of a call, such as api.server.Create: the page opens on the first one, with what other goroutines did meanwhile")
 	limit := fl.Duration("timeout", defaultLimit, "stop the test, with the build that runs it, after this long. It runs twice, each time with this limit")
 	red := fl.String("redact", "", "regexp of the names of fields, variables and functions whose values or results to redact")
+	raw := fl.String("raw", "", "for who writes an adapter: keep what it leaves in this new directory, also when it fails")
 	fl.Parse(args)
 	if *run == "" {
 		die("-run is required")
 	}
-	t := capture(take{dir: *dir, root: *root, lang: *lang, pkg: *pkg, run: *run, title: *title, skip: *skip, focus: *focus, redact: *red, timeout: *limit, own: []string{*out, strings.TrimSuffix(*out, ".json") + ".html"}})
+	t := capture(take{dir: *dir, root: *root, lang: *lang, pkg: *pkg, run: *run, title: *title, skip: *skip, focus: *focus, redact: *red, raw: *raw, timeout: *limit, own: []string{*out, strings.TrimSuffix(*out, ".json") + ".html"}})
 	n := t.fromCache()
 	t.save(*out)
 	fmt.Printf("%d calls, %s -> %s\n", t.Check.Enters, t.Check.brief(), *out)
@@ -197,46 +223,99 @@ type take struct {
 	dir, root, lang, pkg, run, title, skip, focus, redact string
 	timeout                                               time.Duration
 
-	git *Git     // the commit, if dir isn't where it is
-	own []string // files that codetrace writes, which are no changes
+	git     *Git          // the commit, if dir isn't where it is
+	home    string        // where dir is a copy of
+	own     []string      // files that codetrace writes, which are no changes
+	changes []Change      // what a proof changed in dir
+	raw     string        // keeps the raw recording in this new directory
+	seen    func(Request) // is given it
+	timed   func(took)    // is given how long it took
 }
 
 // capture records one test and checks the recording.
 func capture(k take) *Trace {
+	t, err := k.trace()
+	must(err)
+	return t
+}
+
+func (k take) trace() (*Trace, error) {
 	abs, err := filepath.Abs(k.dir)
-	must(err)
-	abs, err = filepath.EvalSymlinks(abs)
-	must(err)
-	var at, hide *regexp.Regexp
-	if k.focus != "" {
-		at, err = regexp.Compile(k.focus)
-		must(err)
+	if err == nil {
+		abs, err = filepath.EvalSymlinks(abs)
 	}
-	if k.redact != "" {
-		hide, err = regexp.Compile("(?i)" + k.redact)
-		must(err)
+	var res [3]*regexp.Regexp
+	for i, s := range []string{k.focus, k.skip, "(?i)" + k.redact} {
+		if err == nil && s != "" && s != "(?i)" {
+			res[i], err = regexp.Compile(s)
+		}
 	}
-	_, err = regexp.Compile(k.skip)
-	must(err)
+	ask, no := Request{}.hiding(k.redact)
+	if err == nil {
+		err = no
+	}
+	if err != nil {
+		return nil, err
+	}
+	at, skip, hide := res[0], res[1], res[2]
 	a, err := pick(k.lang, abs)
-	must(err)
-	tmp, err := scratch()
-	must(err)
-	defer wipe(tmp)
+	if err != nil {
+		return nil, err
+	}
+	l, err := a.language()
+	if err == nil {
+		err = l.allows(k.changes)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if k.git == nil {
 		k.git = commit(abs, k.own...) // before the test, which may write files
 	}
-	must(a.record(Request{format, abs, k.pkg, k.run, k.skip, k.redact, tmp, seconds(k.timeout)}))
-	p, es, cov, err := load(tmp)
-	if err != nil {
-		die("the recording of the %s adapter: %v", a.name(), err)
+	tmp := ""
+	if k.raw != "" { // it stays, whatever happens
+		if tmp, err = filepath.Abs(k.raw); err == nil {
+			err = os.MkdirAll(filepath.Dir(tmp), 0o700)
+		}
+		if err == nil {
+			err = os.Mkdir(tmp, 0o700)
+		}
+		if err == nil && k.redact != "" {
+			fmt.Fprintf(os.Stderr, "note: %s will have what the adapter leaves. If it has a mistake, that has values that are to be redacted\n", tmp)
+		}
+	} else if tmp, err = scratch(); err == nil {
+		defer wipe(tmp)
 	}
-	t, err := build(p, es, hide)
 	if err != nil {
-		die("the recording of the %s adapter: %v", a.name(), err)
+		return nil, err
+	}
+	r := Request{Format: format, Dir: abs, Home: cmp.Or(k.home, abs), Pkg: k.pkg, Run: k.run, Redact: ask.Redact, RE2: ask.RE2, Timeout: seconds(k.timeout), Calls: callLimit,
+		Out: filepath.Join(tmp, "out"), Work: filepath.Join(tmp, "work")}
+	if err := errors.Join(os.Mkdir(r.Out, 0o700), os.Mkdir(r.Work, 0o700)); err != nil {
+		return nil, err
+	}
+	r.Files, err = l.sources(abs, skip)
+	if err != nil {
+		return nil, err
+	}
+	x, err := r.make(a, l)
+	if err != nil {
+		return nil, err
+	}
+	if k.seen != nil {
+		k.seen(r)
+	}
+	if k.timed != nil {
+		k.timed(x.took)
+	}
+	t, err := build(x.Program, x.events, hide)
+	if err != nil {
+		return nil, fmt.Errorf("the recording of the %s adapter: %w", a.name(), err)
 	}
 	if at != nil {
-		must(t.focus(at))
+		if err := t.focus(at); err != nil {
+			return nil, err
+		}
 	}
 	t.renumber()
 	t.Version, t.Root, t.Date, t.Title, t.Git = version, abs, time.Now().Format("2006-01-02 15:04"), k.title, k.git
@@ -246,9 +325,7 @@ func capture(k take) *Trace {
 	if t.Title == "" {
 		t.Title = k.run
 	}
-	if t.Test, t.Why = outcome(tmp); hide != nil {
-		t.Why = "" // what a test prints has no names to go by
-	}
+	t.Test, t.Why = x.test, x.why
 	if t.Why == "" && t.Test == "failed" {
 		for _, n := range t.Nodes { // what left a call from outside
 			if n.Up < 0 && n.Threw != "" {
@@ -257,10 +334,13 @@ func capture(k take) *Trace {
 			}
 		}
 	}
-	t.verify(cov)
+	t.verify(x.coverage)
 	t.trim()
-	return t
+	taken(t)
+	return t, nil
 }
+
+var taken = func(*Trace) {} // the tests look at every recording that they make
 
 func seconds(d time.Duration) int {
 	if d < 0 || d > 0 && d < time.Second {
@@ -294,6 +374,9 @@ For an agent that explains the trace:
 To review code, with findings that were run:
   codetrace review             list the findings, or -h for all it can do
 
+For who adds a language:
+  codetrace adapter test DIR   record a project and compare it with what its comments say
+
 The build file tells the language, -lang names another one.
 All but record take -t FILE (default trace.json). Add -h to any command for its options.
 `
@@ -323,6 +406,8 @@ func main() {
 		show(a)
 	case "review":
 		review(a)
+	case "adapter":
+		adapterCommand(a)
 	case "annotate":
 		annotate(a)
 	case "notes":
@@ -436,6 +521,7 @@ func (t *Trace) trim() {
 			d.File, d.Line = "", 0
 		}
 	}
+	t.known = nil
 }
 
 // renumber gives calls the IDs they have in reading order. A goroutine counts from its go

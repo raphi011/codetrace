@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 // ktLang is what Kotlin would say of itself, for programs that only exist here.
@@ -28,7 +30,7 @@ func kt(src string, fns []Fn, segs [][5]int) *Program {
 		p.Fns[i].File, p.Fns[i].Pkg = "k.kt", "p"
 	}
 	for _, s := range segs {
-		p.Segs = append(p.Segs, Seg{s[0], [2]int{s[1], s[2]}, [2]int{s[3], s[4]}})
+		p.Segs = append(p.Segs, Seg{Fn: s[0], A: [2]int{s[1], s[2]}, B: [2]int{s[3], s[4]}})
 	}
 	return p
 }
@@ -37,7 +39,6 @@ func kt(src string, fns []Fn, segs [][5]int) *Program {
 func played(t *testing.T, p *Program, cov *Coverage, es ...event) *Trace {
 	t.Helper()
 	d := t.TempDir()
-	must(writeJSON(d, "program.json", p))
 	var s strings.Builder
 	for i, e := range es {
 		e.Q = i + 1
@@ -47,22 +48,29 @@ func played(t *testing.T, p *Program, cov *Coverage, es ...event) *Trace {
 		b, _ := json.Marshal(e)
 		s.WriteString(strings.ToLower(string(b[:1])) + string(b[1:]) + "\n")
 	}
-	must(os.WriteFile(filepath.Join(d, "events.ndjson"), []byte(s.String()), 0o600))
-	if cov != nil {
-		must(writeJSON(d, "coverage.json", cov))
-	}
-	q, got, c, err := load(d)
+	tr, err := replay(d, p, cov, s.String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := build(q, got, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr.renumber()
-	tr.verify(c)
 	tr.Version, tr.Title = version, "played"
 	return tr
+}
+
+// replay builds the trace of a log.
+func replay(dir string, p *Program, cov *Coverage, log string) (*Trace, error) {
+	q := *p
+	x := &recording{Program: &q, coverage: cov}
+	must(errors.Join(os.Mkdir(filepath.Join(dir, "events"), 0o700), os.WriteFile(filepath.Join(dir, "events", "1.ndjson"), []byte(log), 0o600)))
+	if err := x.check(Request{Out: dir, Calls: callLimit}); err != nil {
+		return nil, err
+	}
+	tr, err := build(x.Program, x.events, nil)
+	if err != nil {
+		return nil, err
+	}
+	tr.renumber()
+	tr.verify(cov)
+	return tr, nil
 }
 
 func lines(tr *Trace, i int, ls ...int) (s string) {
@@ -87,24 +95,13 @@ func TestTexts(t *testing.T) {
 		{Name: "f", Line: 1, Body: 1, End: 3, Params: []string{"x"}, Seg: 0},
 		{Name: "g", Line: 4, Body: 4, End: 6, Params: []string{"x"}, Seg: 1},
 	}, [][5]int{{0, 1, 18, 3, 1}, {1, 4, 18, 6, 1}})
-	p.Silent, p.Notes = []int{1}, []string{"g was left out."}
+	p.Notes = []string{"g was left out."}
 	cov := &Coverage{Tool: "cov", Blocks: []Block{{File: "k.kt", Line: 2, Hits: 1}, {File: "k.kt", Line: 5, Hits: 1}}}
-	run := func(log string) (*Trace, error) {
-		d := t.TempDir()
-		must(errors.Join(writeJSON(d, "program.json", p), writeJSON(d, "coverage.json", cov), os.WriteFile(filepath.Join(d, "events.ndjson"), []byte(log), 0o600)))
-		q, es, c, err := load(d)
-		if err != nil {
-			return nil, err
-		}
-		tr, err := build(q, es, nil)
-		must(err)
-		tr.renumber()
-		tr.verify(c)
-		return tr, nil
-	}
+	run := func(log string) (*Trace, error) { return replay(t.TempDir(), p, cov, log) }
 	tr, err := run(`{"q":1,"g":1,"k":"t","id":7,"in":["\"long\""]}
 {"q":2,"g":1,"k":"e","id":0,"in":[7]}
 {"q":3,"g":1,"k":"x","id":0,"in":[7]}
+{"q":4,"k":"h","id":1}
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -116,12 +113,13 @@ func TestTexts(t *testing.T) {
 		t.Errorf("mismatches: %v", tr.Check.Mismatches)
 	}
 	has(t, strings.Join(tr.Check.gaps("", listed), " "), "g was left out.")
-	if _, err := run(`{"q":1,"g":1,"k":"e","id":0,"in":[7]}`); err == nil || !strings.Contains(err.Error(), "no text 7 before it") {
+	if _, err := run(`{"q":1,"g":1,"k":"e","id":0,"in":[7]}
+`); err == nil || !strings.Contains(err.Error(), "no text 7 before it") {
 		t.Errorf("an unknown text: %v", err)
 	}
 }
 
-// Whether the lines after a call that threw ran depends on what the caller did next.
+// Whether the lines after a call that threw ran is what the adapter says.
 func TestThrow(t *testing.T) {
 	prog := func() *Program {
 		return kt("fun main() {\n    assertThrows(X) { fail() }\n    after()\n    last()\n}\nfun fail() {\n    throw X()\n}\n",
@@ -135,13 +133,10 @@ func TestThrow(t *testing.T) {
 		name, want string
 		es         []event
 	}{
-		{"a value follows", "yes yes", []event{in, lib, threw, {K: "v", ID: 3, N: []string{"y"}, In: []string{"1"}}, out}},
-		{"a call follows", "yes yes", []event{in, call, threw, {K: "e", ID: 1, CS: []string{"k.kt:3"}}, {K: "x", ID: 1}, out}},
 		{"a library caught it", "yes yes", []event{in, lib, threw, out}},
-		{"goes on at the next line", "yes yes", []event{in, call, threw, {K: "c", ID: 3}, out}},
-		{"goes on further down", "yes no", []event{in, call, threw, {K: "c", ID: 4}, out}},
-		{"its own handler ran", "yes no", []event{in, lib, threw, {K: "b", ID: 2}, out}},
-		{"nothing tells", "yes no", []event{in, call, threw, out}},
+		{"goes on at the next line", "yes yes", []event{in, call, threw, {K: "j", ID: 2, To: 3}, out}},
+		{"goes on further down", "yes no", []event{in, call, threw, {K: "j", ID: 2, To: 4}, out}},
+		{"its own handler ran", "yes no", []event{in, lib, threw, {K: "j", ID: 2}, {K: "b", ID: 2}, out}},
 		{"it was cut short", "yes no", []event{in, lib, threw, {K: "x", CS: []string{"k.kt:2"}}}},
 		{"it threw as well", "yes no", []event{in, lib, threw, {K: "p", CS: []string{"k.kt:2"}}}},
 	} {
@@ -161,7 +156,7 @@ func async() *Program {
 	return kt(asyncSrc, []Fn{{Name: "main", Line: 1, Body: 1, End: 6}, {Name: "f", Line: 7, Body: 7, End: 10, Seg: 1}}, [][5]int{{0, 1, 19, 6, 1}, {1, 7, 16, 10, 1}})
 }
 
-// An async call that fails later throws where it is awaited, not where it was called.
+// An async call that fails later throws where it is awaited, and only there its caller is left.
 func TestReject(t *testing.T) {
 	start := []event{{K: "e"}, {K: "e", ID: 1, CS: []string{"k.kt:2"}}, {K: "s", ID: 1, Tok: 1}}
 	fail := []event{{K: "r", ID: 1, Tok: 1}, {K: "p", ID: 1, CS: []string{"k.kt:9"}}, {K: "r", Tok: 2}}
@@ -171,7 +166,7 @@ func TestReject(t *testing.T) {
 		es         [][]event
 	}{
 		{"caught", "yes yes yes", [][]event{start, {val(3), {K: "s", Tok: 2}}, fail, {val(5), {K: "x"}}}},
-		{"caught, with its place", "yes yes yes", [][]event{start, {{K: "s", Tok: 2, CS: []string{"k.kt:4"}}}, fail, {{K: "x"}}}},
+		{"caught, with its place", "yes yes yes", [][]event{start, {{K: "s", Tok: 2, CS: []string{"k.kt:4"}}}, fail, {{K: "j", ID: 4, To: 5}, {K: "x"}}}},
 		{"not caught", "yes yes no", [][]event{start, {{K: "s", Tok: 2, CS: []string{"k.kt:4"}}}, fail, {{K: "p", CS: []string{"k.kt:4"}}}}},
 		{"awaited at once", "no no no", [][]event{start, {{K: "s", Tok: 2}}, fail, {{K: "p", CS: []string{"k.kt:2"}}}}},
 	} {
@@ -215,6 +210,111 @@ func TestEarlyResume(t *testing.T) {
 }
 
 // A cancelled call has an end, and an open one isn't a difference from the coverage.
+// A chain that suspended can resume from the inside, each caller when what it awaits is done, or all at once from the outside.
+func TestResumeOrder(t *testing.T) {
+	p := kt("a\nb\nc\nd\n", []Fn{{Name: "out", Line: 1, Body: 1, End: 2, Seg: 0}, {Name: "in", Line: 3, Body: 3, End: 4, Seg: 1}}, [][5]int{{0, 1, 1, 3, 1}, {1, 3, 1, 5, 1}})
+	from := []event{{K: "e", ID: 0}, {K: "e", ID: 1, CS: []string{"k.kt:1"}}, {K: "s", ID: 1, Tok: 1, CS: []string{"k.kt:3"}}, {K: "s", ID: 0, Tok: 2, CS: []string{"k.kt:1"}}}
+	for name, es := range map[string][]event{
+		"inside":  {{K: "r", ID: 1, Tok: 1, G: 2}, {K: "x", ID: 1, G: 2}, {K: "r", ID: 0, Tok: 2, G: 2}, {K: "x", ID: 0, G: 2}},
+		"outside": {{K: "r", ID: 0, Tok: 2, G: 2}, {K: "r", ID: 1, Tok: 1, G: 2}, {K: "x", ID: 1, G: 2}, {K: "x", ID: 0, G: 2}},
+	} {
+		tr := played(t, p, nil, append(slices.Clone(from), es...)...)
+		if len(tr.Nodes) != 2 || tr.Nodes[1].Up != 0 || lines(tr, 0, 1, 2) != "yes yes" || lines(tr, 1, 3, 4) != "yes yes" {
+			t.Errorf("%s: %+v, %s, %s", name, tr.Nodes, lines(tr, 0, 1, 2), lines(tr, 1, 3, 4))
+		}
+	}
+}
+
+// What reading takes grows with the recording, not with its square, however often a call was left and went on.
+func TestWork(t *testing.T) {
+	work := func(rounds int) int64 {
+		p := kt(strings.Repeat("a\n", 8), []Fn{{Name: "f", Line: 1, Body: 1, End: 8, Seg: 0}}, [][5]int{{0, 1, 1, 9, 1}, {0, 3, 1, 7, 1}, {0, 5, 1, 7, 1}})
+		p.Loops = []Loop{{Fn: 0, Line: 2, Body: 2, End: 7, Seg: 1}}
+		es := []event{{K: "e", ID: 0}}
+		for range rounds {
+			es = append(es, event{K: "b", ID: 1}, event{K: "j", ID: 3}, event{K: "b", ID: 2})
+		}
+		tr := played(t, p, &Coverage{Tool: "t", Blocks: []Block{{File: "k.kt", Line: 3, Hits: 1}}}, append(es, event{K: "x", ID: 0})...)
+		if s := printed(t, func() { tr.print(0, 0, false) }); !strings.Contains(s, "round 1 of") {
+			t.Fatal(s)
+		}
+		return looks.Load()
+	}
+	looks.Store(0)
+	a := work(400)
+	looks.Store(0)
+	if b := work(1600); a == 0 || b > 6*a {
+		t.Errorf("400 rounds take %d steps, 1600 take %d", a, b)
+	}
+}
+
+// liar gives other source than there is.
+type liar struct {
+	adapter
+	lie func(*Program)
+}
+type lying struct {
+	session
+	lie func(*Program)
+}
+
+func (a liar) begin(r Request) (session, error) {
+	s, err := a.adapter.begin(r)
+	return lying{s, a.lie}, err
+}
+
+func (s lying) finish(check bool) (*Program, *Coverage, error) {
+	p, c, err := s.session.finish(check)
+	if err == nil {
+		s.lie(p)
+	}
+	return p, c, err
+}
+
+// The source that a reader sees is the one on disk, whatever an adapter says.
+func TestSource(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	defer func(a []adapter) { adapters = a }(adapters)
+	from := func(lie func(*Program)) (*Trace, error) {
+		adapters = []adapter{liar{golang{}, lie}}
+		return take{lang: "go", dir: "testdata/kit", run: "^TestKitFails$"}.trace()
+	}
+	tr, err := from(func(p *Program) { p.Files["kit.go"] = "a lie" })
+	must(err)
+	b, err := os.ReadFile("testdata/kit/kit.go")
+	must(err)
+	if tr.Files["kit.go"] != string(b) {
+		t.Errorf("it shows %q", cut(tr.Files["kit.go"], 100))
+	}
+	if _, err := from(func(p *Program) { p.Files["more.go"] = "a lie" }); err == nil || !strings.Contains(err.Error(), "more.go") {
+		t.Errorf("a file that the request doesn't have: %v", err)
+	}
+}
+
+// Python's marks for types are fields to the core, and stay apart from a list.
+func TestMarks(t *testing.T) {
+	p := kt("a\nb\n", []Fn{{Name: "f", Line: 1, Body: 1, End: 2, Seg: 0}}, [][5]int{{0, 1, 1, 3, 1}})
+	tr := played(t, p, nil, event{K: "e", ID: 0}, event{K: "v", ID: 2, N: []string{"a", "b"}, In: []string{"{tuple: [1, 2]}", "{set: [1, 2]}"}}, event{K: "x", ID: 0, Out: []string{"{tuple: [1, {set: [2]}]}"}})
+	for _, s := range []string{printed(t, func() { tr.print(0, 0, false) }), page(t, tr)} {
+		has(t, s, "{tuple: [1, 2]}", "{set: [1, 2]}", "{tuple: [1, {set: [2]}]}")
+	}
+}
+
+// What an adapter's language calls a test is one for the evidence too, and patterns only add to those built in.
+func TestTests(t *testing.T) {
+	l := Lang{Tests: []string{"checks/.*"}}
+	for f, want := range map[string]bool{"checks/a.toy": true, "a/checks/b.toy": true, "a/recheck/b.toy": false, "a_test.go": true, "a.toy": false} {
+		if l.tests(f) != want {
+			t.Errorf("%s: not %v", f, want)
+		}
+	}
+	if (Lang{Tests: []string{"("}}).check() == nil {
+		t.Error("a broken pattern is taken")
+	}
+}
+
 func TestDropped(t *testing.T) {
 	cov := &Coverage{Tool: "Cov", Blocks: []Block{{File: "k.kt", Line: 3, Hits: 1}, {File: "k.kt", Line: 8, Hits: 1}, {File: "k.kt", Line: 9}}}
 	es := []event{{K: "e"}, {K: "e", ID: 1, CS: []string{"k.kt:2"}}, {K: "s", ID: 1, Tok: 1, CS: []string{"k.kt:8"}}, {K: "x"}}
@@ -274,6 +374,9 @@ func TestLeftOut(t *testing.T) {
 
 // A loop without braces, whose last line is one of the round.
 func TestLastLine(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	p := kt("fun main() {\n    for (i in l)\n        work(i)\n    for (i in l)\n        end += i\n}\nfun work(n: Int) {\n}\n",
 		[]Fn{{Name: "main", Line: 1, Body: 1, End: 6}, {Name: "work", Line: 7, Body: 7, End: 8, Seg: 4, Params: []string{"n"}}},
 		[][5]int{{0, 1, 13, 6, 1}, {0, 3, 1, 4, 1}, {0, 4, 1, 6, 1}, {0, 5, 1, 6, 1}, {1, 7, 19, 8, 1}})
@@ -295,6 +398,130 @@ func TestLastLine(t *testing.T) {
 	b := make([]byte, 1<<16)
 	n, _ := r.Read(b)
 	has(t, string(b[:n]), "end += i    // end = 77")
+}
+
+// A last line that is code, as in Python, ran only if it did. One that closes the function always looks like it.
+func TestLastLineRan(t *testing.T) {
+	for end, want := range map[string]string{"    return 2": "no", "}": "yes"} {
+		p := kt("fun f(n)\n    if n\n        return 1\n"+end, []Fn{{Name: "f", Line: 1, Body: 1, End: 4, Params: []string{"n"}}}, [][5]int{{0, 1, 9, 4, 99}, {0, 3, 1, 4, 1}, {0, 4, 1, 4, 99}})
+		tr := played(t, p, nil, event{K: "e", In: []string{"1"}}, event{K: "b", ID: 1}, event{K: "x", Out: []string{"1"}})
+		if got := tr.status(0, 4, 0, 1<<30); got != want {
+			t.Errorf("%q: %s", end, got)
+		}
+		if s := page(t, tr); strings.Contains(s, "1 line didn't run") != (want == "no") {
+			t.Errorf("the page has it differently: %s", s)
+		}
+	}
+}
+
+var (
+	portableRes   = []string{".*secret.*", ".*pin|(.*code.*)", `\Wtoken`, `\btoken\b`, "^token$", "^.token$", "\\stoken", "\\dkey", "(?i)Token", "token|pass(word)?", "[[:alpha:]]+_key", "[^a-c]key", "k", "s\\Bt", "a{2,3}$", "(?m)^token$", "[^\\w-]x", "\\x41\\.b", "größe", "(ab){2}", "x{2,}", "(?:a|b){2,}c", "[a-z]+_[a-z]+$", "tokens?\\w*k", "^.$", "^[^a]{2}$", "x.y", "^$", "[]&|~-]"}
+	portableNames = []string{"étoken", "token", "token\n", "\ntoken", "\rtoken", "\xc2\xa0token", " token", "\xd9\xa3key", "3key", "TOKEN", "password", "api_key", "dkey", "\xe2\x84\xaaey", "ſt", "st", "tst", "aaa", "aaab", "-x", "a.b", "axb", "GRÖẞE", "GRÖSSE", "gröſſe", "größe", "abAB", "xx", "abc", "", "a|b", "a&", "😀x", "😀", "😀😀", "x😀y", "api_id", "tokensk"}
+)
+
+// What -redact takes means the same in every engine: here, and in what it is sent as to others.
+func TestPortable(t *testing.T) {
+	for _, r := range []string{"(\\w+\\s?)+-key$", "(a|aa)+k", "(a*)*k", "((ab?){2})", "(x|yz){3,}", "\\pLk", "(", "[a-😀]",
+		"\\w*\\w*\\w*-key", "a.*.*x", "a.*b.*c", "\\w+(_?)\\w+k", "(\\w*)([a-z]*)k", "a?a?a?a?k", "x{1,9}\\w{2,}k", "(a|b*)b*k"} {
+		if s, err := portable(r); err == nil {
+			t.Errorf("%q is accepted as %s", r, s)
+		}
+	}
+	res, names := portableRes, portableNames
+	var want, sent []string
+	for _, r := range res {
+		p, err := portable(r)
+		must(err)
+		sent = append(sent, p)
+		g, s := regexp.MustCompile("(?i)"+r), ""
+		for _, n := range names {
+			s += map[bool]string{true: "1", false: "0"}[g.MatchString(n)]
+		}
+		want = append(want, s)
+	}
+	in, _ := json.Marshal([][]string{sent, names})
+	for tool, code := range map[string]string{
+		// As in .NET, a sign above U+FFFF would be two there.
+		"node":    `const [r, n] = JSON.parse(process.argv[1]); console.log(r.map((x) => n.map((s) => +new RegExp(x).test(s.replace(/[\ud800-\udbff][\udc00-\udfff]/g, '\ufffd'))).join('')).join('\n'))`,
+		"python3": "import json, re, sys\nr, n = json.loads(sys.argv[1])\nprint('\\n'.join(''.join(str(int(bool(re.search(x, s)))) for s in n) for x in r))",
+	} {
+		at, err := exec.LookPath(tool)
+		if err != nil {
+			t.Logf("no %s", tool)
+			continue
+		}
+		b, err := exec.Command(at, map[string]string{"node": "-e", "python3": "-c"}[tool], code, string(in)).Output()
+		if err != nil {
+			t.Fatal(tool, err)
+		}
+		for i, s := range strings.Fields(string(b)) {
+			if s != want[i] {
+				t.Errorf("%s: %s, sent as %s, finds %s of %q, not %s", tool, res[i], sent[i], s, names, want[i])
+			}
+		}
+	}
+}
+
+// An adapter's own patterns only add to what a proof may not bring, and all built-in ones count for every language.
+func TestAllows(t *testing.T) {
+	l := Language{BuildFiles: []string{"toy\\.build"}, TestFiles: []string{"checks/.*"}}
+	for file, fix := range map[string][2]bool{"a/toy.build": {true, false}, "x/checks/a.toy": {false, true}, "a.toy": {}} {
+		if add, change := l.allows([]Change{{File: file}}) != nil, l.allows([]Change{{File: file, Fix: true}}) != nil; add != fix[0] || change != fix[1] {
+			t.Errorf("%s: refused %v as a test, %v as a fix", file, add, change)
+		}
+	}
+	for _, f := range []string{"go.mod", "a/pom.xml", "core/build.gradle.kts", "package.json", "Cargo.toml", "pyproject.toml", "a.csproj", "pytest.ini", "tox.ini", "setup.cfg", "a/conftest.py", "lib/x.pth", "sitecustomize.py", "go.work", "vendor/a/a.go", "a/x.syso", "init.gradle", "buildSrc/src/main/java/A.java",
+		"gradle.properties", ".mvn/extensions.xml", "gradle/my.versions.toml", "src/test/resources/junit-platform.properties", "src/test/resources/META-INF/services/org.junit.X"} {
+		if !buildFile().MatchString(f) {
+			t.Errorf("%s isn't a build file", f)
+		}
+	}
+	for _, f := range []string{"a_test.go", "src/test/java/A.java", "CartTest.kt", "tests/a.py", "test_a.py", "a.spec.ts", "testdata/a.json", "conftest.py", "pytest.ini", "src/testFixtures/java/A.java", "src/integrationTest/kotlin/A.kt", "app/TestCart.java", "CartTestCase.java", "__snapshots__/a.snap"} {
+		if !testFile().MatchString(f) {
+			t.Errorf("%s isn't a test", f)
+		}
+	}
+	if (Language{Lang: Lang{ID: "x", Name: "X", PkgSep: ".", Task: "t", Panicked: "p"}, BuildFiles: []string{"("}}).check() == nil {
+		t.Error("a broken pattern is accepted")
+	}
+}
+
+// MSBuild takes a project by any name, so what is in a file counts, too. A program's own patterns only refuse more.
+func TestBuildTexts(t *testing.T) {
+	const p = "<Project Sdk=\"x\">"
+	wide := func(s string, order binary.AppendByteOrder) (b []byte) {
+		for _, r := range utf16.Encode([]rune(s)) {
+			b = order.AppendUint16(b, r)
+		}
+		return
+	}
+	s, bom := &snapshot{root: t.TempDir()}, string(rune(0xfeff))
+	for data, want := range map[string]bool{p: true, bom + "\n " + p: true, "<?xml version=\"1.0\"?>\n<!-- <a> -->\n<!---->" + p: true, "<m:Project xmlns:m=\"x\"/>": true, "<!DOCTYPE a [<!ENTITY b \"]>\">]>" + p: true,
+		string(wide(bom+p, binary.LittleEndian)): true, string(wide(bom+"<!-- "+string(rune(0x2d2d))+"> -->"+p, binary.BigEndian)): true, string(wide(p, binary.LittleEndian)): true,
+		"": false, "x": false, "<Projects>": false, "<a>" + p + "</a>": false, "<!-- " + p + " -->": false, "class A { string s = \"" + p + "\"; }": false} {
+		if err := s.fit([]Change{{File: "a.txt", Data: []byte(data)}}); (err != nil) != want || want && !strings.Contains(err.Error(), "decides which code is built") {
+			t.Errorf("%q: %v", data, err)
+		}
+	}
+	l := Language{BuildTexts: []string{"^build with "}}
+	for data, want := range map[string]bool{"build with x": true, "x": false} {
+		if (l.allows([]Change{{File: "a.txt", Data: []byte(data)}}) != nil) != want || l.allows([]Change{{File: "a.txt", Data: []byte(data), Fix: true}}) != nil {
+			t.Errorf("%q: not %v", data, want)
+		}
+	}
+}
+
+// Generated files that only their names tell.
+func TestMadeFiles(t *testing.T) {
+	d := t.TempDir()
+	for _, f := range []string{"a.go", "a.g.go", "B.G.go"} {
+		must(os.WriteFile(filepath.Join(d, f), []byte("package a\n"), 0o600))
+	}
+	l := goLanguage
+	l.MadeFiles = []string{"[^/]*\\.g\\.go"}
+	if files, err := l.sources(d, nil); err != nil || fmt.Sprint(files) != "[a.go]" {
+		t.Error(files, err)
+	}
 }
 
 // Values of types without a package.
@@ -377,6 +604,9 @@ func call(t *testing.T, tr *Trace, name string) int {
 
 // Several test binaries, each with the init code of what it imports.
 func TestPackages(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	for run, names := range map[string]string{"TestA": "base.build a.A base.Add", "TestBoth": "base.build a.A base.Add base.build b.B base.Add"} {
 		tr := recorded(t, "-dir", "testdata/multi", "-run", run)
 		var got []string
@@ -391,6 +621,9 @@ func TestPackages(t *testing.T) {
 
 // A directory below go.mod, a panic that fmt catches, one that recover does, and //line.
 func TestEdge(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	for _, flags := range []string{"", "-trimpath"} {
 		t.Setenv("GOFLAGS", flags)
 		tr := recorded(t, "-dir", "testdata/multi/edge", "-run", "TestEdge")
@@ -423,8 +656,16 @@ func TestRedact(t *testing.T) {
 	dir, err := filepath.Abs("testdata/multi")
 	must(err)
 	out := t.TempDir()
-	must(golang{}.record(Request{Format: format, Dir: dir, Pkg: "./edge", Run: "TestEdge", Redact: "^(token|pin)$", Out: out}))
-	b, err := os.ReadFile(filepath.Join(out, "events.ndjson"))
+	r := Request{Dir: dir, Files: []string{"edge/edge.go", "edge/edge_test.go"}, Pkg: "./edge", Run: "TestEdge", Calls: callLimit, Out: out, Work: t.TempDir()}
+	r, err = r.hiding("^(token|pin)$")
+	must(err)
+	_, err = r.make(golang{}, goLanguage)
+	must(err)
+	logs, _ := filepath.Glob(filepath.Join(out, "events/*"))
+	if len(logs) != 1 {
+		t.Fatal(logs)
+	}
+	b, err := os.ReadFile(logs[0])
 	must(err)
 	if s := regexp.MustCompile("s3cret-[a-z]*").FindAllString(string(b), -1); s != nil || !strings.Contains(string(b), redacted) {
 		t.Errorf("events.ndjson has %v", s)
@@ -433,6 +674,9 @@ func TestRedact(t *testing.T) {
 
 // Nor does what a function gives or panics with whose own name matches, also not under the name that the caller gives it.
 func TestRedactFunctions(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	dir, err := filepath.Abs("testdata/multi")
 	must(err)
 	for _, run := range []string{"TestHush", "TestHushFails", "TestHushDies"} {
@@ -440,7 +684,12 @@ func TestRedactFunctions(t *testing.T) {
 		said := printed(t, func() {
 			defer func(was *os.File) { os.Stderr = was }(os.Stderr)
 			os.Stderr = os.Stdout
-			must(golang{}.record(Request{Format: format, Dir: dir, Pkg: "./hush", Run: "^" + run + "$", Redact: "token", Out: out}))
+			files, err := goLanguage.sources(dir, nil)
+			must(err)
+			r, err := Request{Dir: dir, Files: files, Pkg: "./hush", Run: "^" + run + "$", Calls: callLimit, Out: out, Work: t.TempDir()}.hiding("token")
+			must(err)
+			_, err = r.make(golang{}, goLanguage)
+			must(err)
 		})
 		clean := func(what, s string) {
 			if x := regexp.MustCompile("HUNTER[-a-z!]*").FindAllString(s, -1); x != nil {
@@ -448,12 +697,14 @@ func TestRedactFunctions(t *testing.T) {
 			}
 		}
 		clean("the output", said)
-		fs, err := os.ReadDir(out)
-		must(err)
-		for _, f := range fs {
-			b, err := os.ReadFile(filepath.Join(out, f.Name()))
+		logs, _ := filepath.Glob(filepath.Join(out, "events/*"))
+		if logs == nil {
+			t.Error("no events")
+		}
+		for _, f := range logs {
+			b, err := os.ReadFile(f)
 			must(err)
-			clean(f.Name(), string(b))
+			clean(f, string(b))
 		}
 	}
 	tr := recorded(t, "-dir", dir, "-pkg", "./hush", "-run", "^TestHush$", "-redact", "token")
@@ -472,6 +723,9 @@ func TestRedactFunctions(t *testing.T) {
 
 // However codetrace ends, it leaves nothing behind.
 func TestCleanup(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	bin := filepath.Join(t.TempDir(), "codetrace")
 	if b, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%s", b)
@@ -490,7 +744,7 @@ func TestCleanup(t *testing.T) {
 		"redact":    {[]string{"-run", "TestA", "-redact", "("}, "missing closing"},
 		"lang":      {[]string{"-run", "TestA", "-lang", "zzz"}, "isn't built in"},
 		"no test":   {[]string{"-run", "TestZZZ"}, "no test matches"},
-		"no output": {[]string{"-run", "TestA", "-lang", "lazy"}, "lazy adapter: it ended well, but left no program.json"},
+		"no output": {[]string{"-run", "TestA", "-lang", "lazy"}, "lazy adapter: it ended well, but left no language.json"},
 	} {
 		tmp, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
 		c := exec.Command(bin, append([]string{"record", "-dir", "testdata/multi", "-o", filepath.Join(t.TempDir(), "t.json")}, x.args...)...)

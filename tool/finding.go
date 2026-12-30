@@ -259,7 +259,7 @@ func (f *Finding) happened(b *Trace) error {
 	byTest := n.Up < 0
 	if !byTest {
 		file := b.Fns[b.Nodes[n.Up].Fn].File
-		byTest = p.added(file) || testFile.MatchString(file)
+		byTest = p.added(file) || b.Lang.tests(file)
 	}
 	if v, ok := within(fn.Params, n.In, e.Name); byTest && e.Check == "" && !result(e.Name) && ok && equal(v, string(e.Value), false) {
 		return fmt.Errorf("%s is what the test passed itself. Show what the code made of it", e.Name)
@@ -274,7 +274,7 @@ func (p *Proof) own(file string, t *Trace) error {
 	switch {
 	case p.added(file):
 		return fmt.Errorf("%s was added for the proof. Show what the repository's own code did", file)
-	case testFile.MatchString(file):
+	case t.Lang.tests(file):
 		return fmt.Errorf("%s is a test. Show what the code did", file)
 	}
 	if _, ok := p.Files[p.name(t.Root, file)]; !ok && !slices.ContainsFunc(p.Changes, func(c Change) bool { return c.Fix && c.File == file }) {

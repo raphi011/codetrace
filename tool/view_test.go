@@ -68,9 +68,19 @@ var bundle struct {
 func TestMain(m *testing.M) {
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	var lost []string
+	taken = func(tr *Trace) {
+		if s := loses(tr); s != "" {
+			lost = append(lost, s)
+		}
+	}
 	code := m.Run()
-	if bundle.dir != "" {
-		os.RemoveAll(bundle.dir)
+	if lost != nil {
+		fmt.Println("a recording says something else once it was saved:\n" + strings.Join(few(lost), "\n"))
+		code = 1
+	}
+	if ownDir != "" {
+		os.RemoveAll(ownDir)
 	}
 	os.Exit(code)
 }
@@ -99,14 +109,15 @@ func pageOf(t *testing.T, data any, edit *Editing, args ...string) string {
 		t.Skip("run pnpm install in viewer to test the page")
 	}
 	bundle.Do(func() {
-		if bundle.dir, err = os.MkdirTemp("", "codetrace-page"); err != nil {
+		if bundle.dir, err = shared("page", func(dir string) error {
+			cmd := exec.Command(node, "node_modules/vite/bin/vite.js", "build", "--config", "test/vite.config.ts", "--outDir", dir)
+			cmd.Dir = "viewer"
+			if b, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("%v\n%s", err, b)
+			}
+			return nil
+		}); err != nil {
 			bundle.err = err.Error()
-			return
-		}
-		cmd := exec.Command(node, "node_modules/vite/bin/vite.js", "build", "--config", "test/vite.config.ts", "--outDir", bundle.dir)
-		cmd.Dir = "viewer"
-		if b, err := cmd.CombinedOutput(); err != nil {
-			bundle.err = fmt.Sprintf("%v\n%s", err, b)
 		}
 	})
 	if bundle.err != "" {
@@ -139,6 +150,9 @@ func dataIn(t *testing.T, page string) string {
 // Every click has its address, back and forward lead through them, and an address that says nothing
 // about this trace is the first page.
 func TestPlaces(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	tr := recorded(t, "-dir", "../shop", "-run", "TestCreateOrder", "-pkg", "./api")
 	tr.Notes.Story = []Step{{Title: "A", Text: "a", Show: []Show{{Call: 4, From: tr.Fns[tr.Nodes[4].Fn].Line, To: tr.Fns[tr.Nodes[4].Fn].Line}}}, {Title: "B", Text: "b", Show: []Show{{Call: 7, From: tr.Fns[tr.Nodes[7].Fn].Line, To: tr.Fns[tr.Nodes[7].Fn].Line}}}}
 	tr.Files["stock/stock.go"] += "\n"

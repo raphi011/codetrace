@@ -26,11 +26,11 @@ export interface Fn { name: string; pkg: string; file: string; line: number; bod
 export interface Seg { fn: number; a: [number, number]; b: [number, number] }
 /** `shuts`: its last line only closes it. */
 export interface Loop { fn: number; line: number; body: number; end: number; seg: number; shuts?: boolean }
-export interface Def { sig: string; name?: string; file?: string; line?: number; url?: string }
+export interface Def { /** type, func, field, const, var, param or package */ kind?: string; sig: string; name?: string; file?: string; line?: number; url?: string }
 export interface Val { q: number; line: number; n: string[]; v: string[] }
 export interface Call {
   fn: number; up: number; at: number; from: number; to: number; g: number; line?: number; via?: string; go?: boolean; bg?: boolean; main?: boolean;
-  in: string[]; out: string[]; post: string[]; panic?: number; threw?: string; open?: boolean; dropped?: boolean; waits?: unknown[]; /** Of each time that a segment started at `q` and was left early: after which line, and where it went on. */ stops?: [q: number, line: number, back: number][]; segs: [number, number][]; vals: Val[];
+  in: string[]; out: string[]; post: string[]; panic?: number; threw?: string; open?: boolean; dropped?: boolean; waits?: unknown[]; /** Of each time that a segment started at `q` and was left early: after which line, and where it went on, or 0, or -1 if nothing tells. */ stops?: [q: number, line: number, back: number][]; segs: [number, number][]; vals: Val[];
   /** Calls that were counted, not recorded. */
   rest?: Rest[];
 }
@@ -46,7 +46,7 @@ export interface Syntax {
   keywords: string[]; line?: string[]; block?: [string, string][]; nested?: boolean; regex?: boolean;
   strings?: { open: string; close: string; escape?: boolean; lines?: boolean; char?: boolean; holes?: [string, string][] }[];
 }
-export interface Lang { id: string; name: string; pkgSep: string; task: string; panicked: string; syntax: Record<string, Syntax> }
+export interface Lang { id: string; name: string; pkgSep: string; task: string; panicked: string; /** Its words for no value. */ nothing?: string[]; syntax: Record<string, Syntax> }
 /** What an independent tool says of the recording, and what it can't say. */
 export interface Verdict { is: 'good' | 'part' | 'none' | 'bad'; short: string; name: string; tip: string; list: string[]; more: string[] }
 export interface Trace {
@@ -56,8 +56,8 @@ export interface Trace {
   files: Record<string, string>; refs: Record<string, [number, number, number, number][]>; defs: Def[]; fns: Fn[]; segs: Seg[]; loops: Loop[]; nodes: Call[]; rest?: Rest[];
   notes?: Partial<Notes> & Record<string, unknown>;
   // What codetrace makes of it for the page, see ../../../page.go.
-  /** Of the functions, as notes have them. */ names: string[];
-  /** For each line of a file: the innermost segment that it starts in, or -1, and how deep it's indented. */ blocks: Record<string, number[]>; levels: Record<string, number[]>;
+  /** Of the functions, as notes have them. */ names: string[]; /** Whether a function's last line only closes it. */ shuts: boolean[];
+  /** For each line of a file: the segments that tell whether it ran, and -2 less one without which it didn't, if it can run without theirs, and how deep it's indented. */ asks: Record<string, (number[] | null)[]>; levels: Record<string, number[]>;
   /** Files that this machine doesn't have like this. */ disk?: Record<string, 'changed' | 'gone'>;
   /** Calls that took the path of an earlier one, and functions that the notes hide. */ same: number[]; hides: number[];
   said: Verdict;

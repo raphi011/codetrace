@@ -31,6 +31,9 @@ func foreign(t *testing.T, file string, change func(first map[string]any)) strin
 
 // Only what this machine ran is told as measured. A file can't claim it, and an edit loses it.
 func TestForeignReview(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	mine, r := reviewed(t)
 	cache := os.Getenv("CODETRACE_CACHE")
 	for _, f := range r.Findings {
@@ -86,6 +89,9 @@ func TestForeignReview(t *testing.T) {
 
 // What a change shows is what verify would run, whatever the file says about it.
 func TestShownIsRun(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	mine, _ := reviewed(t)
 	t.Setenv("CODETRACE_CACHE", filepath.Join(t.TempDir(), "functions.json"))
 	evil := []byte("package orders\n\nimport \"os\"\n\nfunc init() { os.Remove(\"x\") }\n")
@@ -160,6 +166,9 @@ func TestAsks(t *testing.T) {
 
 // A small file can't fill the memory, and a review can't make codetrace read what isn't the code.
 func TestHugeReview(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	t.Setenv("CODETRACE_CACHE", filepath.Join(t.TempDir(), "functions.json"))
 	b := &bytes.Buffer{}
 	z := gzip.NewWriter(b)
@@ -213,6 +222,9 @@ func TestHugeReview(t *testing.T) {
 
 // No text of a review can start a line that codetrace would have written, or change the terminal.
 func TestSlyText(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	file, r := reviewed(t)
 	b, err := json.Marshal(r.find("stock-leak").Claims)
 	must(err)

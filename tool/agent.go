@@ -329,25 +329,70 @@ func within(names, vals []string, name string) (string, bool) {
 
 func before(a, b [2]int) bool { return a[0] < b[0] || a[0] == b[0] && a[1] < b[1] }
 
-// status says whether a line of call i ran between two events: yes, no, or lit for the code of an inner function.
+// status says whether a line of call i ran between two events: yes, no, unknown, or lit for the code of an inner function.
 func (t *Trace) status(i, line, lo, hi int) string {
 	n := &t.Nodes[i]
 	f := t.Fns[n.Fn]
-	src := strings.Split(t.Files[f.File], "\n")[line-1]
-	best := t.innermost(t.segsOf(f.File), [2]int{line, indent(src) + 1})
-	if line == f.Line || line == f.End || best < 0 {
+	l := t.lines(f.File)
+	asks := l.asks[line-1]
+	if line == f.Line || line == f.End && t.closes(f.File, l.raw[line-1]) || len(asks) == 0 {
 		return "yes"
 	}
-	if g := t.Fns[t.Segs[best].Fn]; t.Segs[best].Fn != n.Fn {
-		if g.Line >= f.Line && g.End <= f.End {
-			return "lit"
+	how, whole, own := "", "", false // of the parts in this round, and of those that the round is a part of
+	for _, s := range asks {
+		blind := s < 0
+		if blind {
+			s = -2 - s
 		}
-		return "yes"
+		if t.Segs[s].Fn != n.Fn {
+			continue
+		}
+		own = true
+		to, from := &how, lo
+		if t.around(i, s, lo) {
+			to, from = &whole, n.From
+		}
+		is := t.ran(i, s, line, from, hi)
+		if blind && is == "yes" {
+			is = "unknown"
+		}
+		if *to == "" || is == "yes" || is == "unknown" && *to == "no" {
+			*to = is
+		}
 	}
-	if t.ran(i, best, line, lo, hi) {
-		return "yes"
+	if g := t.Fns[t.Segs[max(asks[0], -2-asks[0])].Fn]; !own && g.Line >= f.Line && g.End <= f.End {
+		return "lit"
 	}
-	return "no"
+	return cmp.Or(how, whole, "yes")
+}
+
+// unsure tells why it isn't known whether a line of call i ran.
+func (t *Trace) unsure(i, line int) string {
+	if slices.ContainsFunc(t.lines(t.Fns[t.Nodes[i].Fn].File).asks[line-1], func(s int) bool { return s < -1 }) {
+		return "the compiled code doesn't tell"
+	}
+	if !t.Nodes[i].Open {
+		return "the recording doesn't tell"
+	}
+	return "the call never ended, and nothing tells how far it got"
+}
+
+// around tells whether a segment has the loop in it that has a round from lo on. It started before all of them,
+// as the head of a loop that is an expression does: [x for x in xs]. The same goes for a part of the head of any other.
+func (t *Trace) around(i, seg, lo int) bool {
+	n := t.Nodes[i]
+	k, ok := slices.BinarySearchFunc(n.Segs, lo, func(s [2]int, q int) int { return s[1] - q })
+	if !ok || lo == n.From || n.Segs[k][0] == seg {
+		return false
+	}
+	in, s := t.Segs[n.Segs[k][0]], t.Segs[seg]
+	return !before(in.A, s.A) && !before(s.B, in.B) || slices.ContainsFunc(t.Loops, func(l Loop) bool { return l.Seg == n.Segs[k][0] && t.heads(l, seg) })
+}
+
+// heads tells whether a segment is a part of what a loop asks before each round.
+func (t *Trace) heads(l Loop, seg int) bool {
+	s := t.Segs[seg]
+	return s.Fn == l.Fn && s.A[0] >= l.Line && !before(t.Segs[l.Seg].A, s.B)
 }
 
 // loopAt is the loop that starts at a line, or -1. Of several there the outermost has the others in its rounds.
@@ -364,19 +409,24 @@ func (t *Trace) rounds(i int, l Loop, lo, hi int) (h []int) {
 	return
 }
 
-// roundOf returns the round of the innermost loop around a line in which event q happened.
-func (t *Trace) roundOf(i, line, q int) int {
-	n, best := t.Nodes[i], -1
+// loopOf is the innermost loop around a line of call i, or -1.
+func (t *Trace) loopOf(i, line int) int {
+	best := -1
 	for k, l := range t.Loops {
-		if l.Fn == n.Fn && line >= l.Line && line <= l.End && (best < 0 || l.Line > t.Loops[best].Line) {
+		if l.Fn == t.Nodes[i].Fn && line >= l.Line && line <= l.End && (best < 0 || l.Line > t.Loops[best].Line) {
 			best = k
 		}
 	}
-	if best < 0 {
+	return best
+}
+
+// roundOf returns the round of the innermost loop around a line in which event q happened.
+func (t *Trace) roundOf(i, line, q int) int {
+	n, l, r := t.Nodes[i], t.loopOf(i, line), 0
+	if l < 0 {
 		return 0
 	}
-	r := 0
-	for _, h := range t.rounds(i, t.Loops[best], n.From, n.To+1) {
+	for _, h := range t.rounds(i, t.Loops[l], n.From, n.To+1) {
 		if h <= q {
 			r++
 		}
@@ -697,10 +747,7 @@ func (t *Trace) print(i, pick int, full bool) {
 				for e < b && (strings.TrimSpace(raw[e]) == "" || t.status(i, e+1, lo, hi) == st) {
 					e++
 				}
-				w := "didn't run"
-				if st == "lit" {
-					w = "belongs to an inner function"
-				}
+				w := map[string]string{"no": "didn't run", "lit": "belongs to an inner function", "unknown": "may have run: " + t.unsure(i, l)}[st]
 				if l == e {
 					fmt.Printf("         [line %d %s]\n", l, w)
 				} else {
@@ -880,6 +927,47 @@ func norm(s string) string {
 	return s
 }
 
+var special = regexp.MustCompile(`^(?:return(?:[.\[]|$)|threw(?:[.\[]|$)|after )`) // names of what isn't a variable
+
+// fits tells whether evidence has what its check asks for, and nothing that this wouldn't look at.
+func (e *Ev) fits(threw bool) error {
+	kind, needs, may := e.Check, "", ""
+	switch e.Check {
+	case "ran", "not_run":
+		needs, may = "line", "round"
+	case "rounds":
+		needs, may = "line", "value"
+	case "calls":
+		needs, may = "fn", "value"
+	case "panicked":
+		may = "line"
+	case "returned":
+	case "", "value":
+		kind, needs, may = "a value", "name value", "line round"
+		if m := special.FindString(e.Name); m != "" && (threw || !strings.HasPrefix(m, "threw")) {
+			kind, may = strings.Trim(m, " .["), ""
+		}
+	default:
+		return fmt.Errorf("unknown check %q", e.Check)
+	}
+	for _, k := range []struct {
+		name string
+		has  bool
+	}{{"line", e.Line != 0}, {"name", e.Name != ""}, {"value", e.Value != ""}, {"fn", e.Fn != ""}, {"round", e.Round != 0}} {
+		need := slices.Contains(strings.Fields(needs), k.name)
+		if need && !k.has && k.name != "name" && k.name != "value" {
+			return fmt.Errorf("the check %s needs %s", kind, k.name)
+		}
+		if k.has && !need && !slices.Contains(strings.Fields(may), k.name) {
+			return fmt.Errorf("%s says nothing for %s: leave it out", k.name, kind)
+		}
+	}
+	if e.Round < 0 || e.Round > 0 && e.Line == 0 {
+		return fmt.Errorf("round counts from 1, and is of the loop around a line: give that, too")
+	}
+	return nil
+}
+
 // prove checks one piece of evidence against the recording and fills in the recorded value.
 func (t *Trace) prove(e *Ev) error {
 	if e.In != "" {
@@ -915,14 +1003,36 @@ func (t *Trace) prove(e *Ev) error {
 		e.Value = text(got)
 		return nil
 	}
+	if err := e.fits(n.Threw != ""); err != nil {
+		return err
+	}
 	switch e.Check {
 	case "ran", "not_run":
 		if err := inside(); err != nil {
 			return err
 		}
-		st := t.status(e.Call, e.Line, n.From, n.To+1)
+		if !t.lines(f.File).code[e.Line-1] {
+			return fmt.Errorf("line %d has no code of its own, so nothing tells whether it ran: take one that has", e.Line)
+		}
+		lo, hi := n.From, n.To+1
+		if e.Round > 0 {
+			l := t.loopOf(e.Call, e.Line)
+			if l < 0 || t.Loops[l].Line == e.Line || slices.ContainsFunc(t.lines(f.File).asks[e.Line-1], func(s int) bool { return t.heads(t.Loops[l], max(s, -2-s)) }) {
+				return fmt.Errorf("line %d isn't in the body of a loop, so it has no round %d", e.Line, e.Round)
+			}
+			rs := append(t.rounds(e.Call, t.Loops[l], lo, hi), hi)
+			if e.Round >= len(rs) {
+				return fmt.Errorf("the loop at line %d had %s in %s, not %d", t.Loops[l].Line, count(len(rs)-1, "round", "rounds"), where, e.Round)
+			}
+			lo, hi = rs[e.Round-1], rs[e.Round]
+			where += fmt.Sprintf(", round %d", e.Round)
+		}
+		st := t.status(e.Call, e.Line, lo, hi)
 		if st == "lit" {
 			return fmt.Errorf("line %d belongs to an inner function, check its own call instead", e.Line)
+		}
+		if st == "unknown" {
+			return fmt.Errorf("line %d of %s may have run or not: %s", e.Line, where, t.unsure(e.Call, e.Line))
 		}
 		if (st == "yes") != (e.Check == "ran") {
 			return fmt.Errorf("line %d of %s: ran = %s", e.Line, where, st)
@@ -931,6 +1041,9 @@ func (t *Trace) prove(e *Ev) error {
 	case "panicked":
 		if n.Panic == 0 {
 			return fmt.Errorf("%s never %s", where, t.Lang.Panicked)
+		}
+		if e.Line > 0 && e.Line != n.Panic {
+			return fmt.Errorf("%s %s at line %d, not %d", where, t.Lang.Panicked, n.Panic, e.Line)
 		}
 		e.Line = n.Panic
 		return nil
@@ -972,11 +1085,8 @@ func (t *Trace) prove(e *Ev) error {
 			return fmt.Errorf("some calls of %s were left out of the recording without a count, so how often it was called isn't known", e.Fn)
 		}
 		return want(strconv.Itoa(t.calls(e.Call, e.Fn)))
-	case "", "value":
-		e.Check = ""
-	default:
-		return fmt.Errorf("unknown check %q", e.Check)
 	}
+	e.Check = ""
 	if e.Name == "" || e.Value == "" {
 		return fmt.Errorf(`evidence needs a name and a value. An empty text is "\"\""`)
 	}
@@ -1015,7 +1125,10 @@ func (t *Trace) prove(e *Ev) error {
 				return err
 			}
 		}
-		if e.Line == 0 || e.Line == f.Line {
+		if e.Round > 0 && t.loopOf(e.Call, e.Line) < 0 {
+			return fmt.Errorf("line %d isn't in a loop, so it has no round %d", e.Line, e.Round)
+		}
+		if (e.Line == 0 || e.Line == f.Line) && e.Round == 0 {
 			if v, ok := within(f.Params, n.In, e.Name); ok {
 				got = append(got, v)
 			}
@@ -1095,8 +1208,13 @@ func (t *Trace) checkNote(n *Note, summary bool) error {
 			if n.Line < f.Line || n.Line > f.End {
 				return fmt.Errorf("line %d isn't in call %d, which spans lines %d to %d", n.Line, n.Call, f.Line, f.End)
 			}
-			if st := t.status(n.Call, n.Line, t.Nodes[n.Call].From, t.Nodes[n.Call].To+1); st != "yes" {
+			switch t.status(n.Call, n.Line, t.Nodes[n.Call].From, t.Nodes[n.Call].To+1) {
+			case "no":
 				return fmt.Errorf("line %d didn't run in call %d, put the note on a line that did", n.Line, n.Call)
+			case "lit":
+				return fmt.Errorf("line %d belongs to an inner function, put the note on its own call", n.Line)
+			case "unknown":
+				return fmt.Errorf("line %d may have run or not in call %d: %s. Put the note on a line that did", n.Line, n.Call, t.unsure(n.Call, n.Line))
 			}
 		}
 	}

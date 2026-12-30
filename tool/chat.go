@@ -149,7 +149,7 @@ func serve(args []string) {
 }
 
 func newServer(self string, bins map[string]string) *server {
-	return &server{self: self, bins: bins, token: secretKey(), once: secretKey(), runs: make(chan struct{}, maxRuns), files: map[string]*chat{}, known: map[string]glanced{}}
+	return &server{self: self, bins: bins, token: secretKey(), once: secretKey(), runs: make(chan struct{}, maxRuns), files: map[string]*chat{}, known: map[string]glanced{}, reads: map[string]*reading{}}
 }
 
 // fileOf parses the flags of a command that takes a review, too, which open doesn't.

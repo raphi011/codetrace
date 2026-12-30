@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -23,11 +24,12 @@ type pageData struct {
 }
 type pageCode struct {
 	code
-	Loops  []pageLoop        `json:"loops"`          // one for a line
-	Names  []string          `json:"names"`          // of the functions, as notes have them
-	Blocks map[string][]int  `json:"blocks"`         // the innermost segment that each line starts in, or -1
-	Levels map[string][]int  `json:"levels"`         // how deep each line is indented
-	Disk   map[string]string `json:"disk,omitempty"` // files that are changed or gone, if this machine has the others
+	Loops  []pageLoop         `json:"loops"`          // one for a line
+	Names  []string           `json:"names"`          // of the functions, as notes have them
+	Shuts  []bool             `json:"shuts"`          // whether their last line only closes them
+	Asks   map[string][][]int `json:"asks"`           // for each line the segments that tell whether it ran, and -2 less one without which it didn't, if it can run without theirs
+	Levels map[string][]int   `json:"levels"`         // how deep each line is indented
+	Disk   map[string]string  `json:"disk,omitempty"` // files that are changed or gone, if this machine has the others
 }
 type pageLoop struct {
 	Loop
@@ -55,7 +57,12 @@ func dataOf(data any, edit *Editing) *pageData {
 	add := func(t *Trace) int {
 		w := p.share(t)
 		for i := range w.Nodes {
-			w.Nodes[i].Stops = t.left(i)
+			w.Nodes[i].Stops = nil
+			for _, q := range slices.Sorted(maps.Keys(t.Nodes[i].left)) {
+				for _, x := range t.Nodes[i].left[q] {
+					w.Nodes[i].Stops = append(w.Nodes[i].Stops, stop{x.q, x.line, x.to})
+				}
+			}
 		}
 		x := pageRun{wireTrace: w, Same: []int{}, Hides: []int{}, Said: t.Check.said()}
 		kids, _ := t.callTree()
@@ -107,16 +114,14 @@ func dataOf(data any, edit *Editing) *pageData {
 }
 
 func (t *Trace) pageCode(edit *Editing) pageCode {
-	c := pageCode{code: code{t.Files, t.Refs, t.Defs, t.Fns, t.Segs, nil}, Loops: []pageLoop{}, Blocks: map[string][]int{}, Levels: map[string][]int{}}
-	lines := map[string][]string{}
+	c := pageCode{code: code{t.Files, t.Refs, t.Defs, t.Fns, t.Segs, nil}, Loops: []pageLoop{}, Asks: map[string][][]int{}, Levels: map[string][]int{}}
 	for name, src := range t.Files {
-		raw := strings.Split(src, "\n")
-		lines[name] = raw
-		in, blocks, levels, level := t.segsOf(name), make([]int, len(raw)), make([]int, len(raw)), levels(raw)
-		for i, s := range raw {
-			blocks[i], levels[i] = t.innermost(in, [2]int{i + 1, indent(s) + 1}), level(s)
+		l := t.lines(name)
+		levels, level := make([]int, len(l.raw)), levels(l.raw)
+		for i, s := range l.raw {
+			levels[i] = level(s)
 		}
-		c.Blocks[name], c.Levels[name] = blocks, levels
+		c.Asks[name], c.Levels[name] = l.asks, levels
 		if edit != nil {
 			if c.Disk == nil {
 				c.Disk = map[string]string{}
@@ -129,10 +134,11 @@ func (t *Trace) pageCode(edit *Editing) pageCode {
 		}
 	}
 	for _, f := range t.Fns {
-		c.Names = append(c.Names, t.fname(f))
+		raw := t.lines(f.File).raw
+		c.Names, c.Shuts = append(c.Names, t.fname(f)), append(c.Shuts, f.End <= len(raw) && t.closes(f.File, raw[f.End-1]))
 	}
 	for k, l := range t.Loops {
-		if raw := lines[t.Fns[l.Fn].File]; t.loopAt(l.Fn, l.Line) == k && l.End <= len(raw) {
+		if raw := t.lines(t.Fns[l.Fn].File).raw; t.loopAt(l.Fn, l.Line) == k && l.End <= len(raw) {
 			c.Loops = append(c.Loops, pageLoop{l, t.closes(t.Fns[l.Fn].File, raw[l.End-1])})
 		}
 	}
@@ -156,7 +162,7 @@ func (c Check) said() verdict {
 		v.Is = "part"
 	}
 	by, one, many, differs := strings.Replace(c.Tool, "'s ", "'s own ", 1), "block", "blocks", "agree with "+c.Tool+" on whether they ran"
-	same := func(match string) string { return "ran or didn't run as " + c.Tool + " says. How often wasn't checked" }
+	same := func(match string) string { return "ran or didn't run as " + c.Tool + " says. " + c.often() }
 	if c.Counts {
 		one, many, differs = "count", "counts", "match "+by+" counts"
 		same = func(match string) string { return match + " " + by + " counts" }

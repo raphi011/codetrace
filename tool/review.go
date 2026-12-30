@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -466,7 +465,7 @@ func prove(root, path, id string, o Options, changes []Change) Proof {
 	}
 	defer func() { hint = "" }()
 
-	k := take{dir: filepath.Join(work, s.rel), root: root, lang: o.Lang, pkg: o.Pkg, run: o.Run, title: id, skip: o.Skip, focus: o.Focus, redact: o.Redact, timeout: o.Timeout, git: p.Git}
+	k := take{dir: filepath.Join(work, s.rel), root: root, lang: o.Lang, pkg: o.Pkg, run: o.Run, title: id, skip: o.Skip, focus: o.Focus, redact: o.Redact, timeout: o.Timeout, git: p.Git, home: s.root}
 	record := func(changes []Change) (ts []*Trace, said []string) {
 		stderr := os.Stderr
 		defer func() { os.Stderr = stderr }()
@@ -476,10 +475,11 @@ func prove(root, path, id string, o Options, changes []Change) Proof {
 			must(os.Mkdir(temp, 0o700))
 			if p.Adapter == "" {
 				p.Adapter = recorder(o.Lang, k.dir)
-				for name, v := range goSettings(k.dir, work) {
+				for name, v := range buildSettings(o.Lang, k.dir, work) {
 					p.Env[name] = v
 				}
 			}
+			k.changes = changes
 			t := capture(k)
 			t.fromCache()
 			if x := s.touched(work, changes); x != nil {
@@ -554,19 +554,17 @@ func recorder(lang, dir string) string {
 	return a.name() + ", built in"
 }
 
-// goSettings is what decides how Go builds in dir.
-func goSettings(dir, top string) map[string]string {
-	m := map[string]string{}
-	if a, err := pick("", dir); err != nil || a.name() != "go" {
+// buildSettings is what decides how the language builds in dir.
+func buildSettings(lang, dir, top string) map[string]string {
+	a, err := pick(lang, dir)
+	must(err)
+	i := slices.IndexFunc(known(), func(l Language) bool { return l.ID == a.name() })
+	if i < 0 || known()[i].settings == nil {
 		return nil
 	}
-	c := exec.Command("go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOWORK", "GOEXPERIMENT")
-	c.Dir = dir
-	if b, err := c.Output(); err != nil || json.Unmarshal(b, &m) != nil {
-		return nil
-	}
+	m := known()[i].settings(dir)
 	for k, v := range m {
-		if v == "" || v == "-tags=" {
+		if v == "" {
 			delete(m, k)
 		} else if v != "off" && filepath.IsAbs(v) && inside(top, v) {
 			m[k], _ = filepath.Rel(top, v)

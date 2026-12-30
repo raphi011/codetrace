@@ -33,12 +33,11 @@ public final class Rt {
 
     /** What Rt knows of a function. Read without a lock, so nothing but ran ever changes. */
     private static final class Fn {
-        String cls, method, desc, file; int id, line, end, first; volatile boolean ran; boolean result, lambda, resumes, ctor, recv, secret, inlined; boolean[] hide; int[][] smap;
-        final AtomicInteger calls = new AtomicInteger(), kept = new AtomicInteger(), tops = new AtomicInteger(); // the last: from outside
-        long size; // of what was logged about it, under LOG
+        String cls, method, desc, file; int id, line, end, first; volatile boolean ran; boolean result, lambda, resumes, ctor, recv, secret, inlined; boolean[] hide; int[][] smap, spans;
+        final AtomicInteger kept = new AtomicInteger(), tops = new AtomicInteger(); // the last: from outside
     }
     /** How many calls of one function are recorded in each call from outside, which a test is. Later ones are only counted, and so is all that they call. */
-    static final int CALLS = 1000;
+    static int CALLS = 1000;
     private static final AtomicInteger[] NONE = {};
     /** The first call from outside, with how many calls of each function are recorded in it. */
     private static final class Root {
@@ -52,22 +51,19 @@ public final class Rt {
 
     static synchronized void register(Weaver.Fn w, int[][] smap) {
         Fn f = new Fn();
-        f.cls = w.cls.replace('/', '.'); f.method = w.method; f.desc = w.desc; f.file = w.file; f.line = w.line; f.end = w.end; f.smap = smap;
+        f.cls = w.cls.replace('/', '.'); f.method = w.method; f.desc = w.desc; f.file = w.file; f.line = w.line; f.end = w.end; f.smap = smap; f.spans = w.spans.toArray(new int[0][]);
         f.id = w.id; f.recv = w.recv; f.inlined = w.inlined; f.secret = w.secret; f.first = w.segs.get(0).id;
         f.result = w.result; f.lambda = w.lambda; f.resumes = w.resumes; f.ctor = w.ctor;
         f.hide = new boolean[w.params.size()];
         for (int i = 0; i < f.hide.length; i++) f.hide[i] = w.secret && !(w.recv && i == 0) || hide(w.params.get(i));
         Fn[] a = fns;
-        if (w.id < a.length && a[w.id] != null) { f.ran = a[w.id].ran; f.calls.set(a[w.id].calls.get()); f.kept.set(a[w.id].kept.get()); f.tops.set(a[w.id].tops.get()); }
+        if (w.id < a.length && a[w.id] != null) { f.ran = a[w.id].ran; f.kept.set(a[w.id].kept.get()); f.tops.set(a[w.id].tops.get()); }
         if (w.id >= a.length) a = java.util.Arrays.copyOf(a, Math.max(w.id + 1, a.length * 2));
         a[w.id] = f;
         fns = a;
     }
 
     static boolean ran(int id) { return fns[id].ran; }
-    /** limited tells how often a function was called and how many of the calls are recorded, or null if all are. */
-    static int[] limited(int id) { int n = fns[id].calls.get(), k = fns[id].kept.get(); return n > k ? new int[]{n, k} : null; }
-    static long size(int id) { return fns[id].size; }
 
     /** Segments that ran in calls that aren't recorded. */
     private static final java.util.BitSet silent = new java.util.BitSet();
@@ -88,7 +84,7 @@ public final class Rt {
         int last, site, threw, was, tok, early, hang; // lines, the tok of the current suspension, and one for what is called meanwhile
         Throwable thrown, caught; // the latter at line was
         int most; // how long its values may be
-        boolean parked, resumed, task, quiet; // quiet: not recorded
+        boolean parked, resumed, task, quiet, hush; // quiet: not recorded, hush: what it throws is redacted
         Root root; Frame owner; // the closest recorded call that made it, or itself
         int kind; String via; // for others: the line at which the owner itself made it, or below 0 the function that did
         long q; boolean ended; Map<Long, Integer> rest; // for recorded calls: the event it started with, and what it made that is only counted
@@ -137,6 +133,16 @@ public final class Rt {
     }
     private static final Spawns spawns = new Spawns();
 
+    /** What functions that are to be redacted threw, and what they call. Its text is hidden wherever it goes. */
+    private static final Spawns hushed = new Spawns();
+    private static void hush(Throwable t) { for (int i = 0; t != null && i < 20; t = cause(t), i++) hushed.put(t, HUSH); }
+    static boolean hushed(Throwable t) {
+        if (redact != null) for (int i = 0; t != null && i < 20; t = cause(t), i++) if (hushed.get(t) != null) return true;
+        return false;
+    }
+    private static final Spawn HUSH = new Spawn(0, null, null);
+    private static Throwable cause(Throwable t) { Object c = field(t, "cause"); return c instanceof Throwable && c != t ? (Throwable) c : null; }
+
     /** spawn is called where a task is made: a thread, what an executor gets, a coroutine. */
     public static void spawn(Object task) {
         if (!on || task == null) return;
@@ -148,7 +154,7 @@ public final class Rt {
             Frame top = c.top();
             if (top == null) { if (c.tok != 0) spawns.put(task, new Spawn(c.tok, null, c.creator)); return; }
             if (top.quiet) { spawns.put(task, new Spawn(-1, top, top)); return; }
-            goesOn(s, top);
+            goesOn(top);
             int line = new Walk(top, false).line;
             if (line == 0) line = top.last > 0 ? top.last : top.fn.line;
             int tok = nextTok();
@@ -290,7 +296,6 @@ public final class Rt {
             Frame top = c.top(), f = new Frame();
             f.id = id; f.fn = fn; f.args = args;
             if (!fn.ran) fn.ran = true;
-            fn.calls.incrementAndGet();
             Walk w = top == null && !fn.lambda || top != null && top.quiet && cont == null ? null : new Walk(top, true);
             int tok = top == null ? c.tok : 0;
             Frame by = tok != 0 ? c.creator : top;
@@ -300,6 +305,7 @@ public final class Rt {
             }
             Frame up = cont == null || tok != 0 ? null : awaiting(fn.lambda ? cont : null, fn.lambda ? field(cont, "completion") : cont);
             if (up != null && up.parked && up.hang != 0 && up != top) { tok = up.hang; by = up; } // an event loop runs it inside of another call
+            f.hush = fn.secret || by != null && by.hush || up != null && up.hush;
             f.root = by != null ? by.root : new Root();
             AtomicInteger kept = by != null ? f.root.of(id) : fn.tops;
             f.quiet = tok < 0 || by != null && by.quiet || kept.incrementAndGet() > CALLS || size > LIMIT / 4 && fn.kept.get() >= CALLS;
@@ -308,23 +314,24 @@ public final class Rt {
                 silent(fn.first);
                 f.task = tok != 0;
                 boolean direct = by != null && !by.quiet && !f.task;
-                if (direct) { f.site = w.line == 0 && top.fn.inlined ? top.fn.end : w.line; if (f.site > 0) top.last = f.site; goesOn(s, top); f.via = w.via; }
+                if (direct) { f.site = w.line == 0 && top.fn.inlined ? top.fn.end : w.line; if (f.site > 0) top.last = f.site; goesOn(top); f.via = w.via; }
                 f.kind = direct ? f.site : by == null || !by.quiet ? 0 : -1 - by.id;
-                rest(s, f, 1, false);
+                count(s, f);
                 if (cont != null) { f.key = cont; f.tok = nextTok(); synchronized (waiting) { waiting.computeIfAbsent(cont, k -> new ArrayList<>()).add(f); } }
                 c.stack.add(f);
                 return f;
             }
             fn.kept.incrementAndGet();
+            if (by == null) f.root.of(id).incrementAndGet(); // it is one of those in it as well
             StringBuilder b = new StringBuilder();
             values(b, "in", args, fn.hide, fn, f.most = most());
             f.in = b.toString();
             if (tok > 0) { b.append(",\"tok\":").append(tok); f.task = true; }
             else if (top != null) {
-                goesOn(s, top);
+                goesOn(top);
                 if (w.line == 0 && top.fn.inlined) w.line = top.fn.end; // the library's part, with what the lambda came to
                 f.site = w.line;
-                if (w.line > 0) { top.last = w.line; b.append(",\"cs\":["); text(b, top.fn.file + ":" + w.line, fn); b.append(']'); }
+                if (w.line > 0) { top.last = w.line; b.append(",\"cs\":["); text(b, top.fn.file + ":" + w.line); b.append(']'); }
                 if (w.via != null) { b.append(",\"via\":"); Dump.quote(b, w.via); }
             }
             if (cont != null) {
@@ -340,21 +347,13 @@ public final class Rt {
 
     private static final Frame OUTSIDE = new Frame();
     private static final Set<Frame> dirty = ConcurrentHashMap.newKeySet(); // those with calls to log
-    /** rest counts a call that isn't recorded, with the closest recorded one that made it. They are logged before the next event of that. */
-    private static void rest(State s, Frame f, int n, boolean threw) {
+    /** count counts a call that isn't recorded, with the closest recorded one that made it. They are logged before the next event of that. */
+    private static void count(State s, Frame f) {
         Frame o = f.owner == null ? OUTSIDE : f.owner;
         long k = (long) f.id << 32 | f.kind & 0xffffffffL;
         synchronized (o) {
             if (o.rest == null) { o.rest = new java.util.LinkedHashMap<>(); dirty.add(o); }
-            if (threw) { // it was counted when it started. If that isn't logged yet, now is better: here it left its caller
-                Integer had = o.rest.get(k);
-                if (had == null) return;
-                if (had == 1) o.rest.remove(k); else o.rest.put(k, had - 1);
-                rest(s, o);
-                rest(s, o, k, 1, ",\"threw\":true" + (f.via == null ? "" : ",\"via\":" + quoted(f.via)));
-                return;
-            }
-            o.rest.merge(k, n, Integer::sum);
+            o.rest.merge(k, 1, Integer::sum);
             if (o.ended) rest(s, o);
         }
     }
@@ -364,13 +363,13 @@ public final class Rt {
             Map<Long, Integer> l = o.rest;
             if (l == null) return;
             o.rest = null; dirty.remove(o);
-            for (Map.Entry<Long, Integer> e : l.entrySet()) rest(s, o, e.getKey(), e.getValue(), "");
+            for (Map.Entry<Long, Integer> e : l.entrySet()) rest(s, o, e.getKey(), e.getValue());
         }
     }
-    private static void rest(State s, Frame o, long k, int n, String more) {
+    private static void rest(State s, Frame o, long k, int n) {
         int by = (int) k;
         Fn fn = fns[(int) (k >> 32)];
-        log(",\"g\":" + s.g + ",\"k\":\"o\",\"id\":" + fn.id + ",\"of\":" + o.q + ",\"count\":" + n + (by < 0 ? ",\"by\":" + (-1 - by) : by > 0 ? ",\"cs\":[" + quoted(o.fn.file + ":" + by) + "]" : "") + more + "}\n", fn);
+        log(",\"g\":" + s.g + ",\"k\":\"o\",\"id\":" + fn.id + ",\"of\":" + o.q + ",\"count\":" + n + (by < 0 ? ",\"by\":" + (-1 - by) : by > 0 ? ",\"cs\":[" + quoted(o.fn.file + ":" + by) + "]" : "") + "}\n");
     }
 
     /** resumed is e for a function whose call only starts later in the code: it finds the one that goes on here. */
@@ -426,11 +425,8 @@ public final class Rt {
         return true;
     }
 
-    /** goesOn logs that a call went on after another one threw. */
-    private static void goesOn(State s, Frame f) {
-        if (f.threw > 0) emit(s, f, "c", f.threw, "");
-        f.threw = 0; f.thrown = null;
-    }
+    /** goesOn notes that what left another call was caught by something that isn't recorded, so this one goes on. */
+    private static void goesOn(Frame f) { f.threw = 0; f.thrown = null; }
 
     public static void x(Object frame) { x(null, frame, 0); }
     /** x: a call returned, or suspended at a line. */
@@ -455,7 +451,7 @@ public final class Rt {
                 }
                 return;
             }
-            goesOn(s, f);
+            goesOn(f);
             returned(s, c, f, value, f.fn.result);
             if (f.resumed && f.key != null && !f.fn.lambda) tails(s, c, f.key, value);
         } catch (Throwable t) { fault(t); } finally { s.busy = false; }
@@ -499,17 +495,21 @@ public final class Rt {
         done(f);
         if (line < 0 && f.caught == t) line = f.was;
         if (line <= 0) line = f.thrown == t && f.threw > 0 ? f.threw : f.last;
+        int[] span = line >> 16 > 0 ? f.fn.spans[(line >> 16) - 1] : null; // see Weaver.place
+        line &= 0xffff;
+        if (span != null && span[1] > span[0] && !f.quiet) emit(s, f, "j", span[0], ",\"to\":-1");
         StringBuilder b = new StringBuilder();
         if (!f.quiet) after(b, f);
+        if (span != null && span[1] != line) b.append(",\"last\":").append(span[1]);
         if (line > 0) b.append(",\"cs\":[").append(quoted(f.fn.file + ":" + line)).append(']');
         b.append(",\"out\":[");
-        text(b, f.fn.secret ? "error(\"" + Dump.type(t) + ": " + Dump.REDACTED + "\")" : Dump.text(t), f.fn);
+        if (f.hush && redact != null) hush(t);
+        text(b, Dump.text(t));
         b.append(']');
         emit(s, f, "p", f.id, b);
         Frame up = c.top();
         if (up != null && !f.task && !f.resumed && (!f.quiet || up == f.owner)) {
             up.threw = f.site > 0 ? f.site : up.last; up.thrown = t;
-            if (f.quiet) rest(s, f, 1, true);
         }
         if (up == null) flush();
     }
@@ -524,7 +524,7 @@ public final class Rt {
             Frame f = (Frame) frame;
             if (!settle(s, s.ctx.peek(), f)) return;
             if (f.quiet) { silent(seg); return; }
-            goesOn(s, f);
+            goesOn(f);
             emit(s, f, "b", seg, "");
         } catch (Throwable t) { fault(t); } finally { s.busy = false; }
     }
@@ -538,6 +538,13 @@ public final class Rt {
         f.did[bit / 64] |= 1L << bit % 64;
         if (f.fresh) b(frame, seg);
     }
+    /** past: a segment starts if a jump is taken: it leads past a break, right to where that goes. */
+    public static void past(int a, int b, Object frame, int op, int seg, int bit) {
+        int c = Integer.compare(a, b), k = op >= 159 ? op - 159 : op - 153; // ==, !=, <, >=, >, <=, and goto
+        if (k == 8 || (k == 0 ? c == 0 : k == 1 ? c != 0 : k == 2 ? c < 0 : k == 3 ? c >= 0 : k == 4 ? c > 0 : c <= 0)) if (bit < 0) b(frame, seg); else b(frame, seg, bit);
+    }
+    public static void past(Object a, Object frame, int op, int seg, int bit) { if (a == null == (op == 198)) if (bit < 0) b(frame, seg); else b(frame, seg, bit); }
+
     /** again: a loop has another round, or starts. Where loops share their first instruction, level is its place among them, from the outside in. */
     public static void again(Object frame, int word, long mask, int level) {
         if (frame == null) return;
@@ -563,9 +570,15 @@ public final class Rt {
         try {
             Frame f = (Frame) frame;
             if (!settle(s, s.ctx.peek(), f)) return;
-            if (from >= 0 || f.caught != caught) { f.caught = caught; f.was = from > 0 ? from : f.last; }
-            f.threw = 0; f.thrown = null;
-            if (line > 0) { f.last = line; emit(s, f, "c", line, ""); }
+            int threw = f.threw;
+            if (from >= 0 || f.caught != caught) { f.caught = caught; f.was = from > 0 ? from : threw > 0 ? threw : f.last; }
+            goesOn(f);
+            int[] span = f.was >> 16 > 0 ? f.fn.spans[(f.was >> 16) - 1] : null;
+            if (f.was > 0 && (line > 0 || threw > 0)) {
+                if (span != null && span[1] > span[0]) emit(s, f, "j", span[0], ",\"to\":-1");
+                emit(s, f, "j", span == null ? f.was : span[1], line > 0 ? ",\"to\":" + line : "");
+            }
+            if (line > 0) f.last = line;
         } catch (Throwable t) { fault(t); } finally { s.busy = false; }
     }
 
@@ -578,7 +591,7 @@ public final class Rt {
             Frame f = (Frame) frame;
             if (!settle(s, s.ctx.peek(), f)) return;
             if (f.quiet) return;
-            goesOn(s, f);
+            goesOn(f);
             f.last = line;
             StringBuilder b = new StringBuilder(",\"n\":[");
             Dump.quote(b, name);
@@ -609,7 +622,7 @@ public final class Rt {
         b.append(",\"").append(k).append("\":[");
         for (int i = 0; i < v.length; i++) {
             if (i > 0) b.append(',');
-            text(b, hide != null && hide[i] ? Dump.REDACTED : Dump.text(v[i], i == 0 && fn.recv && hide == fn.hide, most), fn);
+            text(b, hide != null && hide[i] ? Dump.REDACTED : Dump.text(v[i], i == 0 && fn.recv && hide == fn.hide, most));
         }
         b.append(']');
     }
@@ -627,7 +640,7 @@ public final class Rt {
     private static final long MUCH = 40L << 20;
     private static int most() { return written < MUCH ? 0 : written < 2 * MUCH ? 300 : 60; }
 
-    private static void text(StringBuilder b, String s, Fn fn) {
+    private static void text(StringBuilder b, String s) {
         if (s.length() < 24) { Dump.quote(b, s); return; }
         written += s.length(); // a race costs little
         long x = s.length(), y = 7;
@@ -639,7 +652,7 @@ public final class Rt {
                 texts.put(k, id = texts.size() + 1);
                 StringBuilder t = new StringBuilder(",\"k\":\"t\",\"id\":").append(id).append(",\"in\":[");
                 Dump.quote(t, s);
-                log(t.append("]}\n"), fn);
+                log(t.append("]}\n"));
             }
             b.append(id);
         }
@@ -652,23 +665,21 @@ public final class Rt {
     private static long seq;
     static int faults;
     private static long size;
-    static boolean full;
     private static final long LIMIT = 500L << 20;
 
     private static long emit(State s, Frame f, String k, int id, CharSequence more) {
         if (f.quiet) return 0;
         rest(s, f);
         if (k.equals("x") || k.equals("p") || k.equals("d")) f.ended = true;
-        return log(",\"g\":" + s.g + ",\"k\":\"" + k + "\",\"id\":" + id + more + "}\n", f.fn);
+        return log(",\"g\":" + s.g + ",\"k\":\"" + k + "\",\"id\":" + id + more + "}\n");
     }
-    private static long log(CharSequence line, Fn fn) {
+    private static long log(CharSequence line) {
         byte[] b = line.toString().getBytes(StandardCharsets.UTF_8);
         synchronized (LOG) {
-            fn.size += b.length;
             byte[] q = ("{\"q\":" + ++seq).getBytes(StandardCharsets.US_ASCII);
             buffer.write(q, 0, q.length);
             buffer.write(b, 0, b.length);
-            if ((size += q.length + b.length) > LIMIT) { full = true; on = false; }
+            if ((size += q.length + b.length) > LIMIT) on = false; // codetrace says what filled it
             if (buffer.size() > 1 << 16) flush();
             return seq;
         }

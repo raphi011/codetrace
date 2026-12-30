@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -27,7 +28,7 @@ const (
 	maxDirs      = 3000               // folders to look into
 	maxNames     = 5000               // of a folder's entries
 	maxCards     = 500                // recordings to list
-	maxLook      = 3 * time.Second    // for all of it. The next time goes on, as what was read is remembered
+	maxLook      = 3 * time.Second    // for all of it. The next time goes on, as what was read is remembered, and what wasn't yet is read on
 	maxOpen      = 2                  // recordings to hold in memory
 	maxField     = 1 << 20            // bytes of a title or the like
 	maxSource    = 8 << 20            // bytes of a source file
@@ -52,8 +53,17 @@ type server struct {
 	files  map[string]*chat
 	recent []*chat // that are in memory, the last one at the end
 
-	looking sync.Mutex // of known
+	looking sync.Mutex // of what follows
 	known   map[string]glanced
+	reads   map[string]*reading // that aren't over, or that nobody has asked for since
+}
+
+// reading is a look into a file. It goes on when the list can't wait for it any longer: started anew each time, a large file would never get there.
+type reading struct {
+	glanced
+	err  error
+	stop context.CancelFunc
+	done chan struct{}
 }
 type glanced struct {
 	size int64
@@ -183,11 +193,10 @@ func (s *server) list() shelf {
 				return
 			}
 			var err error
-			if g.card, err = s.glance(c, until); err != nil {
+			if g, err = s.look(c, size, mod, until); err != nil {
 				out.Cut = out.Cut || errors.Is(err, errLate)
 				return
 			}
-			g.size, g.mod = size, mod
 			s.known[c.key] = g
 		}
 		if g.card == nil {
@@ -326,8 +335,39 @@ var (
 	errOdd   = errors.New("it's damaged")
 )
 
+// look waits for a glance at a file, which it starts unless one runs that is about the file as it is now.
+func (s *server) look(c *chat, size int64, mod, until time.Time) (glanced, error) {
+	r := s.reads[c.key]
+	if r != nil && (r.size != size || !r.mod.Equal(mod)) {
+		r.stop()
+		r = nil
+	}
+	if r == nil {
+		ctx, stop := context.WithCancel(context.Background())
+		r = &reading{glanced: glanced{size: size, mod: mod}, stop: stop, done: make(chan struct{})}
+		s.reads[c.key] = r
+		go func() {
+			defer close(r.done)
+			defer func() {
+				if x := recover(); x != nil { // here it would end the server, and not only an answer
+					r.err = fmt.Errorf("%v", x)
+				}
+			}()
+			r.card, r.err = s.glance(ctx, c)
+		}()
+	}
+	select {
+	case <-r.done:
+	case <-time.After(time.Until(until)):
+		return glanced{}, errLate
+	}
+	r.stop()
+	delete(s.reads, c.key)
+	return r.glanced, r.err
+}
+
 // glance reads what the list needs, and nothing of it stays in memory but that. It fails only if it has to be tried again.
-func (s *server) glance(b *chat, until time.Time) (c *card, err error) {
+func (s *server) glance(ctx context.Context, b *chat) (c *card, err error) {
 	f, err := b.open()
 	if errors.Is(err, errHuge) {
 		return &card{Kind: "trace", Bad: "it's too large to open"}, nil
@@ -337,7 +377,7 @@ func (s *server) glance(b *chat, until time.Time) (c *card, err error) {
 	}
 	defer f.Close()
 	c = &card{}
-	switch err := c.fill(&jsonReader{Reader: bufio.NewReaderSize(f, 1<<16), until: until}); {
+	switch err := c.fill(&jsonReader{Reader: bufio.NewReaderSize(f, 1<<16), ctx: ctx}); {
 	case errors.Is(err, errLate):
 		return nil, err
 	case errors.Is(err, errOther) || c.Kind == "":
@@ -461,11 +501,12 @@ func (c *card) finding(r *jsonReader) {
 				case "adapter":
 					by := ""
 					r.into(&by)
-					switch id, builtIn := strings.CutSuffix(by, ", built in"); {
-					case builtIn && id == "go":
-						c.Lang = "Go"
-					case builtIn && id == "jvm":
-						c.Lang = "Java or Kotlin"
+					if id, ok := strings.CutSuffix(by, ", built in"); ok {
+						for _, l := range known() {
+							if l.ID == id {
+								c.Lang = l.Name
+							}
+						}
 					}
 				default:
 					r.value(0)
@@ -485,8 +526,8 @@ func (c *card) finding(r *jsonReader) {
 // hundred megabytes. It's lenient: opening the file checks all of it. It panics with trouble.
 type jsonReader struct {
 	*bufio.Reader
-	until time.Time
-	n     int
+	ctx context.Context
+	n   int
 }
 type trouble struct{ error }
 
@@ -498,7 +539,7 @@ func (r *jsonReader) byte() byte {
 	if err != nil {
 		panic(trouble{err})
 	}
-	if r.n++; r.n&(1<<20-1) == 0 && time.Now().After(r.until) {
+	if r.n++; r.n&(1<<20-1) == 0 && r.ctx.Err() != nil {
 		panic(trouble{errLate})
 	}
 	return b

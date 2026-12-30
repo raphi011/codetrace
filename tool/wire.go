@@ -173,7 +173,11 @@ func (t *Trace) settle(left *budget) error {
 	}
 	t.Version = version
 	t.calm()
-	return t.check(left)
+	if err := t.check(left); err != nil {
+		return err
+	}
+	t.leave()
+	return nil
 }
 
 // settleOld is for one that has its own values and code.

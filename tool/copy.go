@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // A proof runs in copies of the code. What git ignores is build output and secrets for the
@@ -77,17 +78,6 @@ func absolute(p string) string {
 	return p
 }
 
-// built tells whether a directory is where Maven or Gradle put what they make. Without git nothing else says so.
-func built(p string) bool {
-	switch d := filepath.Dir(p); filepath.Base(p) {
-	case "target":
-		return exists(d, "pom.xml")
-	case "build", ".gradle", ".kotlin":
-		return exists(d, "build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle")
-	}
-	return false
-}
-
 // listing names the files below top: those that git knows or would add, also in submodules, or
 // all where there is no git. Other repositories inside, such as worktrees, are left out, unless
 // the module is in them, or top isn't in git and all of it was asked for. A module that git
@@ -124,7 +114,7 @@ func listing(top, root string, all bool) (_ string, paths []string, err error) {
 				if d.Name() != ".git" {
 					paths = append(paths, p)
 				}
-			case d.Name() == ".git" || d.Name() == "node_modules" || p != dir && built(p):
+			case d.Name() == ".git" || d.Name() == "node_modules" || p != dir && slices.ContainsFunc(known(), func(l Language) bool { return slices.ContainsFunc(l.Made, func(m Made) bool { return m.is(p) }) }):
 				return filepath.SkipDir
 			case p != dir && hasGit(p):
 				if all || inside(p, root) {
@@ -417,21 +407,6 @@ func wipe(dir string) error {
 
 // ---- what a proof changes
 
-// Build files decide which code runs, so a proof can't bring its own.
-var buildFile = regexp.MustCompile("(?i)(^|/)(" +
-	"go\\.(mod|sum|work|work\\.sum)|vendor/.*|" +
-	"pom\\.xml|[^/]*\\.gradle(\\.kts)?|gradle\\.properties|gradle/.*|gradlew(\\.bat)?|mvnw(\\.cmd)?|\\.mvn/.*|buildsrc/.*|libs\\.versions\\.toml|" +
-	"package(-lock)?\\.json|yarn\\.lock|pnpm-[^/]*\\.yaml|\\.npmrc|tsconfig[^/]*\\.json|node_modules/.*|[^/]*\\.config\\.[cm]?[jt]s|" +
-	"cargo\\.(toml|lock)|build\\.rs|\\.cargo/.*|pyproject\\.toml|setup\\.(py|cfg)|conftest\\.py|requirements[^/]*\\.txt|" +
-	"gemfile(\\.lock)?|composer\\.(json|lock)|[^/]*\\.(csproj|sln|cabal)|makefile|cmakelists\\.txt|build(\\.bazel)?|workspace|\\.git/.*|\\.git" +
-	")$")
-
-// Tests say what is right, so a fix can't change them.
-var testFile = regexp.MustCompile("(^|/)(" +
-	"testdata/.*|src/[^/]*[tT]est/.*|tests?/.*|__tests__/.*|" +
-	"[^/]*_(test|spec)\\.[^/]+|test_[^/]+\\.py|[^/]*(Test|Tests|IT|Spec)\\.(java|kt|kts|scala|groovy|cs)|[^/]*\\.(test|spec)\\.[^/]+" +
-	")$")
-
 // gather reads the files of -add or -fix.
 func gather(dir string, fix bool) (out []Change, err error) {
 	flagName := map[bool]string{false: "-add", true: "-fix"}[fix]
@@ -489,7 +464,7 @@ func (s *snapshot) fit(changes []Change) error {
 		at := filepath.ToSlash(filepath.Join(s.rel, c.File))
 		_, copied := s.files[at]
 		switch {
-		case c.Fix && testFile.MatchString(c.File):
+		case c.Fix && testFile().MatchString(c.File):
 			return no("is a test or its data. A fix changes the code, the test must be the same with and without it")
 		case c.Fix && slices.ContainsFunc(changes, func(x Change) bool { return !x.Fix && x.File == c.File }):
 			return no("is from -add. The proof must be the same with and without the fix")
@@ -497,7 +472,7 @@ func (s *snapshot) fit(changes []Change) error {
 			return no("is in the repository, but not in the copy, since git ignores it. Copy it with -with")
 		case !c.Fix && there:
 			return no("is in the repository already. A proof runs its code as it is: use a new file, or -fix for a change")
-		case !c.Fix && buildFile.MatchString(c.File):
+		case !c.Fix && builds(*c, buildFile(), buildText()):
 			return no("decides which code is built, so a proof can't add it")
 		}
 		var old []byte
@@ -523,33 +498,36 @@ func (s *snapshot) fit(changes []Change) error {
 	return nil
 }
 
-var replaced = regexp.MustCompile(`(?m)^\s*(?:(?:replace\s+)?[^\s/]\S*(?:\s+v\S+)?\s*=>|use\b|)\s*"?(/[^/\s"][^\s"]*|\.\.?(?:/[^\s"]*)?)(?:"|\s|$)`)
-
 // outside looks for code that a build of the copy would miss, or take from somewhere else.
 func (s *snapshot) outside() error {
 	for name := range s.files {
-		if b := filepath.Base(name); b != "go.mod" && b != "go.work" {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(s.base, filepath.FromSlash(name)))
-		if err != nil {
-			return err
-		}
-		for _, m := range replaced.FindAllStringSubmatch(string(b), -1) {
-			to := filepath.FromSlash(m[1])
-			if filepath.IsAbs(to) {
-				s.notes = append(s.notes, fmt.Sprintf("%s replaces a module with %s, which isn't copied: its code comes from there", name, to))
+		var b []byte
+		for _, l := range known() {
+			if l.elsewhere == nil || !buildFile().MatchString(name) {
 				continue
 			}
-			at := filepath.Join(s.top, filepath.Dir(filepath.FromSlash(name)), to)
-			if inside(s.top, at) || !inside(s.root, filepath.Join(s.top, filepath.FromSlash(name))) {
-				continue
+			if b == nil {
+				var err error
+				if b, err = os.ReadFile(filepath.Join(s.base, filepath.FromSlash(name))); err != nil {
+					return err
+				}
 			}
-			parent := s.top
-			for !inside(parent, at) {
-				parent = filepath.Dir(parent)
+			for _, m := range l.elsewhere(name, b) {
+				to := filepath.FromSlash(m)
+				if filepath.IsAbs(to) {
+					s.notes = append(s.notes, fmt.Sprintf("%s replaces a module with %s, which isn't copied: its code comes from there", name, to))
+					continue
+				}
+				at := filepath.Join(s.top, filepath.Dir(filepath.FromSlash(name)), to)
+				if inside(s.top, at) || !inside(s.root, filepath.Join(s.top, filepath.FromSlash(name))) {
+					continue
+				}
+				parent := s.top
+				for !inside(parent, at) {
+					parent = filepath.Dir(parent)
+				}
+				return fmt.Errorf("%s needs %s, which isn't in %s. Copy both with -copy %s", name, m, s.top, parent)
 			}
-			return fmt.Errorf("%s needs %s, which isn't in %s. Copy both with -copy %s", name, m[1], s.top, parent)
 		}
 	}
 	return nil
@@ -559,15 +537,17 @@ func (s *snapshot) outside() error {
 
 // What a program may need to run at all. Anything else could decide what the tested code
 // does, so it has to be named with -env.
-var plainEnv = regexp.MustCompile("^(PATH|HOME|USER|LOGNAME|SHELL|TERM|COLORTERM|HOSTNAME|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAM\\w*|HOMEDRIVE|HOMEPATH|" +
-	"XDG_\\w+|SSL_CERT_\\w+|\\w+_[pP][rR][oO][xX][yY]|NIX_\\w+|MISE_\\w+|ASDF_\\w+|SDKMAN_\\w+|LD_LIBRARY_PATH|DYLD_LIBRARY_PATH|PKG_CONFIG_PATH|CC|CXX|CPATH|LIBRARY_PATH|DEVELOPER_DIR|SDKROOT|CODETRACE_\\w+|" +
-	"CARGO_HOME|RUSTUP_\\w+|GOPATH|GOROOT|GOCACHE|GOMODCACHE|GOBIN|GOENV|GOPROXY|GOPRIVATE|GONOPROXY|GONOSUMDB|GONOSUMCHECK|GOSUMDB|GOINSECURE|GOAUTH|GOVCS|GOTELEMETRY\\w*)$")
+var plainEnv = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile("^(" + all("PATH|HOME|USER|LOGNAME|SHELL|TERM|COLORTERM|HOSTNAME|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAM\\w*|HOMEDRIVE|HOMEPATH|"+
+		"XDG_\\w+|SSL_CERT_\\w+|\\w+_[pP][rR][oO][xX][yY]|NIX_\\w+|MISE_\\w+|ASDF_\\w+|SDKMAN_\\w+|LD_LIBRARY_PATH|DYLD_LIBRARY_PATH|PKG_CONFIG_PATH|CC|CXX|CPATH|LIBRARY_PATH|DEVELOPER_DIR|SDKROOT|CODETRACE_\\w+|"+
+		"CARGO_HOME|RUSTUP_\\w+", func(l Language) []string { return l.plainEnv }) + ")$")
+})
 
 // What a program needs and what can change a result, so the review tells it.
-var toldEnv = regexp.MustCompile("^(LANG|LANGUAGE|LC_\\w+|TZ|CGO_\\w+|GO(OS|ARCH|ARM|ARM64|AMD64|386|DEBUG|MAXPROCS|GC|MEMLIMIT|EXPERIMENT|TOOLCHAIN|RACE|TRACEBACK|FIPS140|WORK|FLAGS)|" +
-	"JAVA_HOME|JDK_HOME|JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|MAVEN_\\w+|M2_HOME|GRADLE_\\w+|KOTLIN_HOME|RUSTFLAGS|CARGO_\\w+|NODE_\\w+|PYTHON\\w+|VIRTUAL_ENV)$")
+var toldEnv = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile("^(" + all("LANG|LANGUAGE|LC_\\w+|TZ|RUSTFLAGS|CARGO_\\w+|NODE_\\w+|PYTHON\\w+|VIRTUAL_ENV", func(l Language) []string { return l.toldEnv }) + ")$")
+})
 
-var tagsFlag = regexp.MustCompile(`(?:^|\s)--?tags=(\S*)`)
 var private = regexp.MustCompile(`(?i)pass|secret|token|key|credential|auth|://[^/\s]*@`)
 
 // confine limits the environment of this process and all that it starts, until undo.
@@ -587,34 +567,39 @@ func confine(tmp, more string) (told map[string]string, left []string, undo func
 	os.Clearenv()
 	for _, v := range was {
 		k, x, ok := cutEnv(v)
+		y, passed := x, true
+		for _, l := range known() {
+			if l.env != nil && passed {
+				y, passed = l.env(k, y)
+			}
+		}
 		switch {
 		case !ok || k == "TMPDIR" || k == "TMP" || k == "TEMP":
 			continue
 		case slices.Contains(named, k):
 			told[k] = "(passed on with -env)"
-		case plainEnv.MatchString(k):
-		case !toldEnv.MatchString(k):
+		case plainEnv().MatchString(k):
+		case !toldEnv().MatchString(k) || !passed:
 			left = append(left, k)
 			continue
-		case k == "GOFLAGS": // could swap any file. The tags are the build's choice
-			if m := tagsFlag.FindStringSubmatch(x); m != nil {
-				x = "-tags=" + m[1]
-			} else {
-				x = "-tags="
-			}
-			told[k] = x
-		case k == "GOWORK" && x != "off":
-			left = append(left, k)
-			continue
-		case private.MatchString(k + "=" + x):
-			told[k] = "(set, and not shown)"
+		case private.MatchString(k + "=" + y):
+			x, told[k] = y, "(set, and not shown)"
 		default:
-			told[k] = x
+			x, told[k] = y, y
 		}
 		os.Setenv(k, x)
 	}
-	if told["GOFLAGS"] == "" {
-		os.Setenv("GOFLAGS", "-tags=") // or a value from go env -w would count
+	for _, l := range known() {
+		for k, v := range l.setEnv {
+			if os.Getenv(k) == "" {
+				os.Setenv(k, v)
+			}
+		}
+	}
+	// A test may make a repository of its own. With the user's settings, each commit could ask for a key to sign with.
+	for _, v := range settings([][2]string{{"commit.gpgSign", "false"}, {"tag.gpgSign", "false"}, {"tag.forceSignAnnotated", "false"}}) {
+		k, x, _ := strings.Cut(v, "=")
+		os.Setenv(k, x)
 	}
 	os.Setenv("TMPDIR", tmp)
 	if os.PathSeparator == '\\' {

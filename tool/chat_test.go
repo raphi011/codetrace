@@ -823,6 +823,9 @@ func TestServe(t *testing.T) {
 
 // What the page sends, shows and refuses, run without a browser.
 func TestChatPage(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	tr := recorded(t, "-dir", "../shop", "-run", "TestCreateOrder", "-pkg", "./api")
 	has(t, page(t, tr, "chat"), `
 shortened 7021(cut, there is more)

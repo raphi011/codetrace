@@ -15,6 +15,9 @@ import (
 // TestRandomLoops writes functions with loops of all kinds in each other, runs them here and in a
 // JVM, and compares the rounds and values that were recorded with those that they had here.
 func TestRandomLoops(t *testing.T) {
+	if apartJVM(t, "gradle") {
+		return
+	}
 	files, seed := 6, int64(1)
 	if s := os.Getenv("CODETRACE_LOOPS"); s != "" { // files,seed
 		fmt.Sscanf(s, "%d,%d", &files, &seed)
@@ -217,8 +220,13 @@ func (g *loopGen) end() string {
 	return ";"
 }
 func (g *loopGen) line(s string, a ...any) {
-	g.n++
-	fmt.Fprintf(&g.b, strings.Repeat("    ", g.in)+s+"\n", a...)
+	s = fmt.Sprintf(strings.Repeat("    ", g.in)+s+"\n", a...)
+	if g.r.Intn(2) == 0 { // a condition over several lines
+		next := "\n" + strings.Repeat("    ", g.in+2)
+		s = strings.NewReplacer(" && ", next+"&& ", " || ", next+"|| ").Replace(s)
+	}
+	g.n += strings.Count(s, "\n")
+	g.b.WriteString(s)
 }
 
 func (g *loopGen) method(name string, seed int64) *looped {

@@ -2,6 +2,7 @@ package codetrace.jvm;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -563,6 +564,116 @@ final class Source {
 
     private static final Set<String> GOES_ON = new HashSet<>(Arrays.asList(". ?. ?: && || as else :: -> == != <= >= catch finally".split(" ")));
     private static final Set<String> WANTS = new HashSet<>(Arrays.asList(". ?. ?: && || as = , -> == != <= >= < + - * / % += -= *= /= .. else return throw in is to and or until downTo step".split(" ")));
+
+    // ---- expressions over several lines
+
+    private int[] first; // the token that the statement of each one begins with
+    private int[] ends; // by that, the last token of the statement
+
+    /** first tells which tokens are of one statement. What is in the { } of an expression is of others. */
+    int first(int i) {
+        if (first != null) return first[i];
+        first = new int[toks.size()];
+        ends = new int[toks.size()];
+        BitSet soft = new BitSet(); // the braces around the elements of an array
+        List<int[]> around = new ArrayList<>();
+        int cur = 0, deep = 0;
+        boolean next = true;
+        for (int k = 0; k < toks.size(); k++) {
+            boolean sign = !name(k);
+            if (sign && is(k, "}") && match(k) >= 0 && !soft.get(match(k))) {
+                if (!around.isEmpty()) { int[] o = around.remove(around.size() - 1); cur = o[0]; deep = o[1]; }
+                first[k] = cur; ends[cur] = k;
+                next = deep == 0 && (kotlin ? is(k + 1, "else") ? then(cur) : newline(k + 1) && !GOES_ON.contains(toks.get(k + 1).s) : name(k + 1) && !is(k + 1, "instanceof") || is(k + 1, "{", "(", "@"));
+                continue;
+            }
+            boolean otherwise = !sign && is(k, "else") && deep == 0 && (!kotlin || next || then(cur));
+            if (next || otherwise || kotlin && deep == 0 && newline(k) && !GOES_ON.contains(toks.get(k).s) && !WANTS.contains(toks.get(k - 1).s)
+                && !(is(k - 1, ")") && match(k - 1) > 0 && is(match(k - 1) - 1, "if", "when"))) cur = k;
+            first[k] = cur; ends[cur] = k;
+            next = otherwise || !sign && is(k, "do", "try", "finally");
+            if (!sign) continue;
+            if (open(k)) {
+                if (is(k, "{") && !(!kotlin && (is(k - 1, "]", "=", ",", "(") || is(k - 1, "{") && soft.get(k - 1)))) { around.add(new int[]{cur, deep}); deep = 0; next = true; continue; }
+                if (is(k, "{")) soft.set(k);
+                deep++;
+            } else if (close(k)) {
+                deep = Math.max(0, deep - 1);
+                next = deep == 0 && is(k, ")") && match(k) == cur + 1 && is(cur, "if", "while", "for", "catch", "synchronized", "try");
+            } else if (deep == 0) next = is(k, ";") || is(k, "->") && (kotlin || is(cur, "case", "default")) || is(k, ":") && !kotlin && (is(cur, "case", "default") || cur == k - 1)
+                || is(k, "@") && kotlin && cur == k - 1 && is(k + 1, "for", "while", "do");
+        }
+        return first[i];
+    }
+
+    /** then tells whether a statement is what an if that is none of an expression does. */
+    private boolean then(int s) { return is(s - 1, ")") && match(s - 1) > 0 && is(match(s - 1) - 1, "if") && first[match(s - 1) - 1] == match(s - 1) - 1; }
+
+    /** span gives the lines of the statement around a token. */
+    int[] span(int i) { int s = first(i); return new int[]{toks.get(s).line, toks.get(ends[s]).endLine}; }
+
+    /** forks tells whether what comes after a token may be left out: && || ? : ?: ?. and else. */
+    boolean forks(int k) {
+        if (name(k)) return kotlin && is(k, "else") && !is(k + 1, "->");
+        if (kotlin) return is(k, "&&", "||", "?:", "?.");
+        if (is(k, ":")) { int o = opener(k); return !is(first(k), "case", "default", "assert") && first(k) != k - 1 && !(o > 0 && is(o - 1, "for")); }
+        return is(k, "&&", "||") || is(k, "?") && !is(k + 1, "extends", "super", ">", ",");
+    }
+
+    /** opener is the bracket around a token in its statement, or -1. */
+    private int opener(int i) {
+        for (int k = i - 1, s = first(i); k >= s; k--) {
+            if (close(k)) { k = match(k); if (k < 0) return -1; } else if (open(k)) return k;
+        }
+        return -1;
+    }
+
+    /** guard is the token that decides whether the code at another one runs when its statement does, or -1. */
+    int guard(int i) {
+        for (int k = i - 1, s = first(i); k >= s; k--) {
+            if (close(k)) {
+                k = match(k);
+                if (k < 0) return -1;
+                if (kotlin && k - 1 > s && is(k - 1, "if") && name(k - 1)) return k - 1;
+            } else if (is(k, ",") && !name(k)) {
+                k = opener(k);
+                if (k < 0) return -1;
+            } else if (forks(k)) return k;
+        }
+        return -1;
+    }
+
+    /** operand is the first token of what a guard decides about. */
+    int operand(int g) { return is(g, "if") ? match(g + 1) + 1 : g + 1; }
+
+    /** reach is its last one. */
+    int reach(int g) {
+        int s = first(g), k = operand(g), depth = 0;
+        String[] ends = is(g, "&&") ? new String[]{"||", "?", ":", "?:"} : is(g, "||") ? new String[]{"?", ":", "?:"} : is(g, "?:") ? new String[]{"&&", "||", "==", "!=", "<", ">", "<=", ">="} : new String[0];
+        for (int from = k; k < toks.size() && first(k) == s; k = skip(k)) {
+            if (close(k) || !name(k) && (is(k, ",", ";") || is(k, ends)) || kotlin && is(k, "else")) break;
+            if (is(g, "?.") && !(name(k) && (k == from || !name(k - 1) && !close(k - 1)) || is(k, ".", "?.", "!!") || open(k))) break;
+            if (is(g, "?", ":") && is(k, "?") && forks(k)) depth++;
+            if (is(g, "?", ":") && is(k, ":") && depth-- == 0) break;
+        }
+        return Math.max(operand(g), k - 1);
+    }
+
+    /** branch is what comes after if ( ) or while ( ) on the line where the part that g decides on ends, or -1. It is on that part's line, but runs after it. */
+    int branch(int g) {
+        for (int k = reach(g) + 1; k < toks.size() && close(k) && match(k) > 0; k++) if (is(k, ")") && is(match(k) - 1, "if", "while", "for"))
+            return k + 1 < toks.size() && toks.get(k + 1).line == toks.get(reach(g)).endLine && !(is(k + 1, "{", ";") && (k + 2 >= toks.size() || newline(k + 2))) ? k + 1 : -1;
+        return -1;
+    }
+
+    /** end is where a segment for what g decides on ends: with such a branch at the end of the line. */
+    int[] end(int g) { Tok c = toks.get(reach(g)); return branch(g) < 0 ? new int[]{c.endLine, c.endCol} : new int[]{c.endLine + 1, 1}; }
+
+    /** head is the first token on a line that stands for code of its own, or -1. */
+    int head(int line) {
+        for (int k = line > 0 && line < firstOnLine.length ? firstOnLine[line] : -1; k >= 0 && k < toks.size() && toks.get(k).line == line; k++) if (!close(k) && !is(k, ",", ";", "{", "(", "->", "else") && !forks(k)) return k;
+        return -1;
+    }
 
     /** exprEnd is the last token of the Kotlin expression at i, which newlines end. */
     int exprEnd(int i) {

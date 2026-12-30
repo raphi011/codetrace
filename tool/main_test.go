@@ -30,6 +30,9 @@ func recorded(t *testing.T, args ...string) *Trace {
 
 // The example matches Go's coverage, and its notes still hold.
 func TestShop(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	tr := recorded(t, "-dir", "../shop", "-pkg", "./api", "-run", "TestCreateOrder")
 	if len(tr.Check.Mismatches) > 0 || len(tr.Nodes) == 0 {
 		t.Errorf("%d calls, mismatches %v", len(tr.Nodes), tr.Check.Mismatches)

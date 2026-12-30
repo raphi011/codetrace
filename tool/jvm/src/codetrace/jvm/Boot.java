@@ -29,7 +29,8 @@ public final class Boot {
         }
         Path dir = Paths.get(o.get("dir"));
         Rt.out = Paths.get(o.get("out"));
-        if (!o.getOrDefault("redact", "").isEmpty()) Rt.redact = Pattern.compile(o.get("redact")); // as codetrace translated it
+        if (!o.getOrDefault("redact", "").isEmpty()) Rt.redact = Pattern.compile(o.get("redact"));
+        Rt.CALLS = Integer.parseInt(o.get("calls"));
         Index index = new Index(dir, files);
         Weaver weaver = new Weaver(index);
         Rt.program = () -> new Program(index, weaver).write();

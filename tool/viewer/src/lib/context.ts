@@ -52,6 +52,7 @@ function source(M: Model, file: string, lines: number[], call = -1, lo?: number,
     if (n && f && f.file === file && L >= f.line && L <= f.end) {
       const st = M.status(call, L, from, to), o: Record<string, string> = {};
       if (st === 'no' && raw[L - 1].trim()) more = "didn't run in this call";
+      else if (st === 'unknown' && raw[L - 1].trim()) more = 'may have run: the call never ended, and nothing tells how far it got';
       else if (st === 'lit') more = 'inner function, runs as a call of its own';
       for (const v of n.vals) if (v.line === L && v.q >= from && v.q < to) v.n.forEach((k, j) => (o[k] = v.v[j]));
       const set = Object.entries(o).map(([k, v]) => k + ' = ' + val(tidy(v), 200)).join('; '); if (set) more = 'then ' + set;

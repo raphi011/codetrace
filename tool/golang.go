@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -32,88 +30,126 @@ var runtimeSrc []byte
 // golang rewrites the source of a module. The copies go through -overlay.
 type golang struct{}
 
-var goLang = Lang{ID: "go", Name: "Go", PkgSep: "/", Task: "goroutine", Panicked: "panicked", Syntax: map[string]Syntax{"go": {
-	Keywords: strings.Fields("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var"),
-	Line:     []string{"//"},
-	Block:    [][2]string{{"/*", "*/"}},
-	Strings:  []Quote{{Open: "\"", Close: "\"", Escape: true}, {Open: "`", Close: "`", Lines: true}, {Open: "'", Close: "'", Escape: true, Char: true}},
-}}}
+var goLanguage = Language{
+	Lang: Lang{ID: "go", Name: "Go", PkgSep: "/", Task: "goroutine", Panicked: "panicked", Nothing: []string{"nil"}, Syntax: map[string]Syntax{"go": {
+		Keywords: strings.Fields("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var"),
+		Line:     []string{"//"},
+		Block:    [][2]string{{"/*", "*/"}},
+		Strings:  []Quote{{Open: "\"", Close: "\"", Escape: true}, {Open: "`", Close: "`", Lines: true}, {Open: "'", Close: "'", Escape: true, Char: true}},
+	}}},
+	Detect:     []string{"go.mod"},
+	BuildFiles: []string{"go\\.(mod|sum|work|work\\.sum)", "vendor/.*", "[^/]*\\.syso"}, // the linker takes those along
+	TestFiles:  []string{"testdata/.*", "[^/]*_test\\.go"},
 
-func (golang) name() string           { return "go" }
-func (golang) detect(dir string) bool { return exists(dir, "go.mod") }
-
-func (golang) record(r Request) error {
-	tmp, err := scratch()
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
-	var skip, hide *regexp.Regexp
-	if r.Skip != "" {
-		if skip, err = regexp.Compile(r.Skip); err != nil {
-			return err
+	plainEnv: []string{"GOPATH|GOROOT|GOCACHE|GOMODCACHE|GOBIN|GOENV|GOPROXY|GOPRIVATE|GONOPROXY|GONOSUMDB|GONOSUMCHECK|GOSUMDB|GOINSECURE|GOAUTH|GOVCS|GOTELEMETRY\\w*"},
+	toldEnv:  []string{"CGO_\\w+|GO(OS|ARCH|ARM|ARM64|AMD64|386|DEBUG|MAXPROCS|GC|MEMLIMIT|EXPERIMENT|TOOLCHAIN|RACE|TRACEBACK|FIPS140|WORK|FLAGS)"},
+	setEnv:   map[string]string{"GOFLAGS": "-tags="}, // or a value from go env -w would count
+	env: func(k, v string) (string, bool) {
+		switch k {
+		case "GOFLAGS": // could swap any file. The tags are the build's choice
+			if m := tagsFlag.FindStringSubmatch(v); m != nil {
+				return "-tags=" + m[1], true
+			}
+			return "-tags=", true
+		case "GOWORK":
+			return v, v == "off"
 		}
-	}
-	if r.Redact != "" {
-		if hide, err = regexp.Compile("(?i)" + r.Redact); err != nil {
-			return err
+		return v, true
+	},
+	settings: func(dir string) map[string]string {
+		m := map[string]string{}
+		c := exec.Command("go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOWORK", "GOEXPERIMENT")
+		c.Dir = dir
+		if b, err := c.Output(); err != nil || json.Unmarshal(b, &m) != nil {
+			return nil
+		}
+		if m["GOFLAGS"] == "-tags=" {
+			delete(m, "GOFLAGS")
+		}
+		return m
+	},
+	elsewhere: func(name string, b []byte) (to []string) {
+		if n := path.Base(name); n == "go.mod" || n == "go.work" {
+			for _, m := range replaced.FindAllStringSubmatch(string(b), -1) {
+				to = append(to, m[1])
+			}
+		}
+		return
+	},
+}
+
+var tagsFlag = regexp.MustCompile(`(?:^|\s)--?tags=(\S*)`)
+var replaced = regexp.MustCompile(`(?m)^\s*(?:(?:replace\s+)?[^\s/]\S*(?:\s+v\S+)?\s*=>|use\b|)\s*"?(/[^/\s"][^\s"]*|\.\.?(?:/[^\s"]*)?)(?:"|\s|$)`)
+
+func (golang) name() string                { return goLanguage.ID }
+func (golang) language() (Language, error) { return goLanguage, nil }
+
+// goSession is one recording of a Go module.
+type goSession struct {
+	*goModule
+	r     Request
+	pkgs  []string // those that have the test
+	cover string   // Go's coverage file
+}
+
+func (golang) begin(r Request) (session, error) {
+	var hide *regexp.Regexp
+	var err error
+	if r.RE2 != "" {
+		if hide, err = regexp.Compile("(?i)" + r.RE2); err != nil {
+			return nil, err
 		}
 	}
 	if r.Pkg == "" {
 		r.Pkg = "./..."
 	}
-	m, err := instrument(r.Dir, tmp, skip, hide)
-	if err != nil {
-		return err
+	s := &goSession{r: r, cover: filepath.Join(r.Work, "cov")}
+	if s.goModule, err = instrument(r, hide); err != nil {
+		return nil, err
 	}
-	m.Format, m.Command = format, "go test -run "+r.Run+" "+r.Pkg
-	if err := writeJSON(r.Out, "program.json", m.Program); err != nil {
-		return err
-	}
+	s.Command = "go test -run " + r.Run + " " + r.Pkg
 	// Only the packages that have the test: another one's test binary runs the init code
 	// of what it imports, which has nothing to do with this test.
-	pkgs, err := withTest(r.Dir, r.Pkg, r.Run)
-	if err != nil {
-		return err
+	s.pkgs, err = withTest(r.Dir, r.Pkg, r.Run)
+	return s, err
+}
+
+// test runs go test. A build error is one, a test that fails isn't.
+func (s *goSession) test(record bool) (x said, err error) {
+	r := s.r
+	how, env := []string{"-covermode=atomic", "-coverpkg=./...", "-coverprofile=" + s.cover}, os.Environ()
+	if record {
+		how = []string{"-vet=off", "-p=1", "-overlay", s.overlay}
+		env = append(env, "ZZTRACE="+filepath.Join(r.Out, "events"), "ZZMOD="+s.Module, "ZZPATH="+s.path, "ZZDIR="+r.Dir, "ZZREDACT="+r.RE2, "ZZCALLS="+strconv.Itoa(r.Calls))
 	}
-	cov := filepath.Join(tmp, "cov")
-	failed, err := goTest(r, nil, append([]string{"-count=1", "-run", r.Run, "-covermode=atomic", "-coverpkg=./...", "-coverprofile=" + cov}, pkgs...)...)
-	if err != nil {
-		return err
-	}
-	if b, err := os.ReadFile(cov); err == nil { // a test that ends the process leaves none
-		if err := writeJSON(r.Out, "coverage.json", m.profile(string(b))); err != nil {
-			return err
+	c := exec.Command("go", slices.Concat([]string{"test", "-timeout", r.limit().String(), "-count=1", "-run", r.Run}, how, s.pkgs)...)
+	var out bytes.Buffer
+	c.Dir, c.Env, c.Stdout, c.Stderr = r.Dir, env, &out, &out
+	x.Test = "passed"
+	if err := runLimited(c, r.limit()+5*time.Minute, nil); err != nil { // go test stops the test, and has to build it before
+		b := out.Bytes()
+		if errors.As(err, new(overdue)) {
+			return x, fmt.Errorf("go test didn't end: %s\n%s", err, b)
+		}
+		if bytes.Contains(b, []byte("[build failed]")) || bytes.Contains(b, []byte("[setup failed]")) {
+			return x, fmt.Errorf("%s", b)
+		}
+		x = said{Test: "failed", Late: bytes.Contains(b, []byte("panic: test timed out after ")), Message: why(string(b)), Output: string(b)}
+		for _, m := range failedTest.FindAllSubmatch(b, -1) {
+			x.Failed = append(x.Failed, string(m[1]))
 		}
 	}
-	raw := filepath.Join(tmp, "events")
-	if err := os.Mkdir(raw, 0o700); err != nil {
-		return err
+	return x, nil
+}
+
+var failedTest = regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)`)
+
+func (s *goSession) finish(check bool) (*Program, *Coverage, error) {
+	b, err := os.ReadFile(s.cover)
+	if err != nil || !check { // a test that ends the process leaves none
+		return s.Program, nil, nil
 	}
-	again, err := goTest(r, []string{"ZZTRACE=" + raw, "ZZMOD=" + m.Module, "ZZPATH=" + m.path, "ZZDIR=" + r.Dir, "ZZREDACT=" + r.Redact},
-		append([]string{"-count=1", "-run", r.Run, "-vet=off", "-p=1", "-overlay", m.overlay}, pkgs...)...)
-	if err != nil {
-		return err
-	}
-	said := map[string]string{"test": "passed"}
-	if failed != "" || again != "" {
-		said["test"] = "failed"
-		if r.Redact == "" { // it may hold what is to be hidden
-			said["message"] = why(cmp.Or(again, failed))
-		}
-	}
-	if strings.Contains(failed+again, timedOut) {
-		n := "The test was stopped after " + brisk(r.limit()) + ", the time limit. What it did until then is recorded. -timeout allows more."
-		fmt.Fprintf(os.Stderr, "WARNING: %s\n", n)
-		m.Notes = append(m.Notes, n)
-		if err := writeJSON(r.Out, "program.json", m.Program); err != nil {
-			return err
-		}
-	}
-	if err := writeJSON(r.Out, "outcome.json", said); err != nil {
-		return err
-	}
-	return merge(raw, filepath.Join(r.Out, "events.ndjson"))
+	return s.Program, s.profile(string(b)), nil
 }
 
 // withTest lists the packages of a pattern that have a matching test.
@@ -163,62 +199,24 @@ func withTest(dir, pattern, run string) ([]string, error) {
 
 var testName = regexp.MustCompile("^(Test|Example|Fuzz)")
 
-// merge puts the events of each process after those of the one before, with numbers of their own.
-func merge(dir, out string) error {
-	fs, err := os.ReadDir(dir) // the names begin with the time a process started
-	if err != nil {
-		return err
-	}
-	var b bytes.Buffer
-	q, g, tok := 0, 0, 0
-	for _, f := range fs {
-		r, err := os.Open(filepath.Join(dir, f.Name()))
-		if err != nil {
-			return err
-		}
-		q0, g0, tok0 := q, g, tok
-		d := json.NewDecoder(r)
-		for {
-			var e map[string]json.RawMessage
-			if err = d.Decode(&e); err != nil {
-				break
-			}
-			for k, x := range map[string]struct {
-				last *int
-				base int
-			}{"q": {&q, q0}, "g": {&g, g0}, "tok": {&tok, tok0}} {
-				if n, err := strconv.Atoi(string(e[k])); err == nil && n > 0 {
-					e[k] = json.RawMessage(strconv.Itoa(n + x.base))
-					*x.last = max(*x.last, n+x.base)
-				}
-			}
-			l, _ := json.Marshal(e)
-			b.Write(append(l, '\n'))
-		}
-		r.Close()
-		if err != io.EOF && err != io.ErrUnexpectedEOF { // a killed process may leave half a line
-			return fmt.Errorf("%s: %w", f.Name(), err)
-		}
-	}
-	return os.WriteFile(out, b.Bytes(), 0o600)
-}
-
 var profileLine = regexp.MustCompile(`^(.+):(\d+)\.(\d+),(\d+)\.(\d+) \d+ (\d+)$`)
 
 // profile turns Go's coverage file into blocks.
-func (m *goModule) profile(s string) Coverage {
-	c, seen := Coverage{Tool: "Go's coverage", Counts: true, Blocks: []Block{}}, map[Block]int{}
+func (m *goModule) profile(s string) *Coverage {
+	c, seen := &Coverage{Tool: "Go's coverage", Blocks: []Block{}}, map[string]int{}
 	for _, l := range strings.Split(s, "\n") {
 		if x := profileLine.FindStringSubmatch(l); x != nil {
-			b := Block{File: strings.TrimPrefix(x[1], m.path+"/")}
+			b := Block{File: strings.TrimPrefix(x[1], m.path+"/"), Cols: []int{0}, Counts: true}
 			b.Line, _ = strconv.Atoi(x[2])
-			b.Col, _ = strconv.Atoi(x[3])
+			b.Cols[0], _ = strconv.Atoi(x[3])
 			b.Hits, _ = strconv.Atoi(x[6])
 			if f := m.claims[b.File]; f != "" {
 				b.File = f
 			}
-			at := b // each test binary has blocks of its own
-			at.Hits = 0
+			if ls := strings.Split(m.Files[b.File], "\n"); x[2] == x[4] && x[3] == x[5] && b.Line <= len(ls) && b.Cols[0] > 0 && strings.HasPrefix(ls[b.Line-1][min(b.Cols[0]-1, len(ls[b.Line-1])):], "{") {
+				b.Cols[0]++ // nothing is before a label: it means the inside of the function, but says where that opens
+			}
+			at := fmt.Sprint(b.File, b.Line, b.Cols) // each test binary has blocks of its own
 			if i, ok := seen[at]; ok {
 				c.Blocks[i].Hits += b.Hits
 				continue
@@ -244,7 +242,11 @@ type ins struct {
 }
 
 // instrument reads the module and writes instrumented copies to tmp, with an overlay file that swaps them in.
-func instrument(abs, tmp string, skip, hide *regexp.Regexp) (*goModule, error) {
+func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
+	abs, tmp, ours := r.Dir, r.Work, map[string]bool{}
+	for _, f := range r.Files {
+		ours[f] = true
+	}
 	cfg := &packages.Config{Dir: abs, Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes |
 		packages.NeedTypesInfo | packages.NeedModule | packages.NeedImports | packages.NeedDeps}
 	pkgs, err := packages.Load(cfg, "./...")
@@ -254,10 +256,11 @@ func instrument(abs, tmp string, skip, hide *regexp.Regexp) (*goModule, error) {
 	if packages.PrintErrors(pkgs) > 0 {
 		return nil, fmt.Errorf("the module does not compile")
 	}
-	t := &Program{Lang: goLang, Files: map[string]string{}, Refs: map[string][][4]int{}}
+	t := &Program{Files: map[string]string{}, Refs: map[string][][4]int{}}
 	m := &goModule{Program: t, claims: map[string]string{}}
 	ov, root := map[string]string{}, ""
 	defs := map[types.Object]int{}
+	spans := bytes.NewBufferString("\nvar long = map[string]int{")
 	for _, p := range pkgs {
 		if p.Module == nil {
 			continue
@@ -270,7 +273,7 @@ func instrument(abs, tmp string, skip, hide *regexp.Regexp) (*goModule, error) {
 				continue
 			}
 			rel = filepath.ToSlash(rel)
-			if ast.IsGenerated(f) || skip != nil && skip.MatchString(rel) {
+			if ast.IsGenerated(f) || !ours[rel] {
 				continue
 			}
 			src, err := os.ReadFile(full)
@@ -291,6 +294,9 @@ func instrument(abs, tmp string, skip, hide *regexp.Regexp) (*goModule, error) {
 					m.claims[filepath.ToSlash(x)] = rel
 				}
 			}
+			for l, z := range long(p.Fset, f) {
+				fmt.Fprintf(spans, "%q: %d, ", rel+":"+strconv.Itoa(l), z)
+			}
 			q := filepath.Join(tmp, strings.ReplaceAll(rel, "/", "__"))
 			if err := os.WriteFile(q, rewrite(t, p, f, rel, src, hide), 0o600); err != nil {
 				return nil, err
@@ -308,9 +314,10 @@ func instrument(abs, tmp string, skip, hide *regexp.Regexp) (*goModule, error) {
 	if err != nil {
 		return nil, err
 	}
+	spans.WriteString("}\n")
 	m.path = path.Join(t.Module, filepath.ToSlash(sub))
 	rt := filepath.Join(tmp, "zz_rt.go")
-	if err := os.WriteFile(rt, append(slices.Clone(runtimeSrc), secrets(t, hide)...), 0o600); err != nil {
+	if err := os.WriteFile(rt, slices.Concat(runtimeSrc, []byte(secrets(t, hide)), spans.Bytes()), 0o600); err != nil {
 		return nil, err
 	}
 	ov[filepath.Join(root, "zztrace", "rt.go")] = rt
@@ -319,10 +326,49 @@ func instrument(abs, tmp string, skip, hide *regexp.Regexp) (*goModule, error) {
 	return m, os.WriteFile(m.overlay, b, 0o600)
 }
 
-// secrets tells the runtime which parameters and results to redact, and which functions. It doesn't know their names.
+// long finds the statements over several lines: for each line but the last, which that is. Go says in which order it calls
+// functions there, but not when it looks at variables and elements. So when one panics, the lines below can have run or not.
+func long(fset *token.FileSet, f *ast.File) map[int]int {
+	last := map[int]int{}
+	put := func(a, z token.Pos) {
+		x, y := fset.PositionFor(a, false).Line, fset.PositionFor(z, false).Line
+		for l := x; l < y; l++ {
+			last[l] = y
+		}
+		delete(last, y)
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.IfStmt:
+			put(v.Pos(), v.Cond.End())
+		case *ast.ForStmt:
+			put(v.Pos(), v.Body.Lbrace)
+		case *ast.RangeStmt:
+			put(v.Pos(), v.X.End())
+		case *ast.SwitchStmt:
+			put(v.Pos(), v.Body.Lbrace)
+		case *ast.TypeSwitchStmt:
+			put(v.Pos(), v.Body.Lbrace)
+		case *ast.CaseClause:
+			put(v.Pos(), v.Colon)
+		case *ast.BlockStmt, *ast.LabeledStmt, *ast.SelectStmt, *ast.CommClause:
+		case ast.Stmt:
+			put(v.Pos(), v.End())
+		}
+		return true
+	})
+	return last
+}
+
+// secrets tells the runtime which parameters and results to redact, which functions, and with which segment one starts.
+// It doesn't know their names.
 func secrets(t *Program, hide *regexp.Regexp) string {
 	var b strings.Builder
-	b.WriteString("\nvar secrets = map[int][2][]int{")
+	b.WriteString("\nvar entry = []int{")
+	for _, f := range t.Fns {
+		fmt.Fprintf(&b, "%d, ", f.Seg)
+	}
+	b.WriteString("}\nvar secrets = map[int][2][]int{")
 	var hushed []string
 	for i, f := range t.Fns {
 		var at [2][]string
@@ -491,7 +537,7 @@ func refs(t *Program, p *packages.Package, f *ast.File, rel, abs string, defs ma
 		}
 		k, ok := defs[o]
 		if !ok {
-			d := Def{Sig: types.ObjectString(o, qual)}
+			d := Def{Kind: kind(o), Sig: types.ObjectString(o, qual)}
 			pos := p.Fset.PositionFor(o.Pos(), false)
 			if r, err := filepath.Rel(abs, pos.Filename); err == nil && !strings.HasPrefix(r, "..") && pos.IsValid() {
 				d.File, d.Line = filepath.ToSlash(r), pos.Line
@@ -506,6 +552,24 @@ func refs(t *Program, p *packages.Package, f *ast.File, rel, abs string, defs ma
 		t.Refs[rel] = append(t.Refs[rel], [4]int{x.Line, x.Column, len(id.Name), k})
 		return true
 	})
+}
+
+// kind says what a name stands for, in the words that all languages share.
+func kind(o types.Object) string {
+	switch v := o.(type) {
+	case *types.TypeName:
+		return "type"
+	case *types.Func, *types.Builtin:
+		return "func"
+	case *types.Const, *types.Label:
+		return "const"
+	case *types.Var:
+		if v.IsField() {
+			return "field"
+		}
+		return "var"
+	}
+	return ""
 }
 
 func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byte, hide *regexp.Regexp) []byte {
@@ -562,7 +626,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 		if a == nil {
 			return ""
 		}
-		return fmt.Sprintf("zz_.V(%d, %s); ", ln, strings.Join(a, ", "))
+		return fmt.Sprintf("zz_.V(zzf, %d, %s); ", ln, strings.Join(a, ", "))
 	}
 	stmtVals := func(s ast.Stmt) string {
 		switch v := s.(type) {
@@ -597,22 +661,28 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 		return
 	}
 	// list registers the straight-line segments of a statement list.
-	list := func(fn int, open, end token.Pos, ss []ast.Stmt, entered bool, pre string) int {
+	list := func(fn int, open, end token.Pos, ss []ast.Stmt, begin, pre string) int {
 		first := len(t.Segs)
 		t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(open), B: lc(end)})
 		cur := first
-		if !entered {
-			add(open, fmt.Sprintf(" zz_.B(%d); %s", cur, pre))
+		if begin != "" {
+			add(open, fmt.Sprintf(" zz_.%s(zzf, %d); %s", begin, cur, pre))
 		}
 		for i, s := range ss {
-			if i > 0 && splits(ss[i-1]) {
+			inner, at := s, s.Pos()
+			for l, ok := inner.(*ast.LabeledStmt); ok; l, ok = inner.(*ast.LabeledStmt) {
+				inner = l.Stmt
+				switch inner.(type) {
+				case *ast.LabeledStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt: // it names these for break and continue
+				default:
+					at = l.Colon + 1 // where a goto comes in
+				}
+			}
+			if i > 0 && splits(ss[i-1]) || at != s.Pos() {
 				t.Segs[cur].B = lc(s.Pos())
 				cur = len(t.Segs)
 				t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(s.Pos()), B: lc(end)})
-				add(s.Pos(), fmt.Sprintf("zz_.B(%d); ", cur))
-			}
-			if i > 0 && !splits(ss[i-1]) && callsIn(ss[i-1]) {
-				add(s.Pos(), fmt.Sprintf("zz_.A(%d); ", line(s.Pos())))
+				add(at, fmt.Sprintf(" zz_.B(zzf, %d); ", cur))
 			}
 			if g, ok := s.(*ast.GoStmt); ok {
 				uid++
@@ -621,10 +691,13 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 				if lit {
 					v := fmt.Sprintf("zzg%d", uid)
 					joined[l] = v
-					add(s.Pos(), fmt.Sprintf("%s := zz_.Go(%d, %q, true); ", v, line(g.Pos()), at))
+					add(s.Pos(), fmt.Sprintf("%s := zz_.Go(zzf, %d, %q, true); ", v, line(g.Pos()), at))
 				} else {
-					add(s.Pos(), fmt.Sprintf("zz_.Go(%d, %q, false); ", line(g.Pos()), at))
+					add(s.Pos(), fmt.Sprintf("zz_.Go(zzf, %d, %q, false); ", line(g.Pos()), at))
 				}
+			}
+			if _, ok := inner.(*ast.DeferStmt); ok {
+				add(s.End(), "; defer zz_.D(zzf)")
 			}
 			if v := stmtVals(s); v != "" {
 				add(s.End(), "; "+strings.TrimSuffix(v, "; "))
@@ -684,7 +757,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 			c = ", " + c
 		}
 		add(body.Lbrace+1, fmt.Sprintf(" %szzf := zz_.Enter(%d%s); defer func() { zz_.Exit(zzf, []any{%s}, []any{%s}) }(); ", join, id, c, strings.Join(res, ", "), in))
-		seg := list(id, body.Lbrace+1, body.Rbrace, body.List, true, "")
+		seg := list(id, body.Lbrace+1, body.Rbrace, body.List, "", "")
 		t.Fns[id].Seg = seg
 		return id
 	}
@@ -693,7 +766,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 	var walk func(n ast.Node, fn int, name, of string)
 	walk = func(root ast.Node, fn int, name, of string) {
 		lits := 0
-		block := func(b *ast.BlockStmt, pre string) int { return list(fn, b.Lbrace+1, b.Rbrace, b.List, false, pre) }
+		block := func(b *ast.BlockStmt, pre string) int { return list(fn, b.Lbrace+1, b.Rbrace, b.List, "B", pre) }
 		pres := map[*ast.BlockStmt]string{}
 		ast.Inspect(root, func(n ast.Node) bool {
 			switch v := n.(type) {
@@ -719,9 +792,14 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 				case *ast.IfStmt:
 					pres[e.Body] = pre
 					// Its condition runs less often than the code around it, so it is a segment, in a block of its own.
-					add(e.Pos(), fmt.Sprintf("{ zz_.B(%d); ", len(t.Segs)))
+					add(e.Pos(), fmt.Sprintf("{ zz_.B(zzf, %d); ", len(t.Segs)))
 					add(e.End(), " }")
 					t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(e.Pos()), B: lc(e.Body.Lbrace + 1)})
+				}
+			case *ast.BinaryExpr: // the second part of a && b doesn't always run. It is a segment if it has lines of its own
+				if (v.Op == token.LAND || v.Op == token.LOR) && line(v.Y.Pos()) > line(v.X.End()) && p.TypesInfo.Types[v].Value == nil {
+					add(v.Y.Pos(), fmt.Sprintf("zz_.T(zzf, %d) == 0 && ", len(t.Segs)))
+					t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(v.Y.Pos()), B: lc(v.Y.End())})
 				}
 			case *ast.ForStmt:
 				if v.Init != nil {
@@ -735,13 +813,19 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 				if v.Tok != token.ILLEGAL {
 					pre = vals(line(v.Pos()), []ast.Expr{v.X}, v.Key, v.Value)
 				}
-				s := block(v.Body, pre)
+				begin := "B"
+				if x := p.TypesInfo.TypeOf(v.X); x != nil {
+					if _, over := x.Underlying().(*types.Signature); over {
+						begin = "R"
+					}
+				}
+				s := list(fn, v.Body.Lbrace+1, v.Body.Rbrace, v.Body.List, begin, pre)
 				pres[v.Body] = "done"
 				t.Loops = append(t.Loops, Loop{fn, line(v.Pos()), line(v.Body.Lbrace), line(v.Body.Rbrace), s})
 			case *ast.CaseClause:
-				list(fn, v.Colon+1, v.End()+1, v.Body, false, "")
+				list(fn, v.Colon+1, v.End()+1, v.Body, "B", "")
 			case *ast.CommClause:
-				list(fn, v.Colon+1, v.End()+1, v.Body, false, "")
+				list(fn, v.Colon+1, v.End()+1, v.Body, "B", "")
 			case *ast.SwitchStmt:
 				pres[v.Body] = "done"
 			case *ast.TypeSwitchStmt:
@@ -789,19 +873,8 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 	return lineComment.ReplaceAllFunc(b.Bytes(), func(m []byte) []byte { return bytes.Replace(m, []byte("line"), []byte("LINE"), 1) })
 }
 
-func callsIn(s ast.Stmt) (y bool) {
-	ast.Inspect(s, func(n ast.Node) bool {
-		_, call := n.(*ast.CallExpr)
-		y = y || call
-		return !y
-	})
-	return
-}
-
 // lineComment is a comment that would make the runtime report other lines than ours.
 var lineComment = regexp.MustCompile(`(?m)^//line |/\*line `)
-
-const timedOut = "panic: test timed out after "
 
 // goSays are lines that say how the test went, not why.
 var goSays = regexp.MustCompile(`^\s*(?:=== |--- |\?\s|ok\s|PASS$|FAIL|coverage:|exit status|testing: warning|\d+ calls)|^\s*$`)
@@ -818,32 +891,4 @@ func why(out string) string {
 		}
 	}
 	return strings.Join(ls, "\n")
-}
-
-// goTest runs go test and returns what a test that failed said.
-func goTest(r Request, env []string, args ...string) (failed string, err error) {
-	c := exec.Command("go", append([]string{"test", "-timeout", r.limit().String()}, args...)...)
-	c.Dir, c.Env = r.Dir, append(os.Environ(), env...)
-	var out bytes.Buffer
-	c.Stdout, c.Stderr = &out, &out
-	if err := runLimited(c, r.limit()+5*time.Minute, nil); err != nil { // go test stops the test, and has to build it before
-		b := out.Bytes()
-		if errors.As(err, new(overdue)) {
-			return "", fmt.Errorf("go test didn't end: %w\n%s", err, b)
-		}
-		// A failing test is still worth tracing; a build error is not.
-		if bytes.Contains(b, []byte("[build failed]")) || bytes.Contains(b, []byte("[setup failed]")) {
-			return "", fmt.Errorf("%s", b)
-		}
-		failed = string(b) + "\n"
-		if r.Redact != "" {
-			b = []byte(heldBack)
-		}
-		// A crash says why at its start, a failed test at its end.
-		if len(b) > 5000 {
-			b = append(append(b[:2500:2500], "\n…\n"...), b[len(b)-2500:]...)
-		}
-		fmt.Fprintf(os.Stderr, "note: the test failed, tracing it anyway:\n%s\n", b)
-	}
-	return failed, nil
 }

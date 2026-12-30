@@ -10,6 +10,9 @@ import (
 // A review of a module without git: its build directory is no change, true counts are proven and
 // what the recording lacks is told, as is a failure that has nothing to do with the finding.
 func TestJVMReview(t *testing.T) {
+	if apartJVM(t, "mvn") {
+		return
+	}
 	dir := jvmProject(t, "jvm-java", "mvn")
 	must(os.MkdirAll(filepath.Join(dir, "target", "classes"), 0o700))
 	must(os.WriteFile(filepath.Join(dir, "target", "classes", "x"), nil, 0o600))

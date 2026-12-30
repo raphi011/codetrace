@@ -67,9 +67,10 @@ final class Weaver implements Opcodes {
         boolean secret; // its name is to be redacted, so all it handles is
         List<Seg> segs = new ArrayList<>();
         List<int[]> loops = new ArrayList<>(); // line, body, end, seg
+        final List<int[]> spans = new ArrayList<>(); // for what throws in a statement over several lines: the last line that ran, and the last that can have
         Set<Integer> unclear = new TreeSet<>(); // lines of loops whose rounds the code doesn't tell
     }
-    static final class Seg { int id; int[] a, b; int block; }
+    static final class Seg { int id; int[] a, b; int block, under = -1; }
     static final class Ref { String file, owner, name, desc; int line, col, len; boolean type; }
 
     private final Index index;
@@ -152,6 +153,7 @@ final class Weaver implements Opcodes {
         }
         if (!changed) return null;
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        cw.setComputeLimits(1 << 28, 10_000_000_000L); // they are for classes that nobody trusts, and what the JVM loads is no larger than that
         cn.accept(cw);
         return cw.toByteArray();
     }
@@ -244,6 +246,8 @@ final class Weaver implements Opcodes {
         final ClassNode cn; final MethodNode mn; final String file; final Source src; final int[][] smap; final boolean inlined, big;
         AbstractInsnNode[] in;
         int[] eff; // the line of each instruction in this file, or 0
+        int[] raw, base; // the same as the compiler has it, and without what is only jumped to from another one
+        final BitSet meets = new BitSet(); // code without a line that takes what the branches of an expression came to
         BitSet borrowed = new BitSet(); // instructions of an inline function
         final TreeSet<Integer> own = new TreeSet<>();
         final Map<AbstractInsnNode, Integer> at = new IdentityHashMap<>();
@@ -263,6 +267,7 @@ final class Weaver implements Opcodes {
                 eff[i] = cur;
                 if (inline) borrowed.set(i);
             }
+            raw = eff.clone();
             lineless();
             for (int i = 0; i < in.length; i++) if (eff[i] > 0 && in[i].getOpcode() >= 0) own.add(eff[i]);
             if (big) { index.leaveOut(file, own); return false; }
@@ -278,31 +283,126 @@ final class Weaver implements Opcodes {
             if (d == null) { index.leaveOut(file, own); return false; }
             describe();
             plan();
+            places();
             Rt.register(fn, smap);
             rewrite();
             return true;
         }
 
-        /** lineless gives code that is only jumped to, and has no line, the line it is jumped to from. The one before it in the file is another branch's. */
+        final Map<Integer, Integer> closing = new TreeMap<>(); // code that the compiler has on a line, and that isn't of what the source has there
+
+        /** lineless takes care of code without a line of its own that is jumped to. If that is from one line only, it is of that one.
+         *  Else branches meet there: it isn't the last one's alone, up to the next line that the compiler gives. */
         void lineless() {
-            Map<Integer, Integer> from = new HashMap<>();
-            int prev = -1;
-            boolean line = false;
+            int[] mark = src.kotlin ? new int[in.length] : operands(); // where a line begins that the compiler doesn't tell
+            Map<Integer, Set<Integer>> from = new HashMap<>();
+            int prev = -1, cur = 0;
+            int told = 0;
+            base = new int[in.length];
+            boolean line = false, first = false, meet = false;
             for (int i = 0; i < in.length; i++) {
-                line |= in[i] instanceof LineNumberNode;
+                if (mark[i] > 0) index.leaveOut(file, new HashSet<>(Arrays.asList(mark[i], raw[i]))); // JaCoCo has it on the line before
+                if (in[i] instanceof LineNumberNode || mark[i] > 0) { line = true; meet = false; cur = mark[i] > 0 ? mark[i] : eff[i]; told = raw[i]; }
                 int op = in[i].getOpcode();
-                if (op < 0) continue;
-                int was = prev < 0 ? 0 : in[prev].getOpcode();
-                boolean ends = was == GOTO || was >= IRETURN && was <= RETURN || was == ATHROW || was == TABLESWITCH || was == LOOKUPSWITCH;
-                if (ends && !line && from.containsKey(i) && eff[i] != from.get(i)) {
-                    if (eff[i] > 0) index.leaveOut(file, Collections.singleton(eff[i])); // JaCoCo mixes the two
-                    int to = from.get(i);
-                    for (int k = i; k < in.length && !(in[k] instanceof LineNumberNode); k++) eff[k] = to;
+                if (op < 0) { eff[i] = cur; base[i] = told; continue; }
+                Set<Integer> lines = from.get(i);
+                if (prev >= 0 && in[prev].getOpcode() == GOTO && first && !line && cur == eff[prev] && follows(cur)) { // the jump is what } stands for, and this is what comes after it on the line
+                    closing.put(prev, cur);
+                    eff[prev] = 0;
+                } else if (!line && lines != null) {
+                    int was = raw[i];
+                    if (!ends(prev)) lines.add(eff[prev]);
+                    int to = ends(prev) && lines.stream().anyMatch(l -> l != was && again(was, l)) ? was : lines.size() == 1 ? lines.iterator().next() : more(was) ? was : 0;
+                    meet = to == 0 && stack(i);
+                    if (to != was && was > 0) closing.put(i, was);
+                    cur = to;
+                    told = to > 0 ? to : was;
                 }
+                eff[i] = cur; base[i] = told;
+                if (cur == 0 && meet) meets.set(i);
                 List<LabelNode> next = targets(in[i]);
-                if (next != null) for (LabelNode l : next) from.putIfAbsent(real(l), eff[i]);
-                prev = i; line = false;
+                if (next != null) for (LabelNode l : next) if (real(l) > i) from.computeIfAbsent(real(l), k -> new HashSet<>()).add(eff[i]);
+                prev = i; first = line; line = false;
             }
+        }
+
+        boolean ends(int i) {
+            int op = i < 0 ? 0 : in[i].getOpcode();
+            return op == GOTO || op >= IRETURN && op <= RETURN || op == ATHROW || op == TABLESWITCH || op == LOOKUPSWITCH;
+        }
+
+        /** stack tells whether something is on the stack where code is jumped to. */
+        boolean stack(int i) {
+            for (AbstractInsnNode x = in[i].getPrevious(); x != null && x.getOpcode() < 0; x = x.getPrevious()) if (x instanceof FrameNode) return ((FrameNode) x).stack != null && !((FrameNode) x).stack.isEmpty();
+            return false;
+        }
+
+        /** more tells whether a line has another statement after the branch that ends on it. The compiler gives the line only once. */
+        boolean more(int line) {
+            for (int k = line > 0 ? src.firstOnLine[line] + 1 : 0; k > 0 && k < src.toks.size() && src.toks.get(k).line == line; k++) {
+                if (src.first(k) != k || !src.name(k) || src.is(k, "else", "catch", "finally", "while", "case", "default")) continue;
+                int b = src.is(k - 1, ";") ? src.first(k - 1) : src.is(k - 1, "}") ? src.match(k - 1) : -1;
+                if (b >= 0 && (src.is(k - 1, "}") || src.is(b - 1, ")", "else", "->") || src.toks.get(b).line < line)) return true;
+            }
+            return false;
+        }
+
+        /** operands finds where Java's compiler begins with another line and doesn't tell. It only does for calls, branches and statements. */
+        int[] operands() {
+            int[] mark = new int[in.length];
+            Set<Integer> jumped = new HashSet<>();
+            for (AbstractInsnNode i : in) if (targets(i) != null) for (LabelNode l : targets(i)) jumped.add(real(l));
+            for (int a = 0, b; a < in.length; a = b) { // the code of a condition of && and ||, which has a jump for each of its parts
+                b = a + 1;
+                int k = in[a] instanceof LineNumberNode && eff[a] > 0 ? src.head(eff[a]) : -1;
+                if (k < 0 || src.span(k)[0] == src.span(k)[1] || src.span(k)[0] != eff[a]) continue;
+                int[] z = src.span(k);
+                while (b < in.length && (!(in[b] instanceof LineNumberNode) || eff[b] >= z[0] && eff[b] <= z[1])) b++;
+                List<Integer> parts = new ArrayList<>(), jumps = new ArrayList<>();
+                boolean plain = true;
+                int s = src.first(k);
+                for (int t = s; t < src.toks.size() && src.toks.get(t).line <= z[1]; t++) {
+                    if (src.is(t, "&&", "||") && !src.name(t)) parts.add(t + 1);
+                    plain &= !src.is(t, "true", "false", "switch", "->", "?");
+                }
+                for (int i = a; i < b; i++) if (in[i] instanceof JumpInsnNode && in[i].getOpcode() != GOTO) jumps.add(i);
+                if (!plain || parts.isEmpty() || jumps.size() != parts.size() + 1) continue;
+                for (int p = 0; p < parts.size(); p++) {
+                    int i = real(in[jumps.get(p)].getNext()), l = src.toks.get(parts.get(p)).line;
+                    if (l != eff[i] && !lined(i)) mark[i] = l;
+                }
+            }
+            for (int i = 0; i < in.length; i++) { // else a line that begins with another part, and has a call before anything that could end it
+                int l = eff[i], h = in[i] instanceof LineNumberNode && l > 0 ? src.head(l) : -1, g = h < 0 ? -1 : src.guard(h);
+                if (g < 0 || src.toks.get(src.operand(g)).line != l) continue;
+                int k = h;
+                while (k < src.toks.size() && src.toks.get(k).line == l && !src.forks(k) && !(src.name(k) && src.is(k + 1, "(") && !Source.WORDS.contains(src.toks.get(k).s))) k++;
+                if (k >= src.toks.size() || src.toks.get(k).line != l || src.forks(k)) continue;
+                int p = previous(i);
+                for (int o = previous(p); p > 0 && !lined(p) && !(in[p] instanceof JumpInsnNode) && !ends(p) && !(jumped.contains(p) && !(in[o] instanceof JumpInsnNode)); o = previous(p)) p = o;
+                int to = in[p] instanceof JumpInsnNode ? real(in[p].getNext()) : -1;
+                if (to >= 0 && in[p].getOpcode() != GOTO && to < real(in[i]) && !lined(to)) mark[to] = l;
+            }
+            return mark;
+        }
+
+        /** lined tells whether the compiler gives a line for just this instruction. */
+        boolean lined(int i) {
+            for (AbstractInsnNode x = in[i].getPrevious(); x != null && x.getOpcode() < 0; x = x.getPrevious()) if (x instanceof LineNumberNode) return true;
+            return false;
+        }
+
+        /** again tells whether a line is in a finally { } that a jump leads into: that is there once for each way out of its try. */
+        boolean again(int line, int from) {
+            for (int f = 0; f < src.toks.size(); f++) if (src.is(f, "finally") && src.is(f + 1, "{") && src.toks.get(f).line < line && line < src.toks.get(src.match(f + 1)).line)
+                if (from <= src.toks.get(f).line || from >= src.toks.get(src.match(f + 1)).line) return true;
+            return false;
+        }
+
+        /** follows tells whether a line begins with } and has code of another block after it, as in } else if (x) { and } catch (E e) {. */
+        boolean follows(int line) {
+            int k = line > 0 ? src.firstOnLine[line] : -1;
+            return k >= 0 && src.is(k, "}") && (src.is(k + 1, "catch") || src.is(k + 1, "else") && !src.is(k + 2, "{") && !src.newline(k + 2));
         }
 
         /** closers takes the hidden close() of try (...) off the line that the compiler put it on, such as that of a catch. */
@@ -400,12 +500,12 @@ final class Weaver implements Opcodes {
 
         Decl best(List<Kind> kinds, Set<String> names, String key) {
             Decl best = null;
-            long most = 0;
+            long most = Long.MIN_VALUE;
             for (Decl x : src.decls) {
                 if (!kinds.contains(x.kind) || names != null && !names.contains(x.name) || taken(x, key) != null) continue;
                 int c = covered(x.line, x.last);
                 if (c == 0) continue;
-                long score = c * 1000L + fit(x) * 100 - Math.min(99, x.last - x.line);
+                long score = (c * 10L + fit(x) << 32) - (x.last - x.line);
                 // On one line javac numbers lambdas by where they end.
                 if (score > most || score == most && best != null && x.kind == Kind.LAMBDA && !src.kotlin && x.end < best.end) { most = score; best = x; }
             }
@@ -472,7 +572,7 @@ final class Weaver implements Opcodes {
                 if (fn.of.isEmpty()) fn.of = fn.name;
                 fn.secret = f != null && secret(f);
             } else fn.name = qualified(src, d);
-            fn.secret |= secret(d);
+            fn.secret |= secret(d) || Rt.hide(fn.name);
             params();
             Type ret = Type.getReturnType(mn.desc);
             fn.result = fn.ctor || ret.getSort() != Type.VOID && !ret.getInternalName().equals("kotlin/Unit");
@@ -645,7 +745,7 @@ final class Weaver implements Opcodes {
             int prev = 0;
             for (int i = 0; i < in.length; i++) {
                 if (in[i].getOpcode() < 0) continue;
-                if (guarded[i] && eff[i] != prev) lead[i] = true; // it may stop after any line
+                if (guarded[i] && eff[i] != prev && !same(eff[i], prev)) lead[i] = true; // it may stop after any statement
                 prev = eff[i];
             }
             blockOf = new int[in.length];
@@ -682,6 +782,14 @@ final class Weaver implements Opcodes {
                 blocks.get(h).handler = true;
                 for (int i = real(t.start); i < real(t.end); i++) if (in[i].getOpcode() >= 0 && blockOf[i] != h) blocks.get(blockOf[i]).handlers.add(h);
             }
+            // JaCoCo has no counter where a branch leads if nothing else does, so that is one piece with what is before it.
+            int[] ways = new int[real + 1], from = new int[real + 1];
+            for (int k = 0; k < blocks.size(); k++) {
+                b = blocks.get(k);
+                if (k == 0 || b.handler) ways[b.real] += 2;
+                for (int x : b.next) if (blocks.get(x).real != b.real || x <= k) { ways[blocks.get(x).real]++; from[blocks.get(x).real] = b.real; }
+            }
+            for (Block x : blocks) for (int n = 0; n < real && ways[x.real] == 1; n++) x.real = from[x.real];
         }
 
         boolean isState(AbstractInsnNode sw) {
@@ -735,7 +843,7 @@ final class Weaver implements Opcodes {
             Set<Decl> done = new HashSet<>();
             for (Loop l : new ArrayList<>(free)) { // as many as share its first instruction
                 if (borrowed.get(blocks.get(l.header).start)) continue;
-                int line = eff[blocks.get(l.header).start];
+                int line = base[blocks.get(l.header).start];
                 List<Decl> around = new ArrayList<>();
                 for (Decl x : src.decls) if (x.kind == Kind.LOOP && Weaver.inside(x, d) && x.line <= line && line <= x.last && x.last > x.line) around.add(x);
                 if (around.isEmpty()) continue;
@@ -755,7 +863,7 @@ final class Weaver implements Opcodes {
                 for (Decl x : around) if (to.containsValue(x)) {
                     Loop o = new Loop();
                     o.d = x; o.header = l.header; o.in = g;
-                    o.lo = x.braces ? x.body + 1 : src.toks.get(x.open).line; o.hi = x.braces ? x.last - 1 : x.last;
+                    o.lo = x.braces ? x.body + 1 : src.toks.get(x.open).line; o.hi = hi(x);
                     for (int b = l.blocks.nextSetBit(0); b >= 0; b = l.blocks.nextSetBit(b + 1)) {
                         boolean in = true;
                         for (int i = blocks.get(b).start; i <= blocks.get(b).end; i++) in &= this.in[i].getOpcode() < 0 || eff[i] == 0 || eff[i] >= x.line && eff[i] <= x.last;
@@ -789,7 +897,7 @@ final class Weaver implements Opcodes {
                 if (best == null) break;
                 free.remove(best);
                 took.or(best.blocks);
-                best.d = x; best.lo = lo; best.hi = hi;
+                best.d = x; best.lo = lo; best.hi = hi(x);
                 out.add(best);
                 }
             }
@@ -811,7 +919,7 @@ final class Weaver implements Opcodes {
         /** again is the loop that a jump back to the first instruction of several begins another round of, or null if that isn't clear. */
         Decl again(int i, int header, List<Decl> around) {
             Decl l = null, up;
-            int line = eff[i];
+            int line = base[i];
             boolean go = in[i].getOpcode() == GOTO, jump = targets(in[i]) != null;
             for (Decl x : src.decls) if (x.kind == Kind.LOOP && Weaver.inside(x, d) && x.last > x.line && x.line <= line && line <= last(x) && (l == null || Weaver.inside(x, l))) l = x;
             if (l == null || !jump) return null;
@@ -830,7 +938,7 @@ final class Weaver implements Opcodes {
                 List<Integer> words = new ArrayList<>();
                 for (int k = src.firstOnLine[line]; k >= 0 && k < src.toks.size() && src.toks.get(k).line == line; k++) if (src.is(k, "break", "continue") && src.name(k)) words.add(k);
                 int nth = 0;
-                for (int k = blocks.get(header).start; k < i; k++) if (in[k].getOpcode() == GOTO && eff[k] == line) nth++;
+                for (int k = blocks.get(header).start; k < i; k++) if (in[k].getOpcode() == GOTO && base[k] == line) nth++;
                 if (nth < words.size()) return left(words.get(nth), around);
             }
             up = around(l);
@@ -845,22 +953,22 @@ final class Weaver implements Opcodes {
                 List<Boolean> goes = new ArrayList<>(); // for each operand: true if it jumps for another round
                 if (!operands(open + 1, close, true, false, true, goes)) return null;
                 int nth = 0, all = 0;
-                for (int k = 0; k < in.length; k++) if (in[k].getOpcode() >= 0 && in[k].getOpcode() != GOTO && targets(in[k]) != null && eff[k] == line) { if (k < i) nth++; all++; }
+                for (int k = 0; k < in.length; k++) if (asks(k, open, close)) { if (k < i) nth++; all++; }
                 if (all == 0 || all % goes.size() != 0) return null;
                 Boolean on = goes.get(nth % goes.size());
                 return on == null ? null : in(around, on ? l : up);
             }
             if (top && !go) {
-                for (int k = blocks.get(header).start; k < i; k++) if (in[k].getOpcode() >= 0 && eff[k] > l.body && eff[k] <= l.last) return in(around, l); // Kotlin has the condition of for at the end
+                for (int k = blocks.get(header).start; k < i; k++) if (in[k].getOpcode() >= 0 && base[k] > l.body && base[k] <= l.last) return in(around, l); // Kotlin has the condition of for at the end
                 return in(around, up);
             }
-            if (!go) for (int k = src.firstOnLine[line]; k >= 0 && k < src.toks.size() && src.toks.get(k).line == line; k++) if (src.is(k, "if") && src.open(k + 1)) {
+            if (!go) for (int k = l.open + 1; k < l.end && src.toks.get(k).line <= line; k++) if (src.is(k, "if") && src.name(k) && src.open(k + 1) && src.match(k + 1) > 0 && line <= src.toks.get(src.match(k + 1)).line) {
                 // if (a || b) continue; jumps from a already
                 int close = src.match(k + 1), then = close + 1;
                 List<Boolean> goes = new ArrayList<>();
                 if (!operands(k + 2, close, true, false, false, goes)) return null;
                 int nth = 0, all = 0;
-                for (int j = 0; j < in.length; j++) if (in[j].getOpcode() >= 0 && in[j].getOpcode() != GOTO && targets(in[j]) != null && eff[j] == line) { if (j < i) nth++; all++; }
+                for (int j = 0; j < in.length; j++) if (asks(j, k, close)) { if (j < i) nth++; all++; }
                 if (all == 0 || all % goes.size() != 0 || goes.get(nth % goes.size()) == null) return null; // a copy in finally has them again
                 if (!goes.get(nth % goes.size())) { then = src.stmtEnd(then) + 1; if (src.is(then, ";")) then++; if (!src.is(then, "else")) return in(around, l); then++; }
                 if (src.is(then, "{")) then++;
@@ -869,9 +977,14 @@ final class Weaver implements Opcodes {
             return in(around, l);
         }
 
+        /** asks tells whether an instruction jumps on what is asked between two tokens. */
+        boolean asks(int i, int open, int close) {
+            return in[i].getOpcode() >= 0 && in[i].getOpcode() != GOTO && targets(in[i]) != null && base[i] >= src.toks.get(open).line && base[i] <= src.toks.get(close).line;
+        }
+
         /** copied tells it for the end of a finally { } that is there once for each way out of its try. If they lead to different loops, that isn't clear: from is -1 then. */
         Decl copied(int i, int header, int line, List<Decl> around) {
-            int head = eff[blocks.get(header).start];
+            int head = base[blocks.get(header).start];
             for (int f = d.open; f < d.end; f++) if (src.is(f, "finally") && src.is(f + 1, "{") && src.toks.get(f).line < line && line < src.toks.get(src.match(f + 1)).line && (head < src.toks.get(f).line || head > src.toks.get(src.match(f + 1)).line)) {
                 int t = f - 1; // back to the try
                 while (t > d.open && !src.is(t, "try")) t = src.close(t) && src.match(t) >= 0 ? src.match(t) - 1 : t - 1;
@@ -901,6 +1014,9 @@ final class Weaver implements Opcodes {
             if (label == null && !src.kotlin) for (int e = src.encloser(w); e > x.open; e = src.encloser(e)) if (src.is(e - 1, ")") && src.match(e - 1) > 0 && src.is(src.match(e - 1) - 1, "switch")) return in(around, x);
             return in(around, around(x));
         }
+
+        /** hi is the last line of a round. The condition after do { } is a part of it. */
+        int hi(Decl x) { return "do".equals(x.name) && src.is(x.end + 2, "(") ? last(x) : x.braces ? x.last - 1 : x.last; }
 
         /** last is the last line of a loop, with the condition that comes after do { }. */
         int last(Decl x) { return "do".equals(x.name) && src.is(x.end + 2, "(") && src.match(x.end + 2) > 0 ? src.toks.get(src.match(x.end + 2)).line : x.last; }
@@ -960,11 +1076,12 @@ final class Weaver implements Opcodes {
             for (Map.Entry<Integer, Integer> e : unit.entrySet()) {
                 int s = e.getValue(), line = e.getKey();
                 Set<Integer> at = sites.getOrDefault(s, Collections.emptySet());
+                boolean near = same(line, prevLine), alone = near || forked(line) < 0; // what may be left out isn't of what is around it
                 boolean safe = !(fn.lit && d.braces && line == src.toks.get(d.end).line && src.firstOnLine[line] == d.end); // } isn't in the segments of a lambda
-                for (int b : at) safe &= !guarded[blocks.get(b).start];
-                if (first && safe && at.equals(entry)) { e.setValue(0); prev = 0; prevLine = line; continue; }
+                for (int b : at) safe &= near || !guarded[blocks.get(b).start];
+                if (first && safe && alone && at.equals(entry)) { e.setValue(0); prev = 0; prevLine = line; continue; }
                 first = false;
-                if (prev > 0 && safe && !at.isEmpty() && at.equals(sites.get(prev)) && brace(line) == brace(prevLine)) { e.setValue(prev); prevLine = line; continue; }
+                if (prev > 0 && safe && alone && !at.isEmpty() && at.equals(sites.get(prev)) && brace(line) == brace(prevLine)) { e.setValue(prev); prevLine = line; continue; }
                 prev = s; prevLine = line;
             }
             fires = fires(unit, loops, n);
@@ -978,7 +1095,7 @@ final class Weaver implements Opcodes {
                 if (ids[l.seg] >= 0) continue;
                 Tok o = src.toks.get(l.d.open), c = src.toks.get(l.d.end);
                 ids[l.seg] = segment(l.d.braces ? new int[]{o.endLine, o.endCol} : new int[]{o.line, o.col}, l.d.braces ? new int[]{c.line, c.col} : new int[]{c.endLine, c.endCol}, -1, "l");
-                fn.loops.add(new int[]{l.d.line, l.d.body, l.d.last, ids[l.seg]});
+                fn.loops.add(new int[]{l.d.line, l.d.body, last(l.d), ids[l.seg]});
             }
             for (Map.Entry<Integer, Integer> e : unit.entrySet()) {
                 int s = e.getValue(), line = e.getKey();
@@ -990,6 +1107,7 @@ final class Weaver implements Opcodes {
                     if (cmp(new int[]{c.line, c.col}, z) < 0) z = new int[]{c.line, c.col};
                     if (k == b + 1 && b > d.open && o.line < line) a = new int[]{o.line + 1, 1}; // with the comments before it
                 }
+                if (forked(line) >= 0) { int[] y = src.end(forked(line)); if (cmp(y, z) < 0) z = y; }
                 int[] next = {line + 1, 1};
                 if (k >= 0 && src.is(k, "}") && cmp(next, z) < 0 && Collections.frequency(unit.values(), s) == 1) z = next; // what follows it isn't its own
                 if (cmp(z, a) < 0) z = a;
@@ -997,11 +1115,23 @@ final class Weaver implements Opcodes {
                 for (int x : sites.getOrDefault(s, Collections.emptySet())) block = blocks.get(x).real;
                 ids[s] = segment(a, z, block, "" + line);
             }
+            for (Map.Entry<Integer, Integer> e : closing.entrySet()) { // JaCoCo counts it for the line, so it is a piece of its own at the end of it
+                int i = e.getKey(), l = e.getValue(), s = -1, col = src.lines[l - 1].getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
+                if (!reached.get(blockOf[i])) continue;
+                if (l <= fn.body || l >= fn.end) { index.leaveOut(file, Collections.singleton(l)); continue; }
+                for (Seg x : fn.segs) if (x.a[0] == l && x.b[0] == l && x.a[1] == col && x.b[1] == col) s = x.id;
+                if (s < 0) s = segment(new int[]{l, col}, new int[]{l, col}, blocks.get(blockOf[i]).real, "}");
+                before.computeIfAbsent(i, k -> new ArrayList<>()).add(new Object[]{s});
+            }
+            blind(unit, ids);
+            silent(unit, ids);
             for (Map.Entry<Integer, List<Integer>> e : fires.entrySet()) for (int s : e.getValue()) {
                 List<Object[]> l = before.computeIfAbsent(e.getKey(), k -> new ArrayList<>());
                 if (told.contains(s)) l.add(new Object[]{"b", ids[s], told.headSet(s).size()}); else l.add(new Object[]{ids[s]});
                 for (Loop x : loops) if (x.seg == s && x.blocks.get(blockOf[e.getKey()])) counters(x, e.getKey(), l, told.contains(s));
             }
+            for (Loop l : loops) for (Seg b : fn.segs) if (l.seg >= 0 && b.id == ids[l.seg] && b.a[0] > l.d.line) for (Seg x : fn.segs) // the round begins on the last line of the condition, which JaCoCo only counts for that
+                if (x.id != b.id && x.a[0] == b.a[0] && x.a[1] < b.a[1]) index.leaveOut(file, Collections.singleton(b.a[0]));
             for (Loop l : loops) { // a new round
                 int i = blocks.get(l.header).start, level = l.in == null ? -1 : l.in.loops.indexOf(l), group = 0;
                 if (level >= 0) for (Loop o : loops) { if (o.in == l.in) break; if (o.in != null) group++; }
@@ -1017,6 +1147,286 @@ final class Weaver implements Opcodes {
                 }
             }
             for (Loop l : loops) for (int i = 0; i < in.length; i++) if (slot(in[i]) >= 0 && l.blocks.get(blockOf[i]) && header(l, eff[i]) && (declared(i) == null || !each(l.d))) mute.add(i);
+        }
+
+        /** blind finds the code that can run and leave nothing. The compiler makes nothing of a continue where the loop
+         *  goes on anyway, and leads what jumps to a break right to where that goes. */
+        void blind(TreeMap<Integer, Integer> unit, int[] ids) {
+            for (int k = d.open + 1, z; k < d.end; k++) {
+                int c = k - 1, o = src.is(c, ")") ? src.match(c) - 1 : c; // what is before the branch
+                int l = src.toks.get(k).line;
+                if (src.close(k)) continue;
+                for (Decl x : src.decls) if (x.kind == Kind.LOOP && x.end + 1 == o) o = c; // the condition after do { }
+                boolean leaves = src.is(k, "break", "continue") && src.name(k) && (src.is(c, "{", "}", ";", ":", "->", "else") || o < c && src.is(o, "if"));
+                leaves |= src.is(k, "return") && src.name(k) && (src.is(k + 1, ";", "}") || src.newline(k + 1)) && cleans(k);
+                if (leaves) z = src.stmtEnd(k) + 1;
+                else if (src.is(c, "{") && src.match(c) > k && src.is(c - 1, ")", "else", "do", "try", "finally", "->", ";", "{", "}")) z = src.match(c);
+                else if ((src.is(o, "if", "for", "while") && o < c || src.is(c, "else")) && !src.is(k, "{", ";", "if")) z = src.stmtEnd(k) + 1;
+                else if (!src.kotlin && src.is(k, "case", "default") && src.is(c, "{", "}", ";", ":")) {
+                    int end = src.match(src.encloser(k));
+                    while (k < end && !src.is(k, ":", "->")) k = src.skip(k);
+                    for (z = ++k; z < end && !src.is(z, "case", "default"); ) z = src.skip(z);
+                } else continue;
+                if (k >= z) { k--; continue; }
+                boolean none = own.subSet(l, true, src.toks.get(z - 1).endLine, true).isEmpty(), other = false; // the code of another function or class
+                if (!none && !(leaves && passed(k))) continue;
+                for (Decl x : src.decls) other |= x.kind != Kind.LOOP && x != d && x.open < z && k <= x.end && Weaver.inside(x, d);
+                for (Source.Type t : src.types) other |= t.open < z && k <= t.end && t.open > d.open;
+                if (other) continue;
+                Tok a = src.toks.get(k), b = src.toks.get(z - 1);
+                if (none ? led(k, z) : told(k, unit, ids)) continue;
+                int under = under(k, unit, ids), s = none ? segment(new int[]{a.line, a.col}, new int[]{b.endLine, b.endCol}, -1, "z") : ids[unit.getOrDefault(l, 0)];
+                for (Seg x : fn.segs) if (x.id == s && under != s) x.under = under;
+                k = z - 1;
+            }
+        }
+
+        /** same tells whether two lines are of one statement, and nothing leaves out one of them only. */
+        boolean same(int a, int b) {
+            int x = src.head(a), y = src.head(b);
+            return x >= 0 && y >= 0 && src.first(x) == src.first(y) && src.guard(x) == src.guard(y);
+        }
+
+        /** forked is what decides whether a line within a statement runs, or -1. */
+        int forked(int line) { int h = src.head(line); return h < 0 ? -1 : src.guard(h); }
+
+        /** begins is the first line of the statement around a line that has code. */
+        int begins(int line) {
+            int h = src.head(line);
+            Integer l = h < 0 ? null : own.ceiling(src.span(h)[0]);
+            return l == null ? line : Math.min(l, line);
+        }
+
+        /** silent finds the lines within a statement that can be left out, or left early, and that the compiler says nothing about. */
+        void silent(TreeMap<Integer, Integer> unit, int[] ids) {
+            for (int l = Math.max(1, fn.body), end = 0; l <= fn.end; l++) {
+                int h = src.head(l), g = h < 0 ? -1 : src.guard(h), s = h < 0 ? 0 : src.span(h)[0];
+                if (h <= d.open || h > d.end || s >= l || own.subSet(s, src.span(h)[1] + 1).isEmpty()) continue;
+                int top = ids[unit.getOrDefault(begins(l), 0)];
+                if (g >= 0 && own.contains(l) && jumps(src.branch(g)) && src.is(src.match(src.branch(g) - 1) - 1, "if")) { // a true before || b) break; can lead right to where that goes
+                    int id = ids[unit.getOrDefault(l, 0)], z = src.branch(g) - 1;
+                    boolean past = false;
+                    for (int k = src.match(z) + 1; k < z; k++) past |= !src.is(k, "&&") && src.forks(k) || src.is(k, "!") && src.is(k + 1, "(");
+                    if (past && id != top) for (Seg x : fn.segs) if (x.id == id) x.under = top;
+                    continue;
+                }
+                if (own.contains(l)) {
+                    Integer from = src.kotlin ? null : vague(l);
+                    if (from == null) continue;
+                    int id = ids[unit.getOrDefault(l, 0)], under = ids[unit.getOrDefault(from, 0)];
+                    if (id != under) for (Seg x : fn.segs) if (x.id == id) x.under = under;
+                    continue;
+                }
+                if (g < 0 || h <= end) continue;
+                boolean other = false;
+                for (Decl x : src.decls) other |= x.kind != Kind.LOOP && x != d && x.open <= h && h <= x.end && Weaver.inside(x, d);
+                for (Source.Type t : src.types) other |= t.open < h && h <= t.end && t.open > d.open;
+                Integer m = own.lower(l);
+                int o = m == null ? -1 : src.head(m);
+                if (other || o >= src.operand(g) && src.guard(o) == g) continue; // it is in the part that began there
+                Tok a = src.toks.get(h);
+                end = src.reach(g);
+                int id = segment(new int[]{a.line, a.col}, src.end(g), -1, "z");
+                for (Seg x : fn.segs) if (x.id == id && top != id) x.under = top;
+            }
+        }
+
+        /** jumps tells whether a statement only leads elsewhere. */
+        boolean jumps(int k) { return k > 0 && (src.is(k, "break", "continue", "return") || src.is(k, "{") && src.is(k + 1, "break", "continue", "return")); }
+
+        /** vague is the line that code is said to be on which can be of a later line, if that can end before the compiler gives this. Else it is null. */
+        Integer vague(int l) {
+            for (int i = 0; i < in.length; i++) if (in[i] instanceof LineNumberNode && eff[i] == l && real(in[i]) < in.length) {
+                int p = real(in[i]), z = p;
+                boolean may = false;
+                while (p > 0 && !lined(p) || p == z && p > 0) {
+                    if (p != z && eff[p] == l && blocks.get(blockOf[p]).start == p) break;
+                    int o = previous(p);
+                    if (ends(o) || in[o] instanceof JumpInsnNode && p == z) break; // it begins with this
+                    p = o;
+                    may |= in[p] instanceof JumpInsnNode || fails(p) && !told(p);
+                }
+                if (may && eff[p] != l && quiet(l) >= l) return eff[p] > 0 ? (Integer) eff[p] : (Integer) begins(raw[p]);
+            }
+            return null;
+        }
+
+        /** fails tells whether an instruction can throw. */
+        boolean fails(int i) {
+            int op = in[i].getOpcode();
+            return op >= IALOAD && op <= SALOAD || op >= IASTORE && op <= SASTORE || op == IDIV || op == LDIV || op == IREM || op == LREM || op >= GETSTATIC && op <= CHECKCAST || op == MONITORENTER || op == MONITOREXIT || op == MULTIANEWARRAY;
+        }
+
+        /** told tells whether Java's compiler gives the line of what an instruction does. */
+        boolean told(int i) { return eff[i] > 0 && in[i] instanceof MethodInsnNode && !((MethodInsnNode) in[i]).name.equals("<init>") && calls(i, eff[i])[1] > 0; }
+
+        /** calls finds a call on a line: the first and the last line that its arguments end on, or 0. */
+        int[] calls(int i, int line) {
+            MethodInsnNode m = (MethodInsnNode) in[i];
+            boolean made = m.name.equals("<init>");
+            String n = made ? simple(m.owner) : m.name.endsWith("$default") ? m.name.substring(0, m.name.length() - 8) : m.name;
+            if (src.kotlin && n.indexOf('-') > 0) n = n.substring(0, n.indexOf('-'));
+            int[] r = {Integer.MAX_VALUE, 0};
+            for (int k = src.firstOnLine[line]; k >= 0 && k < src.toks.size() && src.toks.get(k).line == line; k++) {
+                if (!src.is(k, n) && !(made && src.is(k, "this", "super")) || !src.name(k)) continue;
+                int o = src.skipAngles(k + 1);
+                if (!src.is(o, "(") || src.match(o) < 0) continue;
+                int z = Math.max(line, src.match(o) == o + 1 ? line : src.toks.get(src.match(o) - 1).endLine);
+                r[0] = Math.min(r[0], z); r[1] = Math.max(r[1], z);
+            }
+            return r;
+        }
+
+        /** quiet is the last line that code before the call on a line can be on which can throw. */
+        int quiet(int line) {
+            for (int k = src.firstOnLine[line]; k >= 0 && k < src.toks.size() && src.toks.get(k).line == line; k++) {
+                if (src.name(k) && !Source.WORDS.contains(src.toks.get(k).s) && src.is(k + 1, "(")) {
+                    int z = src.match(k + 1);
+                    for (int j = k + 2; j < z; j++) if (src.is(j, "(", "[", ".", "/", "%", "/=", "%=")) return src.toks.get(z).line;
+                    return line - 1;
+                }
+                if (src.is(k, "(", "[", "/", "%", ".") && !(src.is(k, ".") && src.name(k + 1) && src.is(k + 2, "(")) || src.is(k, "new")) return line;
+            }
+            return line;
+        }
+
+        /** place is where the call is left if an instruction throws: its line. If it is in a statement over several lines, others of it can have run, too.
+         *  Then the line stands with the last one that ran for sure and the last one that can have. */
+        int place(int i) {
+            int line = eff[i] > 0 ? eff[i] : begins(raw[i]), h = src.head(line);
+            int[] z = h < 0 ? new int[]{line, line} : src.span(h);
+            for (int k = h; k >= 0 && k < src.toks.size() && src.toks.get(k).line == line; k++) if (src.first(k) != src.first(h)) { int[] y = src.span(k); z[0] = Math.min(z[0], y[0]); z[1] = Math.max(z[1], y[1]); }
+            z[1] = Math.min(z[1], fn.end);
+            if (z[0] == z[1] || line < z[0]) return line;
+            int ran = line, may;
+            for (int k = i; k >= blocks.get(blockOf[i]).start; k--) if (in[k].getOpcode() >= 0 && eff[k] >= z[0] && eff[k] <= z[1]) ran = Math.max(ran, eff[k]);
+            int[] c = in[i] instanceof MethodInsnNode ? calls(i, line) : null;
+            if (c != null && c[1] > 0) { ran = Math.max(ran, c[0]); may = Math.max(ran, c[1]); }
+            else if (src.kotlin && eff[i] > 0) may = ran;
+            else {
+                may = z[1];
+                for (int k = i + 1; k < in.length && !(in[k] instanceof JumpInsnNode) && !ends(k); k++) if (in[k] instanceof LineNumberNode) {
+                    if (raw[k] > ran && raw[k] <= z[1]) may = quiet(raw[k]);
+                    break;
+                }
+                may = Math.max(ran, Math.min(may, z[1]));
+            }
+            if (ran == line && may == line) return line;
+            for (int k = 0; k < fn.spans.size(); k++) if (fn.spans.get(k)[0] == ran && fn.spans.get(k)[1] == may) return k + 1 << 16 | line;
+            if (fn.spans.size() > 30000) return line;
+            fn.spans.add(new int[]{ran, may});
+            return fn.spans.size() << 16 | line;
+        }
+
+        /** cleans tells whether a jump leaves a try that has a finally { }. What that does comes first, and can end in another way. */
+        boolean cleans(int k) {
+            boolean far = src.is(k, "return") || !src.is(k + 1, ";", "}") && !src.newline(k + 1);
+            for (int e = src.encloser(k); e > d.open; e = src.encloser(e)) {
+                for (Decl x : src.decls) if (!far && x.kind == Kind.LOOP && x.open == e) return false;
+                if (!src.is(e - 1, "try") && !(src.is(e - 1, ")") && src.is(src.match(e - 1) - 1, "try", "catch"))) continue;
+                int z = src.match(e) + 1;
+                while (src.is(z, "catch") && src.is(src.match(z + 1) + 1, "{")) z = src.match(src.match(z + 1) + 1) + 1;
+                if (src.is(z, "finally")) return true;
+            }
+            return false;
+        }
+
+        /** passed tells whether a line has only a jump, and others can have been led past it. */
+        boolean passed(int k) {
+            if (cleans(k)) return true;
+            for (int i = 0; i < in.length; i++) if (eff[i] == src.toks.get(k).line && in[i].getOpcode() >= 0 && in[i].getOpcode() != GOTO) return false;
+            int t = k - 1;
+            while (src.is(t, ":", "->") && !src.kotlin) { // what comes before the case
+                for (k = t; !src.is(k, "case", "default"); ) k = src.close(k - 1) ? src.match(k - 1) : k - 1;
+                if (src.is(t = k - 1, "{")) return false;
+            }
+            if (src.is(t, "}")) return true;
+            if (src.is(t, "{") && src.is(t - 1, ")")) t--;
+            if (src.is(t, ")")) { // a || b leads a past it
+                for (int o = src.match(t); o < t; o++) if (src.is(o, "|", "||", "&", "&&", "?")) return true;
+                return false;
+            }
+            if (!src.is(t, ";")) return false;
+            while (t > d.open && !src.is(t - 1, ";", "{", "}", ":", "->")) t = src.close(t - 1) ? src.match(t - 1) : t - 1;
+            return src.is(t, "if", "else", "for", "while", "do");
+        }
+
+        /** told adds what a jump past a break needs to tell of it, if it is clear that such jumps stand for the break. */
+        boolean told(int k, TreeMap<Integer, Integer> unit, int[] ids) {
+            if (cleans(k)) return false;
+            int from = src.encloser(k), l = src.toks.get(k).line, to = -1, after = -1;
+            for (int j = from + 1; j < k; j = src.skip(j)) if (!src.kotlin && src.name(j) && src.is(j, "case", "default")) from = j;
+            for (int j = from + 1; j < k; j++) if (src.name(j) && src.is(j, "break", "continue", "return", "yield")) return false;
+            for (int i = 0; i < in.length; i++) if (eff[i] == l && in[i].getOpcode() == GOTO && reached.get(blockOf[i])) {
+                int x = follow(i);
+                if (to >= 0 && to != x) return false;
+                to = x;
+                after = real(in[i].getNext());
+            }
+            if (to < 0 || src.is(k - 1, ")") && (after >= in.length || (in[after].getOpcode() == GOTO ? follow(after) : after) == to)) return false;
+            List<Integer> jumps = new ArrayList<>();
+            for (int i = 0; i < in.length; i++) {
+                List<LabelNode> t = targets(in[i]);
+                if (t == null || raw[i] < src.toks.get(from).line || raw[i] > l || !reached.get(blockOf[i]) || in[i].getOpcode() == GOTO && eff[i] == l) continue;
+                if (in[i] instanceof JumpInsnNode ? follow(i) != to : t.stream().noneMatch(x -> real(x) < in.length)) continue;
+                if (!(in[i] instanceof JumpInsnNode) || in[i].getOpcode() == IF_ACMPEQ || in[i].getOpcode() == IF_ACMPNE || in[i].getOpcode() == JSR) return false;
+                jumps.add(i);
+            }
+            int s = unit.getOrDefault(l, 0);
+            if (!jumps.isEmpty()) index.leaveOut(file, Collections.singleton(l)); // JaCoCo only counts who comes by its own code
+            for (int i : jumps) before.computeIfAbsent(i, x -> new ArrayList<>()).add(new Object[]{"past", ids[s], told.contains(s) ? told.headSet(s).size() : -1});
+            return true;
+        }
+
+        /** led is told for a break without any code: what leaves the statements before it goes right to where it leads. */
+        boolean led(int k, int z) {
+            if (src.kotlin || !src.is(k, "break", "continue") || cleans(k)) return false;
+            int from = src.encloser(k), l = src.toks.get(k).line, to = -1;
+            for (int j = from + 1; j < k; j = src.skip(j)) if (src.name(j) && src.is(j, "case", "default")) for (from = j; from < k && !src.is(from, ":", "->"); ) from = src.skip(from);
+            if (from + 1 >= k) return false;
+            int first = src.toks.get(from + 1).line;
+            if (src.is(from, "{") && src.toks.get(from).line == first) return false;
+            for (int j = from + 1; j < k; j++) if (src.name(j) && src.is(j, "break", "continue", "return", "yield")) return false;
+            List<Integer> jumps = new ArrayList<>();
+            for (int i = 0; i < in.length; i++) {
+                if (in[i].getOpcode() < 0 || raw[i] < first || raw[i] > l || !reached.get(blockOf[i])) continue;
+                int next = real(in[i].getNext());
+                if (!ends(i) && in[i].getOpcode() != GOTO && (next >= in.length || raw[next] < first || raw[next] > l)) return false;
+                List<LabelNode> t = targets(in[i]);
+                if (t == null) continue;
+                boolean out = false;
+                for (LabelNode x : t) { int y = real(x); out |= y >= in.length || raw[y] < first || raw[y] > l; }
+                if (!out) continue;
+                int op = in[i].getOpcode(), x = in[i] instanceof JumpInsnNode ? follow(i) : -1;
+                if (x < 0 || op == IF_ACMPEQ || op == IF_ACMPNE || op == JSR || to >= 0 && to != x) return false;
+                to = x;
+                jumps.add(i);
+            }
+            if (to < 0) return false;
+            Tok a = src.toks.get(k), b = src.toks.get(z - 1);
+            int s = segment(new int[]{a.line, a.col}, new int[]{b.endLine, b.endCol}, -1, "z");
+            for (int i : jumps) before.computeIfAbsent(i, x -> new ArrayList<>()).add(new Object[]{"past", s, -1});
+            return true;
+        }
+
+        /** follow is where a jump leads to in the end. */
+        int follow(int i) {
+            for (int n = 0; n < 20 && i < in.length && in[i] instanceof JumpInsnNode && (n == 0 || in[i].getOpcode() == GOTO); n++) i = real(((JumpInsnNode) in[i]).label);
+            return i;
+        }
+
+        /** under is the segment without which a statement didn't run: that of the one before it, or around it. */
+        int under(int k, TreeMap<Integer, Integer> unit, int[] ids) {
+            for (int t = k - 1; t > d.open; t--) {
+                if (src.close(t) && src.match(t) > d.open) { t = src.match(t); continue; }
+                if (src.is(t, "{")) for (Loop l : loops) if (l.d.open == t) return ids[l.seg];
+                if (!src.kotlin && src.is(t, "case", "default") && src.is(t - 1, "{", "}", ";", ":")) { t = src.encloser(t); continue; }
+                int line = src.toks.get(t).line;
+                if (!src.is(t - 1, ";", "{", "}") || src.firstOnLine[line] != t || src.is(t, "{", "else", "catch", "finally") || !own.contains(line)) continue;
+                for (Loop l : loops) if (!l.d.braces && l.d.from <= t && k <= l.d.end) return ids[l.seg];
+                return ids[unit.getOrDefault(line, 0)];
+            }
+            return ids[0];
         }
 
         /** counters shows the variables of for (int i = 0; ...) at the start of a round. */
@@ -1190,12 +1600,30 @@ final class Weaver implements Opcodes {
             return line > 0 ? line : fn.line;
         }
 
+        int[] places; // where the call is left if an instruction throws
+
+        void places() {
+            places = new int[in.length];
+            boolean marked = fn.resumes && fn.end > fn.line; // Kotlin gives what suspends and resumes the line of the function
+            for (int i = 0; i < in.length; i++) {
+                boolean made = in[i].getOpcode() == ATHROW && !thrown(i); // such as at the end of finally
+                places[i] = made ? -1 : in[i].getOpcode() < 0 || !fails(i) || eff[i] == 0 && !meets.get(i) ? Integer.MIN_VALUE : marked && eff[i] == fn.line ? 0 : place(i);
+            }
+        }
+
+        /** shows is the line that a new value is shown at. */
+        int shows(int i) {
+            if (eff[i] > 0) return eff[i];
+            if (!meets.get(i)) return 0;
+            for (int k = previous(i); k > 0 && meets.get(k); k = previous(k)) if (slot(in[k]) >= 0) return raw[i]; // the first store takes what the branches came to
+            return begins(raw[i]);
+        }
+
         // ---- code
 
         void rewrite() {
             int f = mn.maxLocals, now = f + 1; // the call, and the line it is at
             mn.maxLocals += 2;
-            boolean marked = fn.resumes && fn.end > fn.line; // Kotlin gives what suspends and resumes the line of the function
             InsnList list = mn.instructions;
             for (AbstractInsnNode i : in) if (i instanceof FrameNode) {
                 FrameNode x = (FrameNode) i;
@@ -1205,10 +1633,11 @@ final class Weaver implements Opcodes {
             }
             int from = fn.ctor ? afterSuper() : -1;
             LabelNode start = new LabelNode(), end = new LabelNode(), handler = new LabelNode();
+            int last = Integer.MIN_VALUE;
             for (int i = 0; i < in.length; i++) {
                 int op = in[i].getOpcode();
                 if (op < 0) continue;
-                collect(in[i], eff[i]);
+                collect(in[i], eff[i] > 0 || !meets.get(i) ? eff[i] : begins(raw[i]));
                 for (Map.Entry<Integer, Object[]> e : parts.entrySet()) if ((Integer) e.getValue()[0] == i && flows(e.getKey(), i)) {
                     InsnList add = new InsnList();
                     Type t = (Type) e.getValue()[1];
@@ -1232,6 +1661,16 @@ final class Weaver implements Opcodes {
                     InsnList add = new InsnList();
                     for (Object[] x : l) {
                         if (x[0] instanceof LocalVariableNode) { value(add, f, (LocalVariableNode) x[0], (Integer) x[1], (Boolean) x[2] ? "w" : "v"); continue; }
+                        if (x[0].equals("past")) {
+                            boolean two = op >= IF_ICMPEQ && op <= IF_ICMPLE, object = op == IFNULL || op == IFNONNULL;
+                            if (op != GOTO) add.add(new InsnNode(two ? DUP2 : DUP));
+                            if (op == GOTO || !two && !object) add.add(new InsnNode(ICONST_0));
+                            if (op == GOTO) add.add(new InsnNode(ICONST_0));
+                            add.add(new VarInsnNode(ALOAD, f));
+                            for (int k : new int[]{op, (Integer) x[1], (Integer) x[2]}) add.add(number(k));
+                            add.add(call("past", object ? "(Ljava/lang/Object;Ljava/lang/Object;III)V" : "(IILjava/lang/Object;III)V"));
+                            continue;
+                        }
                         add.add(new VarInsnNode(ALOAD, f));
                         if (x.length == 1) { add.add(number((Integer) x[0])); add.add(call("b", "(Ljava/lang/Object;I)V")); continue; }
                         for (int k = 1; k < x.length; k++) add.add(new LdcInsnNode(x[k]));
@@ -1239,10 +1678,10 @@ final class Weaver implements Opcodes {
                     }
                     list.insertBefore(in[i], add);
                 }
-                boolean made = op == ATHROW && !thrown(i); // such as at the end of finally
-                if (made || eff[i] > 0 && (i == blocks.get(blockOf[i]).start || eff[i] != eff[previous(i)])) {
+                if (i == blocks.get(blockOf[i]).start) last = Integer.MIN_VALUE;
+                if (places[i] != Integer.MIN_VALUE && places[i] != last) {
                     InsnList add = new InsnList();
-                    add.add(number(made ? -1 : marked && eff[i] == fn.line ? 0 : eff[i])); add.add(new VarInsnNode(ISTORE, now));
+                    add.add(number(last = places[i])); add.add(new VarInsnNode(ISTORE, now));
                     list.insertBefore(in[i], add);
                 }
                 if (blocks.get(blockOf[i]).handler && blocks.get(blockOf[i]).start == i && reached.get(blockOf[i])) {
@@ -1251,10 +1690,11 @@ final class Weaver implements Opcodes {
                     add.add(call("c", "(Ljava/lang/Throwable;Ljava/lang/Object;II)V"));
                     list.insertBefore(first(in[i]), add);
                 }
-                if (slot(in[i]) >= 0 && eff[i] >= fn.line && eff[i] <= fn.end && !mute.contains(i) && reached.get(blockOf[i])) {
+                int shown = shows(i);
+                if (slot(in[i]) >= 0 && shown >= fn.line && shown <= fn.end && !mute.contains(i) && reached.get(blockOf[i])) {
                     LocalVariableNode v = variable(i);
                     if (v != null && !v.name.equals("this")) {
-                        int line = eff[i] == fn.line ? written(v.name) : eff[i];
+                        int line = shown == fn.line ? written(v.name) : shown;
                         for (Loop x : loops) {
                             if (x.blocks.get(blockOf[i]) && brings(x, i)) line = x.d.line;
                             else if (x.d.kind == Kind.LAMBDA && eff[i] <= x.d.line && eff[i] >= statement(x.d) && i > blocks.get(x.blocks.length() - 1).end) line = x.d.last; // what xs.map { came to
@@ -1264,10 +1704,10 @@ final class Weaver implements Opcodes {
                 Object shared = shared(i);
                 if (shared != null) {
                     InsnList add = new InsnList();
-                    if (shared instanceof LocalVariableNode) value(add, f, (LocalVariableNode) shared, eff[i]);
+                    if (shared instanceof LocalVariableNode) value(add, f, (LocalVariableNode) shared, shown);
                     else {
                         FieldInsnNode x = (FieldInsnNode) shared;
-                        add.add(new VarInsnNode(ALOAD, f)); add.add(number(eff[i])); add.add(new LdcInsnNode(x.name.substring(1)));
+                        add.add(new VarInsnNode(ALOAD, f)); add.add(number(shown)); add.add(new LdcInsnNode(x.name.substring(1)));
                         add.add(new VarInsnNode(ALOAD, 0)); add.add(new FieldInsnNode(GETFIELD, x.owner, x.name, x.desc));
                         add.add(call("v", "(Ljava/lang/Object;ILjava/lang/String;Ljava/lang/Object;)V"));
                     }
@@ -1391,9 +1831,9 @@ final class Weaver implements Opcodes {
 
         /** shared is the variable that a store into its box changes: a lambda does so to one of the function around it. */
         Object shared(int i) {
-            if (in[i].getOpcode() != PUTFIELD || !((FieldInsnNode) in[i]).owner.startsWith("kotlin/jvm/internal/Ref$") || mn.localVariables == null || eff[i] == 0 || !reached.get(blockOf[i])) return null;
+            if (in[i].getOpcode() != PUTFIELD || !((FieldInsnNode) in[i]).owner.startsWith("kotlin/jvm/internal/Ref$") || mn.localVariables == null || shows(i) == 0 || !reached.get(blockOf[i])) return null;
             Object r = null;
-            for (int k = previous(i); k > 0 && eff[k] == eff[i]; k = previous(k)) if (in[k].getOpcode() == GETFIELD) {
+            for (int k = previous(i); k > 0 && (eff[k] == eff[i] || meets.get(i)); k = previous(k)) if (in[k].getOpcode() == GETFIELD) {
                 FieldInsnNode x = (FieldInsnNode) in[k];
                 if (!x.owner.equals(cn.name) || !x.name.startsWith("$") || !x.desc.startsWith("Lkotlin/jvm/internal/Ref$")) continue;
                 if (r != null && !(r instanceof FieldInsnNode && ((FieldInsnNode) r).name.equals(x.name))) return null;

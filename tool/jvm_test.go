@@ -81,6 +81,7 @@ func jvmProject(t *testing.T, name, tool string) string {
 	if testing.Short() {
 		t.Skip("it runs " + tool)
 	}
+	t.Setenv("MAVEN_OPTS", os.Getenv("MAVEN_OPTS")+" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC") // half the work for a JVM that ends soon. The test has its own
 	kept, err := cached("jacoco-" + jacocoVersion)
 	must(err)
 	cache := t.TempDir()
@@ -131,6 +132,9 @@ func checkJVM(t *testing.T, tr *Trace, most int, want map[string]string) {
 
 // Threads, streams, anonymous classes, switches, exceptions and an object that must not print itself.
 func TestJava(t *testing.T) {
+	if apartJVM(t, "mvn") {
+		return
+	}
 	dir := jvmProject(t, "jvm-java", "mvn")
 	tr := recorded(t, "-dir", dir, "-run", "CheckoutTest.pays", "-redact", "token")
 	checkJVM(t, tr, 2, map[string]string{
@@ -159,7 +163,7 @@ func TestJava(t *testing.T) {
 	if _, out, _, _ := tr.shows("shop.Checkout.reserve"); len(out) != 1 || !strings.Contains(out[0], "ink is gone") {
 		t.Errorf("reserve: %v", out)
 	}
-	err := jvm{}.record(Request{Format: format, Dir: dir, Run: "CheckoutTest.nope", Out: t.TempDir()})
+	_, err := jvmRun(t, dir, "CheckoutTest.nope")
 	if err == nil || !strings.Contains(err.Error(), "no test matches") {
 		t.Errorf("no test: %v", err)
 	}
@@ -167,6 +171,9 @@ func TestJava(t *testing.T) {
 
 // Inlined lambdas, coroutines on other threads, one that is cancelled and one that is forgotten.
 func TestKotlin(t *testing.T) {
+	if apartJVM(t, "gradle") {
+		return
+	}
 	dir := jvmProject(t, "jvm-kotlin", "gradle")
 	tr := recorded(t, "-dir", dir, "-pkg", ":core", "-run", "a cart describes itself", "-redact", "token")
 	checkJVM(t, tr, 1, map[string]string{
@@ -196,10 +203,16 @@ func TestKotlin(t *testing.T) {
 	b, err := os.ReadFile(src)
 	must(err)
 	must(os.WriteFile(src, append(b, "\nval wrong: Int = \"no\"\n"...), 0o600))
-	err = jvm{}.record(Request{Format: format, Dir: dir, Run: "CartTest", Out: t.TempDir()})
+	_, err = jvmRun(t, dir, "CartTest")
 	if err == nil || !strings.Contains(err.Error(), "Cart.kt:") || !strings.Contains(err.Error(), "type mismatch") {
 		t.Errorf("a broken build: %v", err)
 	}
+}
+
+func jvmRun(t *testing.T, dir, run string) (*recording, error) {
+	files, err := jvmLanguage.sources(dir, nil)
+	must(err)
+	return Request{Dir: dir, Files: files, Run: run, Calls: callLimit, Out: t.TempDir(), Work: t.TempDir()}.make(jvm{}, jvmLanguage)
 }
 
 // tree writes the calls below one: values, where an exception left them or they waited, the
@@ -247,7 +260,8 @@ func (t *Trace) tree(i, d int, b *strings.Builder) {
 	}
 }
 
-func sameTree(t *testing.T, tr *Trace, root, want string) {
+// sameTree compares the calls below root. There can be several right ones, when threads race.
+func sameTree(t *testing.T, tr *Trace, root string, want ...string) {
 	t.Helper()
 	_, _, _, at := tr.shows(root)
 	if len(at) != 1 {
@@ -255,7 +269,7 @@ func sameTree(t *testing.T, tr *Trace, root, want string) {
 	}
 	var b strings.Builder
 	tr.tree(at[0], 0, &b)
-	if got := strings.TrimSpace(b.String()); got != strings.TrimSpace(want) {
-		t.Errorf("the calls are\n%s\nand should be\n%s", got, want)
+	if got := strings.TrimSpace(b.String()); !slices.ContainsFunc(want, func(w string) bool { return got == strings.TrimSpace(w) }) {
+		t.Errorf("the calls are\n%s\nand should be\n%s", got, want[0])
 	}
 }

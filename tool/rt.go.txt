@@ -2,33 +2,83 @@
 package zztrace
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"reflect"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 type ev struct {
-	Q   int      `json:"q"`
-	G   int      `json:"g"`
-	K   string   `json:"k"`
-	ID  int      `json:"id"`
-	In  []string `json:"in,omitempty"`
-	Out []string `json:"out,omitempty"`
-	N   []string `json:"n,omitempty"`
-	CS  []string `json:"cs,omitempty"`
-	Via string   `json:"via,omitempty"`
-	Tok int      `json:"tok,omitempty"`
+	Q     int      `json:"q"`
+	G     int      `json:"g"`
+	K     string   `json:"k"`
+	ID    int      `json:"id"`
+	In    []string `json:"in,omitempty"`
+	Out   []string `json:"out,omitempty"`
+	N     []string `json:"n,omitempty"`
+	CS    []string `json:"cs,omitempty"`
+	Via   string   `json:"via,omitempty"`
+	Tok   int      `json:"tok,omitempty"`
+	Of    int      `json:"of,omitempty"`
+	By    *int     `json:"by,omitempty"`
+	Count int      `json:"count,omitempty"`
+	To    int      `json:"to,omitempty"`
+	Last  int      `json:"last,omitempty"`
+}
+
+// task is what is known of a goroutine.
+type task struct {
+	no   int    // its place in ticketed, if it is there
+	open []call // its open calls that are recorded
+
+	tok     int         // of the go statement that started it, until it logs its first call
+	outside bool        // the module didn't start it
+	flying  bool        // a panic left a function that is to be redacted
+	kept    map[int]int // how many calls of each function are recorded in the test it belongs to
+	under   int         // the recorded call that made the first of these
+	quiet   []int       // functions of the open calls that aren't recorded: only the first ones are, and nothing of what later ones do
+	muted   bool        // one of those started it
+	of      int         // the event of the recorded call that did
+	by      int         // and the function that wasn't recorded, or -1
+	bodies  []body      // of loops over functions
+	counts  map[counted]*cell
+}
+
+// body is where on the stack a round of a loop over a function runs, and in which call.
+type body struct{ depth, call int }
+
+type call struct {
+	q, fn   int      // the event it started with
+	depth   int      // of the stack, when it began
+	leaving bool     // its deferred calls run
+	left    []string // a panic made it leave: from where, and what called it
+}
+
+// site is where the module makes a call, if the frames nearest to it tell.
+type site struct{ at string }
+
+// counted is what is only counted: calls of a function, or how often a segment ran in such calls.
+type counted struct {
+	k      string
+	id, by int
+	of     int // the event of the recorded call it was in
+	at     string
+}
+
+// cell is a count and its place in the log. It is right there at any time, as anything can end the process.
+type cell struct {
+	n  int
+	at int64
 }
 type pending struct {
 	tok, g int
@@ -36,121 +86,209 @@ type pending struct {
 }
 
 var (
-	mu     sync.Mutex
-	seq    int
-	toks   int
-	w      *bufio.Writer
-	depth  = map[int]int{}             // open calls by goroutine
-	owed   = map[[2]int][]string{}     // calls, by goroutine and depth, that made one that panicked, and from where
-	debts  atomic.Int32                // len(owed), to read without the lock
-	seen   = map[int]bool{}
-	joins  = map[int]int{}
-	pend   []pending
-	mod    = os.Getenv("ZZMOD")
-	path   = os.Getenv("ZZPATH") // import path of dir
-	dir    = os.Getenv("ZZDIR")
-	redact *regexp.Regexp
-	flying = map[int]bool{} // goroutines with a panic that left a function that is to be redacted
+	mu       sync.Mutex
+	seq      int
+	toks     int
+	w        *os.File
+	tasks    = map[int]*task{}
+	ticketed = []*task{nil}
+	sites    = map[[6]uintptr]site{}
+	starts   = map[int]task{} // goroutines that didn't begin yet, by tok
+	tops     = map[int]int{}  // calls from outside, by function
+	joins    = map[int]int{}
+	heard    = map[counted]*cell{} // of segments, of which only the number matters
+	limit, _ = strconv.Atoi(os.Getenv("ZZCALLS"))
+	size     int
+	pend     []pending
+	mod      = os.Getenv("ZZMOD")
+	path     = os.Getenv("ZZPATH") // import path of dir
+	dir      = os.Getenv("ZZDIR")
+	redact   *regexp.Regexp
 )
 
 func init() {
 	if p := os.Getenv("ZZTRACE"); p != "" {
 		os.Unsetenv("ZZTRACE") // what the test starts is a program of its own, and the coverage leaves it out, too
-		f, err := os.OpenFile(fmt.Sprintf("%s/%d-%d", p, time.Now().UnixNano(), os.Getpid()), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		f, err := os.OpenFile(fmt.Sprintf("%s/%d-%d.ndjson", p, time.Now().UnixNano(), os.Getpid()), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			panic(err)
 		}
-		w = bufio.NewWriter(f)
+		w = f
 	}
 	if p := os.Getenv("ZZREDACT"); p != "" {
 		redact = regexp.MustCompile("(?i)" + p)
 	}
 }
 
-func gid() (int, string) {
+const most = 500 << 20 // of a log. Nothing is recorded after that, and codetrace says what it was
+
+// gid takes microseconds, and more the deeper the stack is.
+func gid() int {
+	b := make([]byte, 64)
+	g, _ := strconv.Atoi(strings.Fields(string(b[:runtime.Stack(b, false)]))[1])
+	return g
+}
+
+// here is this goroutine, with the lock.
+func here() (int, *task) {
+	g := gid()
+	mu.Lock()
+	t := tasks[g]
+	if t == nil {
+		tok, ok := joins[g]
+		if !ok {
+			tok = started()
+		}
+		s, inside := starts[tok]
+		if delete(joins, g); inside {
+			delete(starts, tok)
+			s.counts = map[counted]*cell{}
+			t = &s
+		} else {
+			t = newTask(0)
+			t.kept, t.outside = map[int]int{}, true
+		}
+		tasks[g] = t
+	}
+	return g, t
+}
+
+// ticket is the number of a call that is only counted: its function, and its goroutine unless there are too many.
+// The call gives it back when it ends, which is in the same one, so nothing has to find out then.
+func (t *task) ticket(id int) int {
+	if t.no == 0 {
+		if len(ticketed) >= math.MaxInt/len(entry) {
+			return -1 - id
+		}
+		t.no = len(ticketed)
+		ticketed = append(ticketed, t)
+	}
+	return -1 - id - t.no*len(entry)
+}
+
+func newTask(tok int) *task {
+	return &task{tok: tok, by: -1, counts: map[counted]*cell{}}
+}
+
+// started finds the go statement of go f(x): the oldest open one at the same place.
+func started() int {
 	b := make([]byte, 1<<16)
-	s := string(b[:runtime.Stack(b, false)])
-	g, _ := strconv.Atoi(strings.Fields(s)[1])
-	return g, s
+	st := string(b[:runtime.Stack(b, false)])
+	i := strings.LastIndex(st, "\ncreated by ")
+	if i < 0 {
+		return 0
+	}
+	ls := strings.Split(st[i+1:], "\n")
+	pg, pos := 0, ""
+	if j := strings.LastIndex(ls[0], " in goroutine "); j >= 0 {
+		pg, _ = strconv.Atoi(ls[0][j+14:])
+	}
+	if len(ls) > 1 {
+		pos, _ = inModule(strings.Fields(strings.TrimSpace(ls[1]))[0])
+	}
+	for k, p := range pend {
+		if p.g == pg && p.pos == pos {
+			pend = append(pend[:k], pend[k+1:]...)
+			return p.tok
+		}
+	}
+	return 0
 }
 
-func emit(e ev) {
-	if w == nil {
-		return
-	}
-	g, st := gid()
-	mu.Lock()
-	defer mu.Unlock()
-	switch at := [2]int{g, depth[g]}; e.K {
-	case "e":
-		depth[g]++
-	case "b", "c":
-		settle(at)
-	case "x", "p":
-		if from := owed[at]; e.K == "x" && from != nil {
-			e.CS = from // a recover ended it, unless that was its last statement
-		}
-		settle(at)
-		if depth[g]--; e.K == "p" && depth[g] > 0 && len(e.CS) > 1 {
-			owed[[2]int{g, depth[g]}] = e.CS[1:]
-			debts.Store(int32(len(owed)))
-		}
-		if depth[g] <= 0 {
-			delete(depth, g)
+// emit logs an event of the call at the top.
+func (t *task) emit(g int, e ev) int {
+	clear(t.counts) // what comes later is counted anew
+	return write(g, e)
+}
+
+// call finds an open call by the event it started with. Without one it is the call at the top.
+func (t *task) call(q int) int {
+	for i := len(t.open) - 1; i >= 0; i-- {
+		if t.open[i].q == q {
+			return i
 		}
 	}
-	e.G = g
-	if !seen[g] {
-		seen[g] = true
-		if t, ok := joins[g]; ok {
-			e.Tok = t
-		} else if i := strings.LastIndex(st, "\ncreated by "); i >= 0 {
-			// go f(x): match the oldest open go statement at the same place.
-			ls := strings.Split(st[i+1:], "\n")
-			pg := 0
-			if j := strings.LastIndex(ls[0], " in goroutine "); j >= 0 {
-				pg, _ = strconv.Atoi(ls[0][j+14:])
-			}
-			pos := ""
-			if len(ls) > 1 {
-				pos, _ = inModule(strings.Fields(strings.TrimSpace(ls[1]))[0])
-			}
-			for k, p := range pend {
-				if p.g == pg && p.pos == pos {
-					e.Tok = p.tok
-					pend = append(pend[:k], pend[k+1:]...)
-					break
-				}
+	return len(t.open) - 1
+}
+
+// inside is about the call that code belongs to. In the body of a loop over a function that isn't the one at the top.
+func (t *task) inside(call int, e ev) ev {
+	if i := t.call(call); i < len(t.open)-1 {
+		e.Of = call
+	}
+	return e
+}
+
+// maker is where the call is that makes another one, from the stack below that, if it is at the function that by names.
+func (t *task) maker(pc []uintptr, by string) int {
+	if isBody(by) {
+		for len(pc) > 0 && name(pc[0]) != by { // what the body called goes through a library
+			pc = pc[1:]
+		}
+		for i := len(t.bodies) - 1; i >= 0; i-- {
+			if t.bodies[i].depth == len(pc) {
+				return t.call(t.bodies[i].call)
 			}
 		}
 	}
+	return len(t.open) - 1
+}
+
+func isBody(f string) bool { return strings.Contains(f[strings.LastIndexByte(f, '.')+1:], "-range") }
+
+func name(pc uintptr) string {
+	_, _, s, _ := frames([]uintptr{pc})
+	return s
+}
+
+func write(g int, e ev) int {
 	seq++
-	e.Q = seq
+	e.G, e.Q = g, seq
+	if w == nil || size > most {
+		return seq
+	}
 	b, _ := json.Marshal(e)
-	w.Write(b)
-	w.WriteByte('\n')
-	w.Flush()
+	size += len(b) + 1
+	w.Write(append(b, '\n'))
+	return seq
 }
 
-func settle(at [2]int) {
-	if len(owed) > 0 {
-		delete(owed, at)
-		debts.Store(int32(len(owed)))
+// count logs that something happened once more. The first time it writes a line, whose number it changes later.
+func (t *task) count(g int, c counted) {
+	counts := t.counts
+	if c.k == "h" {
+		counts = heard
 	}
+	x := counts[c]
+	if x == nil {
+		x = &cell{}
+		counts[c] = x
+		e := ev{K: c.k, ID: c.id, Count: 1}
+		if c.k == "o" {
+			e.Of = c.of
+		}
+		if c.at != "" {
+			e.CS = []string{c.at}
+		}
+		if c.by >= 0 {
+			e.By = &c.by
+		}
+		if w != nil && size <= most {
+			seq++
+			e.G, e.Q = g, seq
+			b, _ := json.Marshal(e)
+			x.at = int64(size + len(b) - 2) // of the 1 in 1}
+			b = append(b[:len(b)-1], "           }\n"...)
+			size += len(b)
+			w.Write(b)
+		}
+	}
+	x.more()
 }
 
-// A comes before a statement that follows a call. If that call made one that panicked,
-// something in between recovered, and the caller goes on.
-func A(line int) {
-	if debts.Load() == 0 {
-		return
-	}
-	g, _ := gid()
-	mu.Lock()
-	_, ok := owed[[2]int{g, depth[g]}]
-	mu.Unlock()
-	if ok {
-		emit(ev{K: "c", ID: line})
+func (x *cell) more() {
+	if x.n++; x.n > 1 && x.at > 0 {
+		w.WriteAt(strconv.AppendInt(nil, int64(x.n), 10), x.at)
 	}
 }
 
@@ -162,17 +300,35 @@ func inModule(file string) (string, bool) {
 	return strings.CutPrefix(file, path+"/")
 }
 
-// frames returns module call sites, and the library function in between, if any.
-func frames(skip int) (cs []string, via string, panicked bool) {
-	pc := make([]uintptr, 64)
-	fr := runtime.CallersFrames(pc[:runtime.Callers(skip, pc)])
-	for first := true; ; first = false {
+const (
+	panicking = "runtime.gopanic"
+	exiting   = "runtime.Goexit" // such as by t.Fatal
+)
+
+// stack is where this goroutine is, from the function that called the caller. More of its callers can be skipped.
+func stack(skip int) []uintptr {
+	for pc := make([]uintptr, 64); ; pc = make([]uintptr, 4*len(pc)) {
+		if n := runtime.Callers(3+skip, pc); n < len(pc) {
+			return pc[:n]
+		}
+	}
+}
+
+// frames returns module call sites, the library function in between, if any, the function at the top, and the first of the module.
+func frames(pc []uintptr) (cs []string, via, top, by string) {
+	if len(pc) == 0 {
+		return
+	}
+	fr := runtime.CallersFrames(pc)
+	for {
 		f, more := fr.Next()
-		if first && f.Function == "runtime.gopanic" {
-			panicked = true
+		if top == "" {
+			top = f.Function
 		}
 		if rel, ok := inModule(f.File); ok && !strings.HasPrefix(rel, "zztrace/") {
-			cs = append(cs, rel+":"+strconv.Itoa(f.Line))
+			if cs = append(cs, rel+":"+strconv.Itoa(f.Line)); by == "" {
+				by = f.Function
+			}
 		} else if len(cs) == 0 && !strings.HasPrefix(f.Function, "runtime.") && !strings.HasPrefix(f.Function, mod+"/zztrace.") {
 			via = f.Function
 		}
@@ -182,25 +338,148 @@ func frames(skip int) (cs []string, via string, panicked bool) {
 	}
 }
 
-func Enter(id int, in ...any) int {
-	cs, via, _ := frames(4)
-	emit(ev{K: "e", ID: id, In: mask(in, secrets[id][0]), CS: cs, Via: via})
-	return id
+// from is where a call is on the stack, and what called it. The body of a loop over a function is one of its own there.
+func (t *task) from(c call, pc []uintptr) []string {
+	at := max(0, len(pc)-c.depth)
+	for i := len(t.bodies) - 1; i >= 0; i-- {
+		if b := t.bodies[i]; b.call == c.q && b.depth <= len(pc) && isBody(name(pc[len(pc)-b.depth])) {
+			at = len(pc) - b.depth
+			break
+		}
+	}
+	cs, _, _, _ := frames(pc[at:])
+	return cs
 }
 
-func Exit(id int, res []any, in []any) {
-	cs, _, p := frames(4)
-	if p {
-		if hushed[id] {
-			g, _ := gid()
-			mu.Lock()
-			flying[g] = true
-			mu.Unlock()
+// Enter begins a call. What is said of it later has the number that this returns, which is negative if it is only counted.
+func Enter(id int, in ...any) int {
+	g, t := here()
+	outside := t.outside && len(t.open) == 0
+	if n := len(t.quiet); n > 0 || t.muted || t.kept[id] >= limit || outside && tops[id] >= limit {
+		c := counted{k: "o", id: id, by: t.by, of: t.of}
+		if n > 0 {
+			c.by, c.of = t.quiet[n-1], t.under
+		} else if len(t.open) > 0 {
+			var near [6]uintptr
+			n := runtime.Callers(3, near[:])
+			s, known := sites[near]
+			if !known {
+				cs, _, _, by := frames(near[:n])
+				if len(cs) > 0 && !isBody(by) {
+					s.at = cs[0]
+				}
+				sites[near] = s
+			}
+			c.at, c.of = s.at, t.open[len(t.open)-1].q
+			if s.at == "" { // it takes the whole stack to tell
+				pc := stack(1)
+				cs, _, _, by := frames(pc)
+				if len(cs) > 0 {
+					c.at = cs[0]
+				}
+				c.of = t.open[t.maker(pc, by)].q
+			}
 		}
-		emit(ev{K: "p", ID: id, In: mask(in, secrets[id][0]), CS: cs})
+		t.under = c.of
+		t.quiet = append(t.quiet, id)
+		t.count(g, c)
+		t.count(g, counted{k: "h", id: entry[id], by: -1})
+		n := t.ticket(id)
+		mu.Unlock()
+		return n
+	}
+	if t.kept[id]++; outside {
+		tops[id]++
+	}
+	mu.Unlock()
+	pc := stack(0)
+	cs, via, _, by := frames(pc[1:])
+	e := ev{K: "e", ID: id, In: mask(in, secrets[id][0]), CS: cs, Via: via}
+	g, t = here()
+	if i := t.maker(pc[1:], by); i >= 0 {
+		if i < len(t.open)-1 {
+			e.Of = t.open[i].q
+		}
+		if c := t.open[i]; c.left != nil && via == "" { // a deferred call after a recover, where the stack has some return
+			e.CS = c.left
+		}
+	}
+	e.Tok, t.tok = t.tok, 0
+	c := call{q: t.emit(g, e), fn: id, depth: len(pc)}
+	t.open = append(t.open, c)
+	mu.Unlock()
+	return c.q
+}
+
+// D runs before each deferred call. With the first one a call leaves its body, and if that is by a panic, it is still on the stack where it was.
+func D(call int) {
+	if call < 0 {
 		return
 	}
-	emit(ev{K: "x", ID: id, Out: mask(res, secrets[id][1]), In: mask(in, secrets[id][0])})
+	_, t := here()
+	defer mu.Unlock()
+	c := &t.open[len(t.open)-1]
+	if c.leaving {
+		return
+	}
+	c.leaving = true
+	pc := stack(0)
+	if _, _, by, _ := frames(pc); by == panicking || by == exiting {
+		c.left = t.from(*c, pc)
+	}
+}
+
+func Exit(call int, res []any, in []any) {
+	if call < 0 {
+		quit(-1 - call)
+		return
+	}
+	pc := stack(1)
+	_, _, by, _ := frames(pc[:min(1, len(pc))])
+	g, t := here()
+	c := t.open[len(t.open)-1]
+	t.open = t.open[:len(t.open)-1]
+	id := c.fn
+	if by == panicking && hushed[id] {
+		t.flying = true
+	}
+	mu.Unlock()
+	e := ev{K: "x", ID: id, CS: c.left, In: mask(in, secrets[id][0])}
+	if (by == panicking || by == exiting) && c.left == nil {
+		e.CS = t.from(c, pc)
+	}
+	if by == panicking {
+		e.K = "p"
+	} else {
+		e.Out = mask(res, secrets[id][1])
+	}
+	mu.Lock()
+	if len(e.CS) > 0 && long[e.CS[0]] > 0 { // nothing tells of the lines below in that statement
+		l, _ := strconv.Atoi(e.CS[0][strings.LastIndexByte(e.CS[0], ':')+1:])
+		t.emit(g, ev{K: "j", ID: l, To: -1})
+		e.Last = long[e.CS[0]]
+	}
+	t.emit(g, e)
+	mu.Unlock()
+}
+
+// quit ends a call that is only counted.
+func quit(ticket int) {
+	id, flying := ticket%len(entry), false
+	if hushed[id] {
+		_, _, by, _ := frames(stack(2)[:1])
+		flying = by == panicking
+	}
+	var t *task
+	if no := ticket / len(entry); no > 0 {
+		mu.Lock()
+		t = ticketed[no]
+	} else {
+		_, t = here()
+	}
+	t.flying = t.flying || flying
+	t.quiet = t.quiet[:len(t.quiet)-1]
+	mu.Unlock()
 }
 
 // mask prints values, but not those at the given places.
@@ -216,23 +495,62 @@ func mask(v []any, secret []int) []string {
 	return out
 }
 
+// B starts a segment of the call that Enter gave this number for.
+func B(call, id int) {
+	c := counted{k: "h", id: id, by: -1}
+	if call < 0 {
+		mu.Lock()
+		if x := heard[c]; x != nil {
+			x.more()
+			mu.Unlock()
+			return
+		}
+		mu.Unlock()
+	}
+	g, t := here()
+	if call < 0 {
+		t.count(g, c)
+	} else {
+		t.emit(g, t.inside(call, ev{K: "b", ID: id}))
+	}
+	mu.Unlock()
+}
+
+// T is B within an expression.
+func T(call, id int) int { B(call, id); return 0 }
+
+// R is B for a round of a loop over a function. That calls it, so nothing but its place on the stack tells whose it is.
+func R(call, id int) {
+	if call >= 0 {
+		d := len(stack(0))
+		_, t := here()
+		for n := len(t.bodies); n > 0 && t.bodies[n-1].depth >= d; n-- {
+			t.bodies = t.bodies[:n-1]
+		}
+		t.bodies = append(t.bodies, body{d, call})
+		mu.Unlock()
+	}
+	B(call, id)
+}
+
 // Hidden stands for a value that is not to be logged.
 type Hidden struct{}
 
 // Caught is what a recover gave, unless it came from a function that is to be redacted.
 func Caught(v any) any {
-	g, _ := gid()
-	mu.Lock()
+	_, t := here()
 	defer mu.Unlock()
-	if v != nil && flying[g] {
-		delete(flying, g)
+	if v != nil && t.flying {
+		t.flying = false
 		return Hidden{}
 	}
 	return v
 }
 
-func B(id int) { emit(ev{K: "b", ID: id}) }
-func V(line int, kv ...any) {
+func V(call, line int, kv ...any) {
+	if call < 0 {
+		return
+	}
 	e := ev{K: "v", ID: line}
 	for i := 0; i+1 < len(kv); i += 2 {
 		n := kv[i].(string)
@@ -243,24 +561,43 @@ func V(line int, kv ...any) {
 		}
 		e.In = append(e.In, snap(kv[i+1 : i+2])[0])
 	}
-	emit(e)
-}
-func Go(line int, pos string, joined bool) int {
-	g, _ := gid()
-	mu.Lock()
-	toks++
-	t := toks
-	if !joined {
-		pend = append(pend, pending{t, g, pos})
-	}
+	g, t := here()
+	t.emit(g, t.inside(call, e))
 	mu.Unlock()
-	emit(ev{K: "g", ID: line, Tok: t})
-	return t
 }
-func Join(t int) {
-	g, _ := gid()
+
+// Go comes before a go statement.
+func Go(call, line int, pos string, joined bool) int {
+	g, t := here()
+	defer mu.Unlock()
+	toks++
+	tok := toks
+	e := t.inside(call, ev{K: "g", ID: line, Tok: tok})
+	s := task{tok: tok, kept: t.kept, of: t.of, by: -1}
+	if n := len(t.quiet); n > 0 {
+		s.of = t.under
+	} else if n = len(t.open); n > 0 {
+		s.of = t.open[t.call(call)].q
+	}
+	if n := len(t.quiet); n > 0 && call < 0 {
+		s.muted, s.by = true, t.quiet[n-1]
+	} else if t.muted {
+		s.muted, s.by = true, t.by
+	} else {
+		t.emit(g, e)
+	}
+	starts[tok] = s
+	if !joined {
+		pend = append(pend, pending{tok, g, pos})
+	}
+	return tok
+}
+
+// Join tells which one started this goroutine.
+func Join(tok int) {
+	g := gid()
 	mu.Lock()
-	joins[g] = t
+	joins[g] = tok
 	mu.Unlock()
 }
 
@@ -285,11 +622,22 @@ func hide(n string) bool {
 
 func snap(v []any) (out []string) {
 	for _, x := range v {
-		var b strings.Builder
-		dump(&b, reflect.ValueOf(x), 0)
-		out = append(out, b.String())
+		out = append(out, text(x))
 	}
 	return
+}
+
+// text prints a value. Another goroutine can change it meanwhile, so that it is no value at all, and the test must not notice.
+func text(x any) (s string) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if recover() != nil {
+			s = "‹unreadable›"
+		}
+	}()
+	var b strings.Builder
+	dump(&b, reflect.ValueOf(x), 0)
+	return b.String()
 }
 
 var errT = reflect.TypeOf((*error)(nil)).Elem()

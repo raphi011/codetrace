@@ -1,67 +1,138 @@
 # Language adapters
 
-The core (trace assembly, checks, notes, outline, page) knows no language. An adapter runs one test of its language and leaves a **recording**: a directory with `program.json`, `events.ndjson` and, if it can, `coverage.json`. Built-in adapters implement `adapter` in `recording.go` and are listed in `adapters`. Any other is a program: `codetrace record -lang X` runs `codetrace-lang-X` from PATH, in the traced directory, with the request as JSON on stdin. `testdata/toy` is a small complete one.
+The core (trace assembly, checks, notes, outline, page) knows no language. An adapter describes its language, runs one test of it and leaves a **recording**. Built-in adapters implement `adapter` and `session` in `recording.go` and are listed in `adapters`. Any other is a program: `codetrace record -lang X` runs `codetrace-lang-X` from PATH, once for each step, in the traced directory, with the request as JSON on stdin. `testdata/toy` is a small complete one, and `codetrace adapter test DIR` tells whether yours gets it right, see the end.
 
 Without `-lang` the language is the one whose build file is closest to `-dir`, in it or above it. Only built-in adapters are found this way.
 
-## Request
-`{"format": 1, "dir": "/abs/module", "pkg": "", "run": "TestName", "skip": "regexp", "redact": "regexp", "out": "/abs/tmp/recording", "timeout": 600}`
+## The steps
+The core lets the test run twice, untouched and then recorded, and says all that is to be said about the runs: that one failed only while it was recorded, that it was stopped, what it printed. The adapter only runs it.
 
-`dir` is what the user gave, not where the build file is. `pkg` is empty unless given. `out` exists and is empty; the core deletes it. `timeout` is in seconds, for one run of the test. When it is over, stop the test with all it started, keep what was recorded and say so in `notes`. The core stops an adapter that takes more than twice as long and a minute.
-Exit with 0 and a complete recording, or with another code and the reason on stderr. A failing test is still a recording. Never modify the traced repository. Built-in adapters make temporary directories with `scratch()` and start programs with `runChild()`, or `runLimited()` when they run the test, so that nothing is left when codetrace is stopped.
+| Step | Built in | What it does | What it leaves in `out` |
+|---|---|---|---|
+| `describe` | `language` | says what the language is. It runs in the traced directory as all steps do, but the answer mustn't depend on it | `language.json` |
+| `plain` | `begin`, `test(false)` | runs the test untouched, under the language's coverage tool if there is one | `said.json` |
+| `record` | `test(true)` | runs it recorded | `said.json`, `events/*.ndjson` |
+| `finish` | `finish` | says what the code is, and what the coverage tool counted. It may still rewrite, merge or sort the events | `program.json`, and `coverage.json` if it can |
 
-The core checks a recording before it uses it and names what is wrong, such as `fns[2] "fail": line 20, body 20, end 99 must rise and be in app/main.toy, which has 23 lines`.
+`{"format": 2, "step": "record", "dir": "/abs/module", "home": "/abs/module", "files": ["a/b.py"], "pkg": "", "run": "TestName", "redact": "regexp", "re2": "regexp", "timeout": 600, "calls": 1000, "check": false, "out": "/tmp/x/out", "work": "/tmp/x/work"}`
+
+- `dir` is what the user gave, not where the build file is. `home` is the same, but for a review: then `dir` is a copy and `home` where the code came from, such as to find an environment beside it.
+- `files` are the module's own sources, by the extensions in `syntax`, without generated ones and without what `-skip` leaves out. Record these and no others.
+- `pkg` is empty unless given. `run` is as the user wrote it, in your language's way.
+- `timeout` is in seconds for one run. When it is over, stop the test with all it started, keep what was recorded and set `late`. The core stops a step that takes a minute longer. `calls` is explained under events.
+- `check` is for `finish`: false when a run was stopped, since a comparison would make no sense.
+- `redact` and `re2` are the same regexp for different engines, see Redaction.
+- `work` is yours, from the first step to the last. The core deletes both directories, and everything that a step started has to be gone when it ends.
+
+To see what your adapter left, also when it failed or the core refused it, give `codetrace record -raw DIR`: `out` and `work` are made in that new directory and stay. With `-redact` too, so what your adapter fails to hide is in there: use invented data. `codetrace adapter test -raw DIR` keeps one for each `record:`.
+
+Exit with 0, or with another code and the reason on stderr, such as a build error. A failing test is no error, and neither is one that ended its process. Never modify the traced repository. Built-in adapters start programs with `runChild()`, or `runLimited()` when they run the test.
+
+`said.json`: `test` is `"passed"` or `"failed"`, or empty if you can't tell. `late`: the time was over. `failed`: the names of the tests that failed, if you can tell. With them the core names a test that fails only while it is recorded, also when another one of the run fails anyway. `message`: why it failed, in a few lines, which a review shows. `output`: what else it printed, for the terminal. The core holds both back when values are to be redacted.
+
+## language.json: what the language is
+- `id`, `name`, `pkgSep` (a package's short name follows the last one: `/` or `.`), `task` (what runs in parallel: goroutine, thread, coroutine), `panicked` (how a call failed, as in "it … at line 3": panicked, threw an exception), `nothing` (its words for no value: `["nil"]`).
+- `syntax`, by file extension without the dot, so a trace can mix languages: `keywords`, `line` (starts of line comments), `block` ([start, end] of others), `nested` (blocks nest), `regex` (has literals such as `/a+/`), `strings`. The longest start of a comment wins, so Lua's `--[[` can be next to `--`. Each string has `open` and `close`, and may set `escape` (backslash), `lines` (spans lines), `char` (holds one character, so Rust's `'a` isn't a string) and `holes`: code inside as [start, end], or a single name with an empty end. Kotlin's `"`: `[["${", "}"], ["$", ""]]`.
+- `made`: directories that a build makes, whose files aren't source, and that a review doesn't copy if the language is built in: `{"name": "obj", "beside": ["*.csproj"]}` next to such a file, `{"name": "*", "in": ["pyvenv.cfg"]}` with it inside. `apart`: directories whose source isn't the module's. `generated`: a regexp that finds something only in files that a program wrote, and `madeFiles` those of paths, as in `buildFiles`, for such files that only their names tell: `[^/]*\.g\.cs`.
+- `buildFiles`, `testFiles`: regexps of paths, matched from the start of a name to the end. `buildTexts`: regexps that find something in a build file, for a build that takes one by any name. They search the text without a byte order mark, and the core knows MSBuild's `<Project` already. In a review the proof can't bring build files and the fix can't change tests, of any language. A program's patterns only add to these rules. Which environment variables a review passes on is only in what is built in (`plainEnv`, `toldEnv`, `env` in `language.go`): others are left out and named, and the user can pass them with `-env`.
+
+A new built-in language is one `Language` value and its adapter, no other file of the core.
 
 ## program.json: what the code is
-`format` (1), `module`, `command` (what a person would type), `lang`, `files` (path to source, relative to `dir`, with forward slashes), `fns`, `segs`, `loops`, `defs`, `refs`, `silent`, `notes`. The last five may be missing. Lines and columns start at 1, columns count bytes. Indexes start at 0.
+`format` (2), `module`, `command` (what a person would type), `files` (`{"a/b.py": ""}`: those of the request that you looked at. The core puts in the source as it was before the test), `fns`, `segs`, `loops`, `defs`, `refs`, `notes`. The last four may be missing. Lines and columns start at 1, columns count bytes. Indexes start at 0. The core checks all of it before it uses it and names what is wrong, such as `fns[2] "fail": line 20, body 20, end 99 must rise and be in app/main.toy, which has 23 lines`.
 
 - `fns[]`: `name` (`Type.method`), `pkg` (may be empty), `file`, `line`, `body` (line where the body opens), `end`, `params`, `results` (names, `""` for one without), `seg` (the first segment, which runs on entry), `recv` (params[0] is the receiver), `lit` (lambda or closure) with `of` (name of the named function around it), `defer` (runs on the way out).
   Package short name and `name` together identify a function in notes, so tell overloads apart in `name`.
 - `segs[]`: a straight-line piece of a function, `fn`, `a` and `b` as [line, column], `b` exclusive. A position belongs to the segment around it that starts last. Without columns, use whole lines: `[6, 1]` to `[8, 1]`. The first segment needs its columns when the body shares its first line with the signature, as in `fun f(x: Int) = when (x) {`: `a` is right after the `=` or the `{`, and an `a` right after a `{` tells that the closing `}` isn't part of the code.
-  Start a new segment after every statement that branches, loops or catches. When a call throws and nothing shows that its caller went on (see `c` below), the later lines of every segment that spans the call count as not run.
-- `loops[]`: `fn`, `line`, `body`, `end`, and `seg`, which starts once per round. The last line may close the loop with `}` or `end`, or be part of the round.
-- `defs[]`: `sig`, and `file` + `line` in the module or `url` of its docs. `name` is a short title. `refs[file][]`: [line, column, length, index in defs], at the start of the name.
-- `silent[]`: segments that ran only in calls you left out, so that coverage isn't told of a mismatch. How often such a function was called isn't known then, and evidence with its count is refused, unless `o` events tell. `notes[]`: what else a reader should know, in full sentences, such as which calls were left out.
-- `lang`: `id`, `name`, `pkgSep` (a package's short name follows the last one: `/` or `.`), `task` (what runs in parallel: goroutine, thread, coroutine), `panicked` (how a call failed, as in "it … at line 3": panicked, threw an exception), `syntax`.
-- `lang.syntax`, by file extension without the dot, so a trace can mix languages: `keywords`, `line` (starts of line comments), `block` ([start, end] of others), `nested` (blocks nest), `regex` (has literals such as `/a+/`), `strings`. The longest start of a comment wins, so Lua's `--[[` can be next to `--`. Each string has `open` and `close`, and may set `escape` (backslash), `lines` (spans lines), `char` (holds one character, so Rust's `'a` isn't a string) and `holes`: code inside as [start, end], or a single name with an empty end. Kotlin's `"`: `[["${", "}"], ["$", ""]]`.
+  Start a new segment after every statement that branches, loops or catches.
+  Whether a line ran is asked of the segments that have code on it, so in `} else if (x) {`, `} catch (e) {` or `} while (x)` the `}` of the block before doesn't count. The segment of what follows has to start at or before its code on that line. A line with nothing but structure, such as `} else {` or `case 1:`, goes with the code below it.
+  `under` is the index of another segment of the function, for code that can run without a trace of its own, such as a `continue` that the compiler leaves out: if that other one ran and this one didn't start, it is unknown whether this one ran.
+- `loops[]`: `fn`, `line`, `body`, `end`, and `seg`, which starts once per round. The last line may close the loop with `}` or `end`, or be part of the round. The condition after a `do { }` is part of the loop: `end` is its last line, and it belongs to the segment of the round. A comprehension or an inlined lambda is a loop too.
+  A tracer that only sees lines knows a round by its first line. If that is a loop itself, the line comes again for each of its rounds: count a new round of the outer loop only when the line comes after the inner loop was left. Leave out a loop whose rounds you can't tell, and say so in `notes`.
+  Lines of the head, or of the expression around the loop, belong to the segment that the loop is in. Within a round the core shows such a line as run when the call got that far, not as skipped.
+- `defs[]`: `kind` (type, func, field, const, var, param or package, for the colours), `sig`, and `file` + `line` in the module or `url` of its docs. `name` is a short title. `refs[file][]`: [line, column, length, index in defs], at the start of the name.
+- `notes[]`: what else a reader should know, in full sentences, such as which code was left out.
 
-## events.ndjson: what happened
-One object per line. `q` rises from line to line, over all threads and processes. `g` is the thread or task it happened on, `id` a function, segment or line.
+## events/*.ndjson: what happened
+One file for each process that recorded, with one object per line. The files are read in the order of their names, so begin these with the time the process started. In each, `q` rises from line to line. `g` is the thread or task it happened on, `id` a function, segment or line. The core gives `q`, `g`, `tok` and `t` new numbers, so processes need to know nothing of each other. Write each line at once: a process can end in the middle of one, which the reader is told.
 
 | k | Meaning | Fields |
 |---|---|---|
 | e | enter | id fn, in values, cs call sites ("file:line", innermost first), via library function in between as shown, tok if started by a `g` |
-| x | return | id fn, out, in (parameters afterwards). cs (first is where) only if it was cut short there and no segment tells, such as by a recover |
-| p | left by panic or exception | id fn, in, cs (first is where), out what was thrown, at most one, as `error("message")` |
+| x | return | id fn, out, in (parameters afterwards). cs only if it was cut short: the line it left, such as by a recover. last |
+| p | left by panic or exception | id fn, in, cs (first is the line it left), out what was thrown, at most one, as `error("message")`, last |
 | b | segment starts | id seg. Not for a function's first one |
 | v | values assigned | id line, n names, in values |
+| j | jumps: it left a line early, and stayed in the function | id line it left, to the line it goes on at, or nothing if a `b` follows, or -1 if nobody can say what ran until the next `b` |
 | g | starts a parallel task | id line, tok |
-| c | goes on after a throw that something else caught | id line it goes on at |
-| s | suspends: leaves its thread, isn't finished | id fn, tok, cs (first is where it awaits) |
+| s | suspends: leaves its thread, isn't finished | id fn, tok, cs (first is where it awaits), last |
 | r | resumes on this thread | id fn, tok |
 | d | dropped: suspended, and will never resume, such as a cancelled task | id fn, tok |
-| o | calls that were counted, not recorded | id fn, count, of the `q` of the recorded `e` they happened in (none for calls from outside), cs where that call made them itself, else by: the fn that isn't recorded and did, threw if the last one threw, via |
+| o | calls that were counted, not recorded. Several for the same place are added up | id fn, count, of the `q` of the recorded `e` they happened in (none for calls from outside), cs where that call made them itself, else by: the fn that isn't recorded and did |
+| h | a segment ran in calls that aren't recorded | id seg, count how often, or none if you don't know |
 | t | a text that is used more than once | id above 0, in the text |
 
-Anywhere in `in`, `out`, `n` and `cs`, the number of an earlier `t` can stand for its text: `{"q": 1, "k": "t", "id": 1, "in": ["a long value"]}`, then `"in": [1, "short"]`. A long value that comes back in every call then takes its space once.
+**What ran.** A segment that started ran to its end, unless an event says where it was left: `j`, `p`, `x` with cs, or `s`. What lies between the line that was left and the one it went on at didn't run. So when a call throws:
 
-Only the open call at the top of a thread can return or suspend. `s` and `r` are for async functions and coroutines: the call keeps its place, its parent and its values, and what it calls after `r` is its own, on whatever thread. When a chain suspends, the innermost call goes first, and resumes first. A tok above 0 names one suspended call until it resumes or is dropped. They don't clash with those of `g`.
+- the caller doesn't catch it: its own `p` says it;
+- a handler of the caller catches it: `j` with the line of the call, then the handler's `b`. If the handler has no segment of its own, or after it the function goes on within one that started before: `j` with `to`;
+- something in between swallows it, as `assertThrows` does: nothing. The caller just goes on.
+
+Without `j` the core can't know, and shows the lines after the call as run. A tool that knows columns can add `col` to `j`, `p`, `x` and `s`: the place on the line that was left. That of `s` also counts for a call that is dropped or never goes on, so `d` has none. Then only the segments around that place were left, and not one that merely begins later on that line.
+
+An expression can span lines, and what throws in it can be reported at its first one though the arguments below ran. Then `cs` has the line to show, and `last` the last line that ran, which `col` is about. Leave `last` out if they are the same. For `j`, give the last line that ran as `id`.
+
+**Which call.** `b`, `e`, `v`, `j` and `g` belong to the call at the top of their thread. If they are of one further down, `of` is the `q` of its `e`, which has to be open on that thread. A loop over a function needs this: in `for v := range walk` the body runs while `walk` is open, and is the caller's. With recursion the name of a function doesn't tell which call is meant, so keep the number of each.
+
+**What isn't known.** `j` with `to` -1 says it of what follows in the segments that the line is in. A call that never ended, as the process exited or was stopped, ran up to the line of the open call that it made. If there is none, the core only knows the last line that something was recorded of, and calls what comes after it unknown: neither shown as run nor taken as evidence.
+
+**Limits.** Record the first `calls` calls of each function in one test, count the later ones and all that they call (`o`), and the segments that ran in them (`h`). A call from outside is one of the first in what it calls, too. The core tells the reader. The log has to be right at any time, as a process can end at any time: write a count when it begins and change it in place, or write the counts before the end and from whatever ends the process. A segment with `h` needs an `o` of its function, or an `h` of the function's first segment. `h` counts how often a segment started. The core takes only its first place as run that often, as an exception may have left it after that. A process stops writing at 500 MB, and the core then names the functions that filled the log.
+
+**Long values.** Anywhere in `in`, `out`, `n` and `cs`, the number of an earlier `t` can stand for its text: `{"q": 1, "k": "t", "id": 1, "in": ["a long value"]}`, then `"in": [1, "short"]`.
+
+**Async.** Only the open call at the top of a thread can return or suspend. `s` and `r` are for async functions and coroutines: the call keeps its place, its parent and its values, and what it calls after `r` is its own, on whatever thread. When a chain suspends, the innermost call goes first. It can resume in two ways: from the inside, each caller when what it awaits is done, or the whole stack at once, as with Lua's coroutines or Python's `await`. Then log the outermost `r` first, so that the innermost is at the top. A tok above 0 names one suspended call until it resumes or is dropped. They don't clash with those of `g`.
 `r` may be logged before the `s` it answers, when another thread was faster: the core then takes that thread's events after the `s`. The same goes for `e` and its `g`. An `e` with a tok belongs to the call that logged the `g`, even on a thread where other calls are open, such as an event loop's.
-When a dropped call was itself waiting for others, these are dropped with it. Calls that never end are reported, apart from what differs from the coverage.
-
-What a caller did after one of its calls threw decides which of its lines ran. These show that it went on: `c`, a later `v`, or an `e` or `g` from a later line before its next `b`; and a plain `x` when the call came `via` a library. Otherwise it left the segment. So log `c` whenever you can tell, above all for library code that swallows exceptions (`assertThrows`), and `b` for a handler. An async call that suspended first throws where its caller awaits it, the `cs` of the caller's `s`, not where it was called.
+When a dropped call was itself waiting for others, these are dropped with it. Calls that never end are reported, apart from what differs from the coverage. An async call that suspended first throws where its caller awaits it, not where it was called.
 
 ## Values
-Text in one grammar, whatever the language: `true`, `12`, `"quoted, with JSON escapes"`, `[a, b]`, `map{k: v}`, `pkg.Type{field: value}`, `error("message")`, `func`, and the language's own word for nothing: `nil`, `null`. Type names are dropped when shown, so `{` must follow them directly. A result that starts with `error(` counts as a failure. Cut values end in `…`. Equal neighbours in a list can be written once, `[7 ×5, 8]`. Library objects give their name and what identifies them, `lib.Type{ID: "x", …}`. Never call the traced code to print a value.
+Text in one grammar, whatever the language: `true`, `12`, `"quoted, with JSON escapes"`, `[a, b]`, `map{k: v}`, `pkg.Type{field: value}`, `error("message")`, `func`, and the language's own word for nothing. Type names are dropped when shown and compared, so `{` must follow them directly. Where only its type tells a value from another, name that as a field: `{tuple: [1, 2]}` isn't `[1, 2]`. A result that starts with `error(` counts as a failure. Cut values end in `…`. Equal neighbours in a list can be written once, `[7 ×5, 8]`. Library objects give their name and what identifies them, `lib.Type{ID: "x", …}`. Never call the traced code to print a value.
 
-`redact` is a case-insensitive regexp on parameter, variable, field and key names. It applies to a key without its quotes, and to each part of a dotted name as well: `^token$` matches `u.token` and `map{"token": …}`. Write `‹redacted›` for their values, so they never reach the disk.
+## Redaction
+`redact` is a regexp that is searched for anywhere in a name. The core has written it out so that it means the same in Java, .NET, Python and JavaScript: compile it as it is, without flags. JavaScript and .NET take a sign above U+FFFF, such as an emoji, for two, and would hide less: there, replace each such pair in the name with U+FFFD before you search. It has both cases of each letter, and lookarounds in place of `^ $ \b`. For engines without these, such as RE2, `re2` has what the user wrote: add `(?i)`, and take care that `$` is the very end and `\w` is ASCII. Both are empty when nothing is to be hidden. The core refuses what can take forever: a repeat within a repeat, such as `(a+)+`, and two that can match the same characters with nothing between that parts them, such as `\w*\w*-key` or `a.*b.*c`. A `.*` at the start or the end says nothing, so it is left out.
 
-A function whose name matches, or a part of it as in `Token.read`, hides what it returns (`out`, and variables named in `results`) and what it throws, also in the `p` of the calls that this goes through. Its type may stay: `error("IOError: ‹redacted›")`. The core repeats all this, and drops `message`, but only your runtime can keep it off the disk.
+A language without regexps can match beforehand: the names are in the sources, so let the program of your adapter try all of them and hand its runtime the list. Keys of maps are only known when it runs, so hide all values under a key that isn't on the list.
+
+It applies to parameters, variables, fields and keys, to a key without its quotes, and to each part of a dotted name as well: `^token$` matches `u.token` and `map{"token": …}`. Write `‹redacted›` for their values, so they never reach the disk.
+
+A function whose name matches, or a part of it as in `Token.read`, hides what it returns (`out`, and variables named in `results`) and what it throws, or what the functions it calls throw. This goes for the `p` of all calls that it goes through, and for variables that catch it. Its type may stay: `error("IOError: ‹redacted›")`. The core repeats all this in the trace, but only your runtime can keep it off the disk.
 
 ## coverage.json: the independent witness, optional
-`{"tool": "Go's coverage", "counts": true, "blocks": [{"file": "a.go", "line": 3, "col": 12, "hits": 2}]}` from a separate run without instrumentation. `tool` is shown to the reader.
+`{"tool": "Go's coverage", "blocks": [{"file": "a.go", "line": 3, "cols": [12], "hits": 2, "counts": true}]}` from the untouched run. `tool` is shown to the reader.
 
-With `counts` each block's hits must equal how often the segment at its position started. Without it only ran (above 0) or didn't is compared. Leave out `col` for a tool that knows lines: a line ran if anything on it did. Blocks of files that aren't in `files` are ignored. Leave out blocks the tool is known to get wrong. Code that ran in no block is reported as unchecked. Without the file, the trace says that nothing was checked.
+A block is a place that the tool knows something about. `cols` are the columns on the line that it speaks of: something ran if any of them did. Without them it is the whole line. `hits` is above 0 if it ran. With `counts` it is how often the first of the `cols` was reached, and must equal that in the recording. Set it only where that is what the tool counts, for each block on its own.
 
-## outcome.json: what the test said, optional
-`{"test": "passed"}` or `"failed"`, if it failed in any of the runs. Then `message` can have what it said, which a review shows beside the finding, or nothing if values are to be redacted. Without one, what left the outermost call is taken. A review refuses a fix whose test fails. Without the file it says that the outcome isn't known.
+Blocks of files that aren't in `files` are ignored. Leave out blocks the tool is known to get wrong, and lines that it doesn't report. Code that ran in no block is reported as unchecked. Without the file, the trace says that nothing was checked.
+
+**What it doesn't check.** The coverage only vouches for which places ran, and with `counts` for how often. Nothing checks values, what was returned or thrown, call lines, the line in `p`, `x` and `j`, which call made which, the order of things, which round or thread something happened in, and an `h` without a count. A `cs` that was left out, or a `j` with a wrong line, shows lines as run that didn't, or the other way round. The core only sees when these contradict the rest: a line was left that the call never got to, or a call threw and its caller went on without a `j`. Code that isn't recorded, such as a library or what `-skip` leaves out, can have caught it, so say when it is in between: with `via`, or with a `cs` that begins there and not in the caller. A wrong one is shown as a fact, so these are what the scenarios below are for. A count in `o` is compared with that of the function's first segment in `h`, if both are there.
+
+## Is it right? codetrace adapter test
+    codetrace adapter test -lang toy testdata/toy/project
+
+It records a project of yours and compares the recording with the comments in its source. `testdata/kit` has them for Go, `testdata/jvm-*` for Java and Kotlin: write the same functions in your language.
+
+    # record: -run test_kit -redact ^(token|break_token)$
+    # scenario: early return
+    def early(n):  # want: calls=1; returns="early"
+        if n > 0:
+            return "early"  # want: yes
+        return "late"  # want: no
+
+- `record:` has the options of the recording that the scenarios after it share, up to the next one: `-run`, `-pkg`, `-redact`, `-timeout`.
+- `scenario:` begins one of early return, branches, loop rounds, nested loops, loop in an expression, recursion, closures, thrown, caught, swallowed by a library, cleanup, tasks, async, values, redaction, names to redact, call limits, process exit, timeout, failed test, speed. Each has to be there, and asks for certain wants, which the test names if they are missing. In async, something is called after it resumed. `without: async, tasks: why` is for what the language doesn't have.
+- `want:` is about its line, several are parted by `; `.
+  About the line: `yes` and `no` (some call ran it, or none did for sure), `unknown` (nobody can say, such as after the end of a process), `each` (it ran in every round of the loop around it), `makes=Type.name` (a call of that was made there), `left` (a call was left there by an exception), `waits`, `rounds=N` of the loop that starts there, in each call, or `rounds=2,0,1` for each in their order, `name=value` of a variable or a parameter.
+  About the function that starts there: `calls=N` with those that are only counted, `recorded=N`, `under=Type.name` (all its calls are made by that one), `task`, `returns=value`, `throws` or `throws="IOError: text"`. Values are as the page shows them, without type names.
+  About the recording: `late`, `test=failed`, `fast`, and `secret=KIT-+SECRET`: neither the trace nor any file in `out` or `work` has this text. The first + is left out, so that the source doesn't have it, and the code has to put the text together when it runs.
+  Ask `yes`, `no`, `unknown` and `each` only of lines with code of their own, not of a `}`.
+- `fast` fails when the recorded run took longer than 3 times the untouched one plus 10 seconds, twice in a row. Both times are with the build, and the test prints them. Give it a `record:` of its own with the calls of `busy` in `testdata/kit`: 100,000, of which most are only counted.
+- Any difference from the coverage tool, or a recording that contradicts itself, fails the scenarios of that recording, and so does a recording that fails, by the name of its `record:`. The others are still judged. Without coverage, a note says so.

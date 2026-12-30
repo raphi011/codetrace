@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -11,6 +12,11 @@ import (
 // checked once, so that nothing after it has to: each number stands for something that is there.
 
 func (l Lang) check() error {
+	for _, s := range l.Tests {
+		if _, err := regexp.Compile(s); err != nil {
+			return fmt.Errorf("lang.tests: %w", err)
+		}
+	}
 	for ext, s := range l.Syntax {
 		for _, q := range s.Strings {
 			if q.Open == "" || q.Close == "" {
@@ -66,6 +72,9 @@ func (c code) check() error {
 		if s.Fn < 0 || s.Fn >= len(c.Fns) {
 			return fmt.Errorf("segs[%d]: there is no fns[%d]", i, s.Fn)
 		}
+		if u := s.Under; u != nil && (*u < 0 || *u >= len(c.Segs) || *u == i || c.Segs[*u].Fn != s.Fn) {
+			return fmt.Errorf("segs[%d]: under is %d, which is no other one of its function", i, *u)
+		}
 		if m := last(c.Fns[s.Fn].File); s.A[0] < 1 || s.A[1] < 1 || s.B[1] < 1 || before(s.B, s.A) || s.A[0] > m || s.B[0]-1 > m {
 			return fmt.Errorf("segs[%d] of %s: %v to %v isn't a range in %s, which has %d lines", i, c.Fns[s.Fn].Name, s.A, s.B, c.Fns[s.Fn].File, m)
 		}
@@ -117,15 +126,18 @@ func (t *Trace) check(left *budget) error {
 		}
 	}
 	n := lineCounts(t.Files)
-	rest := func(where string, rs []Rest) error {
+	rest := func(where string, lines int, rs []Rest) error {
 		for k, r := range rs {
+			if r.N < 1 || r.Line < 0 || r.Line > lines {
+				return fmt.Errorf("%s[%d]: %d calls at line %d can't be", where, k, r.N, r.Line)
+			}
 			if r.Fn < 0 || r.Fn >= len(t.Fns) || r.By < -1 || r.By >= len(t.Fns) {
 				return fmt.Errorf("%s[%d]: there is no fns[%d] or fns[%d]", where, k, r.Fn, r.By)
 			}
 		}
 		return nil
 	}
-	if err := rest("rest", t.Rest); err != nil {
+	if err := rest("rest", 0, t.Rest); err != nil {
 		return err
 	}
 	for i, x := range t.Nodes {
@@ -147,7 +159,12 @@ func (t *Trace) check(left *budget) error {
 			}
 		}
 		for _, s := range x.Stops {
-			lines = append(lines, s[1], s[2])
+			if lines = append(lines, s[1]); s[2] != untold {
+				lines = append(lines, s[2])
+			}
+			if s[3] < 0 {
+				return fmt.Errorf("nodes[%d]: there is no column %d", i, s[3])
+			}
 		}
 		for _, w := range x.Waits {
 			lines = append(lines, w[2])
@@ -162,7 +179,7 @@ func (t *Trace) check(left *budget) error {
 				return fmt.Errorf("nodes[%d]: segs[%d] isn't one of %s", i, s[0], f.Name)
 			}
 		}
-		if err := rest(fmt.Sprintf("nodes[%d].rest", i), x.Rest); err != nil {
+		if err := rest(fmt.Sprintf("nodes[%d].rest", i), m, x.Rest); err != nil {
 			return err
 		}
 	}
@@ -231,7 +248,7 @@ func (t *Trace) placed(n map[string]int) error {
 	return nil
 }
 
-// fits takes the steps that grow with the square of something, and what they keep.
+// fits takes the steps that grow with more than the size of a trace, and what they keep.
 func (t *Trace) fits(left *budget) error {
 	n, segs, of := lineCounts(t.Files), map[string]int{}, map[int][]Seg{}
 	depth := map[int][]int{} // by function, where its segments start and end
@@ -244,7 +261,7 @@ func (t *Trace) fits(left *budget) error {
 		work += n[f] * k
 	}
 	for _, x := range t.Nodes {
-		if work += len(x.Stops) * len(x.Segs); len(x.Stops) == 0 || x.Fn < 0 || x.Fn >= len(t.Fns) {
+		if work += len(x.Segs); len(x.Stops) == 0 || x.Fn < 0 || x.Fn >= len(t.Fns) {
 			continue
 		}
 		m := n[t.Fns[x.Fn].File]
@@ -265,7 +282,7 @@ func (t *Trace) fits(left *budget) error {
 		}
 		for _, s := range x.Stops {
 			if s[1] >= 0 && s[1] < len(in) {
-				if err := spend(&left.memory, int64(48*in[s[1]])); err != nil {
+				if err := spend(&left.memory, int64(64*in[s[1]])); err != nil {
 					return err
 				}
 			}

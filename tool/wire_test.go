@@ -69,7 +69,7 @@ func TestForgedDerived(t *testing.T) {
 	b, err := json.Marshal(tr)
 	must(err)
 	forged := &Trace{}
-	must(json.Unmarshal(append(b[:len(b)-1], `,"said":{"is":"good","name":"FORGED"},"same":[1],"hides":[0],"names":["FORGED"],"blocks":{},"levels":{},"disk":{"flow.go":"FORGED"}}`...), forged))
+	must(json.Unmarshal(append(b[:len(b)-1], `,"said":{"is":"good","name":"FORGED"},"same":[1],"hides":[0],"names":["FORGED"],"asks":{},"levels":{},"disk":{"flow.go":"FORGED"}}`...), forged))
 	want, err := json.Marshal(dataOf(tr, nil))
 	must(err)
 	got, err := json.Marshal(dataOf(forged, nil))
@@ -102,6 +102,9 @@ func TestPageData(t *testing.T) {
 
 // A review from version 2 still opens, and what this machine ran stays known as that.
 func TestOldReview(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	f, r := reviewed(t)
 	old := *r
 	old.Review, old.Findings = 2, nil

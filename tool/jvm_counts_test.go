@@ -8,6 +8,9 @@ import (
 
 // More calls than are recorded are counted, each with who made it, and shown where they were made.
 func TestJavaCounts(t *testing.T) {
+	if apartJVM(t, "mvn") {
+		return
+	}
 	dir := jvmProject(t, "jvm-java", "mvn")
 	tr := recorded(t, "-dir", dir, "-run", "ManyTest")
 	checkJVM(t, tr, 4, nil)

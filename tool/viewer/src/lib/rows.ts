@@ -76,11 +76,11 @@ export function build(s: Reading): Row[] {
         if (st !== 'yes') {
           let e = L; while (e < b && (!raw[e].trim() ? status(Math.min(e + 2, b), lo, hi) : status(e + 1, lo, hi)) === st) e++;
           const key = i + ':' + L, count = raw.slice(L - 1, e).filter((x) => x.trim()).length, lines = `${count} ${count === 1 ? 'line' : 'lines'}`, prev = rows[rows.length - 1];
-          const host = prev.t === 'code' && !prev.after && !prev.fold && /([{:]|->|=>)\s*(\/\/.*)?$/.test(raw[L - 2]) ? prev : null, all = s.skip && st === 'no';
+          const host = prev.t === 'code' && !prev.after && !prev.fold && /([{:]|->|=>)\s*(\/\/.*)?$/.test(raw[L - 2]) ? prev : null, all = s.skip && st !== 'lit';
           // The button that showed them hides them again.
           if (s.unf[key] && !all) (host || line(L, { blank: true, at: i + ':' + L + ':fold' })).fold = { text: 'Hide ' + lines, close: '', act: { do: 'unfold', key, on: false } };
           if (all || s.unf[key]) { for (let j = L; j <= e; j++) if (raw[j - 1].trim()) line(j, { dim: true }); L = e; continue; }
-          const fold: Fold = { text: `${lines} ${st === 'no' ? "didn't run" : 'shown where this function runs'}`, close: '', act: { do: 'unfold', key, on: true } };
+          const fold: Fold = { text: `${lines} ${{ no: "didn't run", unknown: 'may have run' + (n.open ? ': this call never ended' : ''), lit: 'shown where this function runs' }[st]}`, close: '', act: { do: 'unfold', key, on: true } };
           (host || line(L, { blank: true })).fold = fold;
           if (host && e < b && /^\s*[})]+[(),]*$/.test(raw[e])) { fold.close = raw[e].trim(); e++; calls(e, lo, hi); }
           L = e; continue;

@@ -4,11 +4,11 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 const redacted = "‹redacted›"
@@ -21,13 +21,6 @@ func builtin() string {
 	return strings.Join(a, ", ")
 }
 
-// mark is something a call did, in the order it did it.
-type mark struct {
-	q    int
-	k    string
-	line int
-}
-
 // builder turns events into calls.
 type builder struct {
 	*Trace
@@ -36,19 +29,20 @@ type builder struct {
 	open   map[int][]int   // open calls by thread
 	starts map[int]spawn   // by tok
 	parked map[int]int     // suspended calls by tok
-	marks  map[int][]mark  // by call
 	left   map[string]int  // s and g events still to come, by kind and tok
 	held   map[int][]event // threads that are ahead of an s or g of another one
 	wait   map[string][]int
-	early  map[int]int  // when the call of a tok resumed, before its s
-	rest   []event      // calls that were only counted
-	flying map[int]bool // threads where what a function that is to be redacted threw goes from call to call
+	until  map[int][2]int  // the line that a suspended call got to
+	early  map[int]int     // when the call of a tok resumed, before its s
+	rest   []event         // calls that were only counted
+	flying map[int]bool    // threads where what a function that is to be redacted threw goes from call to call
+	thrown map[string]bool // all that such functions threw
 }
 type spawn struct{ node, line, q int }
 
 func build(p *Program, es []event, hide *regexp.Regexp) (*Trace, error) {
-	b := &builder{&Trace{Module: p.Module, Command: p.Command, Lang: p.Lang, Files: p.Files, Refs: p.Refs, Defs: p.Defs, Fns: p.Fns, Segs: p.Segs, Loops: p.Loops, Nodes: []Node{}},
-		p, hide, map[int][]int{}, map[int]spawn{}, map[int]int{}, map[int][]mark{}, map[string]int{}, map[int][]event{}, map[string][]int{}, map[int]int{}, nil, map[int]bool{}}
+	b := &builder{&Trace{Module: p.Module, Command: p.Command, Lang: p.Lang, Files: p.Files, Refs: p.Refs, Defs: p.Defs, Fns: p.Fns, Segs: p.Segs, Loops: p.Loops, Nodes: []Node{}, quiet: map[int]int{}, jumps: map[int][]int{}},
+		p, hide, map[int][]int{}, map[int]spawn{}, map[int]int{}, map[string]int{}, map[int][]event{}, map[string][]int{}, map[int][2]int{}, map[int]int{}, nil, map[int]bool{}, map[string]bool{}}
 	for _, e := range es {
 		if e.K == "s" || e.K == "g" {
 			b.left[e.K+fmt.Sprint(e.Tok)]++
@@ -62,9 +56,16 @@ func build(p *Program, es []event, hide *regexp.Regexp) (*Trace, error) {
 	for _, q := range b.held { // its s or g came later on the same thread, or never could
 		return nil, b.unbalanced(q[0], "tok %d is used before it was given out", q[0].Tok)
 	}
-	b.Check.Notes, b.silent = p.Notes, p.Silent
+	b.Check.Notes = p.Notes
+	if err := b.counted(); err != nil {
+		return nil, err
+	}
 	b.end(es[len(es)-1].Q + 1)
-	return b.Trace, b.counted()
+	b.leave()
+	if len(b.thrown) > 0 {
+		b.hush()
+	}
+	return b.Trace, nil
 }
 
 // feed takes an event, or holds it and all that follows on its thread. A thread can log that
@@ -133,34 +134,63 @@ func (b *builder) mask(names, v []string) []string {
 	return v
 }
 
+// hush redacts what was thrown by a function that is to be redacted, whoever threw it on or caught it.
+func (b *builder) hush() {
+	all := func(vs []string) {
+		for i, v := range vs {
+			if b.thrown[v] {
+				vs[i] = redacted
+			}
+		}
+	}
+	for i := range b.Nodes {
+		n := &b.Nodes[i]
+		if b.thrown[n.Threw] {
+			n.Threw = redacted
+		}
+		all(n.In)
+		all(n.Post)
+		all(n.Out)
+		for _, v := range n.Vals {
+			all(v.V)
+		}
+	}
+}
+
 // hushed tells whether a function's results and what it throws are to be redacted.
 func (b *builder) hushed(f Fn) bool { return secret(b.hide, f.Name) }
 
 func (b *builder) take(e event) error {
 	flying := b.flying[e.G]
-	delete(b.flying, e.G)
+	if e.K != "j" && e.K != "o" && e.K != "h" {
+		delete(b.flying, e.G)
+	}
 	s := b.open[e.G]
 	top := -1
 	if len(s) > 0 {
 		top = s[len(s)-1]
 	}
-	did := func(i int, k string, line int) {
-		if i >= 0 {
-			b.marks[i] = append(b.marks[i], mark{e.Q, k, line})
+	if e.Of > 0 && e.K != "o" { // such as in the body of a loop over a function, which that calls
+		k := slices.IndexFunc(s, func(i int) bool { return b.Nodes[i].From == e.Of })
+		if k < 0 || !slices.Contains([]string{"e", "b", "v", "j", "g"}, e.K) {
+			return fmt.Errorf("event %d (%s) can't be of event %d: no call that started there is open on this thread", e.Q, e.K, e.Of)
 		}
+		top = s[k]
 	}
 	switch e.K {
-	case "v", "g", "c":
+	case "v", "g", "j":
 		if top < 0 {
 			break
 		}
-		if f := b.Fns[b.Nodes[top].Fn].File; e.ID < 1 || e.ID > b.p.lines(f) {
-			return fmt.Errorf("event %d (%s) in %s: %s has no line %d", e.Q, e.K, b.name(top), f, e.ID)
+		if f := b.Fns[b.Nodes[top].Fn].File; e.ID < 1 || e.To < 0 && (e.K != "j" || e.To != untold) || max(e.ID, e.To) > b.p.lines(f) {
+			return fmt.Errorf("event %d (%s) in %s: %s has no line %d", e.Q, e.K, b.name(top), f, max(e.ID, e.To))
 		}
-		did(top, e.K, e.ID)
 	case "x", "p", "s": // leaves its thread
 		if top < 0 {
 			return b.unbalanced(e, "%s ends, but no call is open", b.fname(b.Fns[e.ID]))
+		}
+		if f := b.Fns[e.ID]; e.Last != 0 && (e.Last < f.Line || e.Last > f.End) {
+			return fmt.Errorf("event %d (%s): %s has no line %d", e.Q, e.K, b.fname(f), e.Last)
 		}
 		if b.Nodes[top].Fn != e.ID {
 			return b.unbalanced(e, "%s ends, but %s is open", b.fname(b.Fns[e.ID]), b.name(top))
@@ -188,9 +218,7 @@ func (b *builder) take(e event) error {
 			n.Up, n.Line, n.At, n.Go, n.Via = g.node, g.line, g.q, true, ""
 		} else if top >= 0 {
 			n.Line = site(e.CS, b.Fns[b.Nodes[top].Fn])
-			if !fn.Defer {
-				did(top, "e", n.Line)
-			}
+			n.past = e.Via != "" || len(e.CS) > 0 && site(e.CS[:1], b.Fns[b.Nodes[top].Fn]) == 0
 		}
 		b.open[e.G] = append(s, len(b.Nodes))
 		b.Nodes = append(b.Nodes, n)
@@ -206,29 +234,25 @@ func (b *builder) take(e event) error {
 					n.Out[i] = redacted
 				}
 			}
-			if l := site(e.CS, fn); l > 0 {
-				n.Stops = append(n.Stops, [3]int{e.Q, l})
-			} else {
-				did(top, "x", 0)
+			if l := cmp.Or(e.Last, site(e.CS, fn)); l > 0 {
+				n.Stops = append(n.Stops, stop{e.Q, l, 0, e.Col})
 			}
 			break
 		}
 		if n.Panic = site(e.CS, fn); n.Panic == 0 {
 			n.Panic = fn.End
 		}
-		n.Stops = append(n.Stops, [3]int{e.Q, n.Panic})
+		n.Stops = append(n.Stops, stop{e.Q, cmp.Or(e.Last, n.Panic), 0, e.Col})
 		if len(e.Out) > 0 {
 			n.Threw = conceal(e.Out[0], b.hide)
 		}
-		if flying = flying || b.hushed(fn); flying {
+		for i := top; i >= 0 && !flying; i = b.Nodes[i].Up { // what such a function calls may throw it, too
+			flying = b.hushed(b.Fns[b.Nodes[i].Fn])
+		}
+		if flying || b.thrown[n.Threw] {
 			b.flying[e.G] = true
-			for i := top; i < len(b.Nodes); i++ { // it may come from a call that this one made
-				if x := &b.Nodes[i]; i > top && n.Threw != "" && x.Threw == n.Threw && !strings.Contains(x.Threw, redacted) {
-					x.Threw = redacted
-				}
-			}
 			if n.Threw != "" && !strings.Contains(n.Threw, redacted) {
-				n.Threw = redacted
+				b.thrown[n.Threw] = true
 			}
 		}
 	case "s":
@@ -244,7 +268,7 @@ func (b *builder) take(e event) error {
 			delete(b.early, e.Tok)
 		}
 		n.Waits = append(n.Waits, [3]int{q, 0, l})
-		did(top, "s", l)
+		b.until[top] = [2]int{cmp.Or(e.Last, l), e.Col}
 	case "r":
 		b.open[e.G] = append(s, top)
 	case "d":
@@ -253,8 +277,10 @@ func (b *builder) take(e event) error {
 		n.To, n.Dropped = e.Q, true
 	case "b":
 		if top >= 0 {
+			if f := b.Segs[e.ID].Fn; f != b.Nodes[top].Fn {
+				return b.unbalanced(e, "segs[%d] is of %s, but %s is open", e.ID, b.fname(b.Fns[f]), b.name(top))
+			}
 			b.Nodes[top].Segs = append(b.Nodes[top].Segs, [2]int{e.ID, e.Q})
-			did(top, "b", 0)
 		}
 	case "v":
 		if top >= 0 {
@@ -266,6 +292,17 @@ func (b *builder) take(e event) error {
 			}
 			b.Nodes[top].Vals = append(b.Nodes[top].Vals, Val{e.Q, e.ID, e.N, v})
 		}
+	case "j":
+		b.jumps[top] = append(b.jumps[top], e.Q)
+		if top >= 0 && (e.To <= 0 || e.To > e.ID+1) { // else it left nothing out
+			b.Nodes[top].Stops = append(b.Nodes[top].Stops, stop{e.Q, e.ID, e.To, e.Col})
+		}
+	case "h":
+		if n, ok := b.quiet[e.ID]; e.Count == 0 || ok && n < 0 {
+			b.quiet[e.ID] = -1
+		} else {
+			b.quiet[e.ID] = n + e.Count
+		}
 	case "g":
 		b.starts[e.Tok] = spawn{top, e.ID, e.Q}
 	case "o":
@@ -276,12 +313,12 @@ func (b *builder) take(e event) error {
 
 // counted gives each call those that it made and that were only counted.
 func (b *builder) counted() error {
-	at, known := map[int]int{}, map[int]bool{}
+	at, known := map[int]int{}, map[int]int{}
 	for i, n := range b.Nodes {
 		at[n.From] = i
 	}
 	for _, e := range b.rest {
-		known[e.ID] = true
+		known[e.ID] += e.Count
 		r := Rest{Q: e.Q, Fn: e.ID, By: e.By, N: e.Count}
 		i, ok := at[e.Of]
 		if e.Of == 0 {
@@ -294,15 +331,18 @@ func (b *builder) counted() error {
 		if e.By < 0 {
 			r.Line = site(e.CS, b.Fns[n.Fn])
 		}
-		if n.Rest = append(n.Rest, r); e.Threw && r.Line > 0 {
-			if s := b.goesOn(i, e.Q, r.Line, e.Via != ""); s[1] > 0 {
-				n.Stops = append(n.Stops, s)
-			}
-		}
+		n.Rest = append(n.Rest, r)
 	}
 	for i, f := range b.Fns {
-		if n := b.fname(f); slices.Contains(b.silent, f.Seg) && !known[i] && !slices.Contains(b.Unknown, n) {
+		if n := b.fname(f); b.quiet[f.Seg] != 0 && known[i] == 0 && !slices.Contains(b.Unknown, n) {
 			b.Unknown = append(b.Unknown, n)
+		} else if b.quiet[f.Seg] < 0 && known[i] > 0 {
+			b.quiet[f.Seg] = known[i]
+		}
+	}
+	for i, s := range b.Segs {
+		if f := b.Fns[s.Fn]; b.quiet[i] != 0 && known[s.Fn] == 0 && b.quiet[f.Seg] == 0 {
+			return fmt.Errorf("segs[%d] ran in calls of %s that aren't recorded (h), but nothing tells of such calls: neither an o nor an h of its first segment", i, b.fname(f))
 		}
 	}
 	return nil
@@ -328,8 +368,25 @@ func (t *Trace) calls(i int, name string) (n int) {
 	return n
 }
 
-// end closes what never ended, and finds out where calls stopped short.
+// end closes what never ended. Where it got to is known if a call that it made didn't end either.
 func (b *builder) end(q int) {
+	open, made := map[int]int{}, map[int][]int{} // the line of the last such call that each made, and all that it made
+	for i, n := range b.Nodes {
+		made[n.Up] = append(made[n.Up], i)
+	}
+	for i := len(b.Nodes) - 1; i >= 0; i-- {
+		n := &b.Nodes[i]
+		if suspended := len(n.Waits) > 0 && n.Waits[len(n.Waits)-1][1] == 0; n.To == 0 && !suspended {
+			if l, ok := open[i]; ok && l > 0 {
+				n.Stops = append(n.Stops, stop{q, l})
+			} else {
+				n.Stops = append(n.Stops, stop{q, b.last(i, made[i]), untold})
+			}
+		}
+		if _, ok := open[n.Up]; !ok && n.To == 0 && !n.Go {
+			open[n.Up] = n.Line
+		}
+	}
 	for i := range b.Nodes {
 		n := &b.Nodes[i]
 		k := len(n.Waits) - 1
@@ -345,77 +402,48 @@ func (b *builder) end(q int) {
 		if k >= 0 && n.Waits[k][1] == 0 {
 			n.Waits[k][1] = n.To
 		}
-		if k >= 0 && (n.Open || n.Dropped) && n.Waits[k][1] == n.To && n.Waits[k][2] > 0 {
-			n.Stops = append(n.Stops, [3]int{n.To, n.Waits[k][2]})
-		}
-	}
-	for i, c := range b.Nodes {
-		if c.Panic > 0 && c.Up >= 0 && !c.Go {
-			if s := b.stop(i); s[1] > 0 {
-				n := &b.Nodes[c.Up]
-				n.Stops = append(n.Stops, s)
-			}
+		if k >= 0 && (n.Open || n.Dropped) && n.Waits[k][1] == n.To && b.until[i][0] > 0 {
+			n.Stops = append(n.Stops, stop{n.To, b.until[i][0], 0, b.until[i][1]})
 		}
 	}
 }
 
-// stop tells where the caller of a call that threw left its segment: when, after which
-// line, and at which line it went on, if it did. The zero value: it wasn't stopped.
-// Who caught the exception isn't always recorded, so what the caller did next decides.
-func (b *builder) stop(i int) (none [3]int) {
-	c := b.Nodes[i]
-	marks, at, line := b.marks[c.Up], c.To, c.Line
-	late := len(c.Waits) > 0
-	if late { // then it is where the caller awaits it that throws, if it does
-		from := c.Waits[0][0]
-		var w [3]int
-		for _, x := range b.Nodes[c.Up].Waits {
-			if x[1] >= at && x[1] > from {
-				w = x
-				break
-			}
-		}
-		if w[1] == 0 {
-			return none
-		}
-		for _, m := range marks {
-			if m.q > from && m.q < w[0] && m.k != "s" && w[2] == 0 {
-				return none
-			}
-		}
-		if w[2] > 0 {
-			line = w[2]
+// first is the first line of a segment with code of its own.
+func (t *Trace) first(seg int) int {
+	s := t.Segs[seg]
+	l, line := t.lines(t.Fns[s.Fn].File), s.A[0]
+	for ; line < s.B[0]; line++ {
+		if l.code[line-1] && slices.Contains(l.asks[line-1], seg) {
+			return line
 		}
 	}
-	if line == 0 {
-		return none
-	}
-	return b.goesOn(c.Up, at, line, late || c.Via != "")
+	return s.A[0]
 }
 
-// goesOn is stop for a call at a line that threw at an event. With lib a library may have caught it.
-func (b *builder) goesOn(up, at, line int, lib bool) (none [3]int) {
-	sorted := slices.Clone(b.marks[up])
-	slices.SortStableFunc(sorted, func(x, y mark) int { return x.q - y.q })
-	for _, m := range sorted {
-		if m.q <= at {
-			continue
-		}
-		switch {
-		case m.k == "b":
-			return [3]int{at, line}
-		case m.k == "c":
-			if m.line <= line+1 {
-				return none
-			}
-			return [3]int{at, line, m.line}
-		case m.k == "v" && m.line >= line, m.line > line:
-			return none
-		case m.k == "x" && lib: // no handler of its own ran, so it was a library's
-			return none
+// last is the line of the last thing that a call is known to have done.
+func (b *builder) last(i int, made []int) int {
+	n, q, line := b.Nodes[i], 0, 0
+	at := func(x, l int) {
+		if x >= q && l > 0 {
+			q, line = x, l
 		}
 	}
-	return [3]int{at, line}
+	if k := len(n.Segs) - 1; k >= 0 { // it got to the first line with code of what it entered
+		at(n.Segs[k][1], b.first(n.Segs[k][0]))
+	}
+	for _, v := range n.Vals {
+		at(v.Q, v.Line)
+	}
+	for _, r := range n.Rest {
+		at(r.Q, r.Line)
+	}
+	for _, s := range n.Stops {
+		at(s[0], s[2])
+	}
+	for _, k := range made {
+		at(b.Nodes[k].At, b.Nodes[k].Line)
+	}
+	return line
 }
 
 // secret tells whether a name matches: as it is, or a part of it such as token in u.Token or "token".
@@ -512,33 +540,148 @@ func (t *Trace) innermost(in []int, at [2]int) int {
 	return best
 }
 
-// left has the times that call i started a segment and didn't get to its end: when it started, the
-// line after which it left, and the one where it went on, or 0.
-func (t *Trace) left(i int) (out [][3]int) {
-	n := t.Nodes[i]
-	for _, x := range n.Stops {
-		last := map[int]int{} // when each segment started before
-		for _, h := range n.Segs {
-			if s := t.Segs[h[0]]; h[1] <= x[0] && x[1] >= s.A[0] && x[1] <= s.B[0] {
-				last[h[0]] = h[1]
-			}
-		}
-		for _, q := range last {
-			out = append(out, [3]int{q, x[1], x[2]})
-		}
-	}
-	slices.SortFunc(out, func(a, b [3]int) int { return slices.Compare(a[:], b[:]) })
-	return
+// untold is where a call goes on when nothing tells: it never ended, or the adapter says so.
+const untold = -1
+
+// leaving is a time that a segment started and wasn't run to its end.
+type leaving struct{ q, seg, line, to, col int } // when it started, where it left, and the line where it went on, or 0, or untold
+
+// skips tells whether it didn't get to a place. Without a column that is the line.
+func (x leaving) skips(line, col int) bool {
+	return (x.line < line || x.line == line && x.col > 0 && x.col < col) && (x.to <= 0 || line < x.to)
 }
 
-// ran tells whether call i got to a line of a segment between two events.
-func (t *Trace) ran(i, seg, line, lo, hi int) bool {
-	left := t.left(i)
-	return slices.ContainsFunc(t.Nodes[i].Segs, func(h [2]int) bool {
-		return h[0] == seg && h[1] >= lo && h[1] < hi && !slices.ContainsFunc(left, func(x [3]int) bool {
-			return x[0] == h[1] && x[1] < line && (x[2] == 0 || line < x[2])
-		})
-	})
+// got tells whether what left a segment after one start got to a place: yes, no or unknown.
+func got(left []leaving, line, col int) string {
+	how := "yes"
+	for _, x := range left {
+		if x.skips(line, col) {
+			if x.to != untold {
+				return "no"
+			}
+			how = "unknown"
+		}
+	}
+	return how
+}
+
+// looks counts the steps of what could grow with the square of a trace, for the tests.
+var looks atomic.Int64
+
+// leave finds for each call the starts of segments that it left early, in one pass over its events.
+func (t *Trace) leave() {
+	t.known = &knownLines{}
+	of := map[int][]int{} // segments by function
+	for i, s := range t.Segs {
+		of[s.Fn] = append(of[s.Fn], i)
+	}
+	t.odd = nil
+	odd := func(i int, f string, a ...any) {
+		t.odd = append(t.odd, fmt.Sprintf("%s:%d %s: ", t.Fns[t.Nodes[i].Fn].File, t.Fns[t.Nodes[i].Fn].Line, t.name(i))+fmt.Sprintf(f, a...))
+	}
+	for i := range t.Nodes {
+		t.Nodes[i].made = nil
+	}
+	for i := range t.Nodes {
+		n := &t.Nodes[i]
+		if n.Up >= 0 {
+			up := &t.Nodes[n.Up]
+			up.made = append(up.made, [2]int{n.Line, n.At})
+			if t.jumps != nil && n.Panic > 0 && !n.Go && !t.Fns[n.Fn].Defer && !n.past && n.Waits == nil && up.Waits == nil { // it can't just have gone on
+				k, _ := slices.BinarySearchFunc(up.Segs, n.To, func(s [2]int, q int) int { return s[1] - q })
+				next := up.To
+				if k < len(up.Segs) {
+					next = up.Segs[k][1]
+				}
+				if !slices.ContainsFunc(up.Stops, func(s stop) bool { return s[0] > n.To && s[0] <= next }) &&
+					!slices.ContainsFunc(t.jumps[n.Up], func(q int) bool { return q > n.To && q <= next }) {
+					odd(n.Up, "%s threw at line %d, and no event says that it left that line, or that code which isn't recorded is in between: its e has no via, and its cs begins in the caller", t.name(i), n.Line)
+				}
+			}
+		}
+		if n.left = nil; len(n.Stops) == 0 {
+			continue
+		}
+		looks.Add(int64(len(n.Segs)))
+		stops := slices.Clone(n.Stops)
+		slices.SortStableFunc(stops, func(a, b stop) int { return a[0] - b[0] })
+		n.left = map[int][]leaving{}
+		around, last, seen, k := map[[2]int][]int{}, map[int]int{}, map[leaving]bool{}, 0 // segments by line, and when each started last
+		for _, x := range stops {
+			for ; k < len(n.Segs) && n.Segs[k][1] <= x[0]; k++ {
+				last[n.Segs[k][0]] = n.Segs[k][1]
+			}
+			at := [2]int{x[1], x[3]}
+			in, ok := around[at]
+			if !ok {
+				looks.Add(int64(len(of[n.Fn])))
+				for _, s := range of[n.Fn] {
+					// With a column, what only starts or ends on that line has no part in it.
+					if a, z := t.Segs[s].A, t.Segs[s].B; at[1] > 0 && !before(at, a) && before(at, z) || at[1] == 0 && x[1] >= a[0] && x[1] <= z[0] {
+						in = append(in, s)
+					}
+				}
+				around[at] = in
+			}
+			looks.Add(int64(len(in)))
+			// Go runs what a return deferred at the closing brace, whatever ran before.
+			if x[1] != t.Fns[n.Fn].End && !slices.ContainsFunc(in, func(s int) bool { return last[s] > 0 }) {
+				odd(i, "it left line %d early, which it never got to", x[1])
+			}
+			for _, s := range in {
+				if q, ok := last[s]; ok && !slices.ContainsFunc(in, func(o int) bool { // that start is over if what is around it started again
+					return last[o] > q && t.holds(o, s)
+				}) {
+					if l := (leaving{q, s, x[1], x[2], x[3]}); !seen[l] {
+						seen[l] = true
+						n.left[q] = append(n.left[q], l)
+					}
+				}
+			}
+		}
+	}
+}
+
+// holds tells whether segment o is around segment s.
+func (t *Trace) holds(o, s int) bool {
+	a, b := t.Segs[o], t.Segs[s]
+	return o != s && (a.A != b.A || a.B != b.B) && !before(b.A, a.A) && !before(a.B, b.B)
+}
+
+// ran tells whether call i got to a line of a segment between two events: yes, no, or unknown where it never ended.
+func (t *Trace) ran(i, seg, line, lo, hi int) string {
+	n, how, skipped := t.Nodes[i], "no", -1
+	from, _ := slices.BinarySearchFunc(n.Segs, lo, func(s [2]int, q int) int { return s[1] - q })
+	for _, h := range n.Segs[from:] {
+		if h[1] >= hi {
+			break
+		}
+		if h[0] != seg {
+			continue
+		}
+		left := n.left[h[1]]
+		looks.Add(int64(1 + len(left)))
+		if x := got(left, line, 0); x == "yes" {
+			return x
+		} else if x == "unknown" {
+			how = x
+		}
+		if skipped < 0 {
+			skipped = h[1]
+		}
+	}
+	if skipped >= 0 && t.did(i, line, skipped, hi) { // an argument can be on a line below its call
+		return "yes"
+	}
+	return how
+}
+
+// did tells whether anything is known to have happened on a line.
+func (t *Trace) did(i, line, lo, hi int) bool {
+	n := t.Nodes[i]
+	return slices.ContainsFunc(n.Vals, func(v Val) bool { return v.Line == line && v.Q >= lo && v.Q < hi }) ||
+		slices.ContainsFunc(n.Rest, func(r Rest) bool { return r.Line == line && r.Q >= lo && r.Q < hi }) ||
+		slices.ContainsFunc(n.made, func(at [2]int) bool { return at[0] == line && at[1] >= lo && at[1] < hi })
 }
 
 // verify compares the segments that ran with what an independent tool says of a separate, untouched run.
@@ -559,7 +702,7 @@ func (t *Trace) verify(cov *Coverage) {
 }
 
 func (t *Trace) compare(cov *Coverage) {
-	t.Check.Tool, t.Check.Counts = cov.Tool, cov.Counts
+	t.Check.Tool, t.Check.Counts = cov.Tool, true
 	hits, inside, focused := map[int]int{}, map[int]bool{}, false
 	in, by, seen := make([]bool, len(t.Nodes)), map[int][]int{}, map[int]bool{} // a parent comes before its calls
 	for i, n := range t.Nodes {
@@ -573,6 +716,44 @@ func (t *Trace) compare(cov *Coverage) {
 			}
 		}
 	}
+	for s, n := range t.quiet {
+		hits[s] += max(n, 0)
+	}
+	// begins tells whether a place is the first of a segment. How far those calls got in it that are only counted isn't known.
+	begins := func(seg, line, col int) bool {
+		s, first := t.Segs[seg], t.first(seg)
+		if line != first || col == 0 {
+			return line <= first
+		}
+		l, from := t.lines(t.Fns[s.Fn].File).raw[line-1], 0
+		if s.A[0] == line {
+			from = min(s.A[1]-1, len(l))
+		}
+		return col <= len(l)-len(strings.TrimLeft(l[from:], "{( \t"))+1
+	}
+	late := map[int][][]leaving{} // by segment
+	for _, n := range t.Nodes {
+		for _, l := range n.left {
+			late[l[0].seg] = append(late[l[0].seg], l)
+		}
+	}
+	// reached is how often a place in a segment was, and how many times more it can have been. What left the segment
+	// earlier on the same line counts as having got there, unless its column says otherwise.
+	reached := func(seg, line, col int) (n, more int) {
+		if n = hits[seg]; t.quiet[seg] > 0 && !begins(seg, line, col) {
+			n, more = n-t.quiet[seg], t.quiet[seg]
+		}
+		looks.Add(int64(len(late[seg])))
+		for _, l := range late[seg] {
+			switch got(l, line, col) {
+			case "no":
+				n--
+			case "unknown":
+				n, more = n-1, more+1
+			}
+		}
+		return
+	}
 	starts := map[string][]int{} // segments by the line they start on
 	for i, s := range t.Segs {
 		k := fmt.Sprintf("%s:%d", t.Fns[s.Fn].File, s.A[0])
@@ -583,65 +764,84 @@ func (t *Trace) compare(cov *Coverage) {
 	away := make([]bool, len(t.Nodes)) // in a goroutine or thread that isn't the test's
 	only := map[int]bool{}             // functions that only those called
 	for i, n := range t.Nodes {
-		away[i] = n.Go || n.Bg || n.Up >= 0 && away[n.Up]
+		away[i] = n.Go || n.Bg || n.Up >= 0 && away[n.Up] || n.Up < 0 && n.G != t.Nodes[0].G
 		was, ok := only[n.Fn]
 		only[n.Fn] = away[i] && (was || !ok)
 	}
-	lines := map[string][]string{}
+	counted := map[int]int{} // calls that aren't recorded: the coverage vouches for the segments, and those for the calls
+	for _, rs := range append([][]Rest{t.Rest}, rests(t.Nodes)...) {
+		for _, r := range rs {
+			counted[r.Fn] += r.N
+		}
+	}
+	for i, f := range t.Fns {
+		if n := t.quiet[f.Seg]; n > 0 && n != counted[i] {
+			const why = "where the recording contradicts itself about calls that it only counted"
+			causes[why] = append(causes[why], fmt.Sprintf("%s:%d %d calls counted, but it began %d times", f.File, f.Line, counted[i], n))
+		}
+	}
+	if t.odd != nil {
+		causes["where the recording contradicts itself about what left a line early"] = t.odd
+	}
 	for _, b := range cov.Blocks {
-		src, ok := t.Files[b.File]
-		if !ok {
+		if _, ok := t.Files[b.File]; !ok {
 			continue // left out: generated or skipped
 		}
-		if lines[b.File] == nil {
-			lines[b.File] = strings.Split(src, "\n")
+		var segs []int
+		on, places := t.segsOf(b.File), b.Cols
+		if l := t.lines(b.File); len(places) == 0 && l.code[b.Line-1] {
+			segs = slices.DeleteFunc(slices.Clone(l.asks[b.Line-1]), func(s int) bool { return s < 0 })
+		} else if len(places) == 0 {
+			places = []int{indent(l.raw[b.Line-1]) + 1}
 		}
-		at := [2]int{b.Line, b.Col}
-		if b.Col == 0 {
-			at[1] = indent(lines[b.File][b.Line-1]) + 1
+		for i, c := range places {
+			if s := t.innermost(on, [2]int{b.Line, c}); s >= 0 {
+				segs = append(segs, s)
+			} else if i == 0 && b.Counts {
+				break
+			}
 		}
-		best := t.innermost(t.segsOf(b.File), at)
-		segs := []int{best}
-		if b.Col == 0 { // the whole line: what starts later on it counts as well
+		if len(b.Cols) == 0 { // the whole line: what starts later on it counts as well
 			segs = append(segs, starts[fmt.Sprintf("%s:%d", b.File, b.Line)]...)
 		}
-		if best < 0 {
-			if segs = segs[1:]; len(segs) > 0 {
-				best = segs[0]
-			} else if b.Hits == 0 && !cov.Counts {
-				continue // code the adapter never saw, and it never ran
-			}
+		if len(segs) == 0 && b.Hits == 0 && !b.Counts {
+			t.Check.Counts = false
+			continue // code the adapter never saw, and it never ran
 		}
 		t.Check.Blocks++
 		for _, s := range segs {
 			seen[s] = true
 		}
 		where := fmt.Sprintf("%s:%d", b.File, b.Line)
-		near := false
+		near, silent, ran, more := false, false, 0, 0
 		diff, why := "", ""
+		for _, s := range segs {
+			silent, near = silent || t.quiet[s] < 0, near || inside[s]
+		}
 		switch {
-		case best < 0:
+		case len(segs) == 0:
+			t.Check.Counts = t.Check.Counts && b.Counts
 			causes[unseen] = append(causes[unseen], where+" not instrumented")
 			continue
-		case cov.Counts:
-			near = inside[best]
-			if hits[best] != b.Hits {
-				diff = fmt.Sprintf("%s trace %d, coverage %d", where, hits[best], b.Hits)
+		case b.Counts:
+			ran, more = reached(segs[0], b.Line, b.Cols[0])
+			if t.quiet[segs[0]] < 0 { // it can only have been more often than that
+				t.Check.Counts, more = false, max(more, b.Hits-ran)
+			} else if t.Check.Counted++; ran+more != b.Hits && t.quiet[segs[0]] > 0 {
+				t.Check.Counts = false
+			}
+			if ran > b.Hits || ran+more < b.Hits {
+				diff = fmt.Sprintf("%s trace %d, coverage %d", where, ran, b.Hits)
 			}
 		default:
-			ran, silent := false, false
+			t.Check.Counts = false
 			for _, s := range segs {
-				silent = silent || slices.Contains(t.silent, s)
-				near = near || inside[s]
-				for _, i := range by[s] {
-					if ran = ran || t.ran(i, s, b.Line, 0, t.Nodes[i].To+1); ran {
-						break
-					}
-				}
+				n, m := reached(s, b.Line, 0)
+				ran, more = max(ran, n), max(more, m)
 			}
-			if ran && b.Hits == 0 {
+			if ran > 0 && b.Hits == 0 {
 				diff = where + " ran in the trace only"
-			} else if !ran && b.Hits > 0 && !silent {
+			} else if ran+more == 0 && b.Hits > 0 && !silent {
 				diff = where + " didn't run in the trace"
 			}
 		}
@@ -649,9 +849,9 @@ func (t *Trace) compare(cov *Coverage) {
 			continue
 		}
 		tasks := slices.ContainsFunc(segs, func(s int) bool {
-			return slices.ContainsFunc(by[s], func(i int) bool { return away[i] }) || by[s] == nil && s >= 0 && only[t.Segs[s].Fn]
+			return slices.ContainsFunc(by[s], func(i int) bool { return away[i] }) || by[s] == nil && only[t.Segs[s].Fn]
 		})
-		switch ran := slices.ContainsFunc(segs, func(s int) bool { return by[s] != nil }); {
+		switch ran := slices.ContainsFunc(segs, func(s int) bool { return by[s] != nil || t.quiet[s] != 0 }); {
 		case tasks:
 			why = "in code that a separate " + t.Lang.Task + " ran too, whose timing can differ from run to run"
 		case !ran:
@@ -673,43 +873,37 @@ func (t *Trace) compare(cov *Coverage) {
 		t.Check.Mismatches = append(t.Check.Mismatches, causes[why]...)
 		t.Check.Causes = append(t.Check.Causes, Cause{why, len(causes[why])})
 	}
+	if t.Check.Counts = t.Check.Counts && len(cov.Blocks) > 0; t.Check.Counts {
+		t.Check.Counted = 0
+	}
 	t.unchecked(hits, seen)
+}
+
+func rests(ns []Node) (rs [][]Rest) {
+	for _, n := range ns {
+		rs = append(rs, n.Rest)
+	}
+	return
 }
 
 // unchecked counts the code that ran and that no block of the coverage is about.
 func (t *Trace) unchecked(hits map[int]int, seen map[int]bool) {
+	has := map[int]bool{}
+	for file := range t.Files {
+		for i, l := 0, t.lines(file); i < len(l.asks); i++ {
+			for _, s := range l.asks[i] {
+				has[s] = has[s] || l.code[i]
+			}
+		}
+	}
 	for i, s := range t.Segs {
-		if f := t.Fns[s.Fn]; hits[i] > 0 && !seen[i] && t.hasCode(i) {
+		if f := t.Fns[s.Fn]; hits[i] > 0 && !seen[i] && has[i] {
 			t.Check.Unchecked++
 			if n := t.fname(f); !slices.Contains(t.Check.In, n) {
 				t.Check.In = append(t.Check.In, n)
 			}
 		}
 	}
-}
-
-// hasCode tells whether a segment has more than braces and comments of its own.
-func (t *Trace) hasCode(i int) bool {
-	s := t.Segs[i]
-	file := t.Fns[s.Fn].File
-	lines := strings.Split(t.Files[file], "\n")
-	syntax := t.Lang.Syntax[strings.TrimPrefix(filepath.Ext(file), ".")]
-	for l := s.A[0]; l <= min(s.B[0], len(lines)); l++ {
-		x, from := lines[l-1], 0
-		if l == s.B[0] {
-			x = x[:min(s.B[1]-1, len(x))]
-		}
-		if l == s.A[0] {
-			from = min(s.A[1]-1, len(x))
-		} else if t.innermost(t.segsOf(file), [2]int{l, indent(x) + 1}) != i {
-			continue
-		}
-		x = strings.Trim(x[from:], " \t\r{}();,")
-		if x != "" && x != "end" && !slices.ContainsFunc(syntax.Line, func(c string) bool { return strings.HasPrefix(x, c) }) {
-			return true
-		}
-	}
-	return false
 }
 
 func (c Check) checked() bool { return c.Tool != "" && c.Blocks > 0 }
@@ -751,7 +945,19 @@ func (c Check) brief() string {
 	case c.Counts:
 		return fmt.Sprintf("%d blocks checked against %s, %d mismatches", c.Blocks, c.Tool, len(c.Mismatches))
 	}
-	return fmt.Sprintf("%d blocks checked against %s for whether they ran, %d mismatches", c.Blocks, c.Tool, len(c.Mismatches))
+	often := ""
+	if c.Counted > 0 {
+		often = fmt.Sprintf(", %d of them for how often", c.Counted)
+	}
+	return fmt.Sprintf("%d blocks checked against %s for whether they ran%s, %d mismatches", c.Blocks, c.Tool, often, len(c.Mismatches))
+}
+
+// often says what is known of how often code ran, for a tool that doesn't count everything.
+func (c Check) often() string {
+	if c.Counted > 0 {
+		return fmt.Sprintf("How often was checked for %d of %d blocks", c.Counted, c.Blocks)
+	}
+	return "How often wasn't checked"
 }
 
 // gaps says what the check leaves open, in sentences. names puts functions together.
@@ -775,7 +981,7 @@ func count(n int, one, many string) string {
 
 // verdict is the same as sentences.
 func (c Check) verdict() string {
-	s := fmt.Sprintf("The recording agrees with %s on what ran. How often wasn't checked.", c.Tool)
+	s := fmt.Sprintf("The recording agrees with %s on what ran. %s.", c.Tool, c.often())
 	gaps := c.gaps(c.Tool, listed)
 	switch n := len(c.Mismatches); {
 	case !c.checked():

@@ -8,7 +8,7 @@ A proof runs in a copy of the repository, with all files that git tracks or woul
 | a directory beside the repository, as in `replace lib => ../lib` | `-copy PARENT`, which copies that directory instead |
 | a link's target outside of the copy | `-with` the link |
 | environment variables, but for those that programs and builds need, and all of `GOFLAGS` but `-tags` | `-env SHOP_URL`. Its value isn't stored |
-| `.git` | choose a test that doesn't call git |
+| `.git` | choose a test that doesn't call git on the project. In a repository that it makes, commits aren't signed |
 
 Without git, or in a module that git ignores, only the module is copied, with everything in it. In a huge repository, `-copy` a smaller directory.
 

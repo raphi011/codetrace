@@ -30,6 +30,9 @@ func warned(t *testing.T, f func()) string {
 
 // What recordings got wrong once, with the calls as the source has them.
 func TestJavaTraps(t *testing.T) {
+	if apartJVM(t, "mvn") {
+		return
+	}
 	dir := jvmProject(t, "jvm-java", "mvn")
 	at := filepath.Join(filepath.Dir(dir), "a b") // Maven gets the agent's path in a variable
 	must(os.Rename(dir, at))
@@ -40,7 +43,7 @@ func TestJavaTraps(t *testing.T) {
 	checkJVM(t, tr, 6, map[string]string{
 		"traps.Traps.whileTry": `vals ["24 bad=0" "27 n=2" "27 n=1" "29 e=error(\"IllegalStateException: w\")" "30 bad=1" "27 n=0"]`,
 	})
-	sameTree(t, tr, "traps.TrapsTest.code", `
+	code := `
 TrapsTest.code()
   Traps.whileTry(n=3) -> 1 | 3 rounds
   Traps.eachTry(all=["1", "x", "2"]) -> 103 | 3 rounds
@@ -91,7 +94,9 @@ TrapsTest.code()
           Traps.inOneLine.lambda3() -> 2
             Traps.one(n=2) -> 2
       Traps.inOneLine.lambda4() -> 3
-        Traps.one(n=3) -> 3`)
+        Traps.one(n=3) -> 3`
+	// The two halves run at once, so either can begin first.
+	sameTree(t, tr, "traps.TrapsTest.code", code, regexp.MustCompile(`(?m)^( +Traps\.Sum\.compute\(\) -> 0 .*\n)( +Traps\.Sum\.compute\(\) -> 1 .*\n)`).ReplaceAllString(code, "$2$1"))
 
 	for i, n := range tr.Nodes {
 		if n.Up >= 0 && n.Line == 0 {
@@ -128,7 +133,7 @@ TrapsTest.code()
 	}
 
 	// Only the traced run fails.
-	if s := warned(t, func() { tr = recorded(t, "-dir", at, "-run", "TrapsTest.notices") }); !strings.Contains(s, "WARNING: The test passed on its own and failed") {
+	if s := warned(t, func() { tr = recorded(t, "-dir", at, "-run", "TrapsTest.notices") }); !strings.Contains(s, "WARNING: The test traps.TrapsTest.notices passed on its own and failed") {
 		t.Errorf("no warning: %s", s)
 	}
 	if s := tr.Check.verdict(); !strings.Contains(s, "tracing probably changed what it did") || tr.Test != "failed" {
@@ -145,10 +150,21 @@ TrapsTest.code()
 	}
 	must(os.Remove(big))
 
+	// Code that isn't recorded catches what a lambda throws.
+	safe := filepath.Join(at, "src/test/java/traps/SafeTest.java")
+	must(os.WriteFile(safe, []byte("package traps;\n\nclass SafeTest {\n@org.junit.jupiter.api.Test void calls() { f(); }\nstatic int f() {\nUnseen.safe(() -> { throw new IllegalStateException(); });\nreturn 2;\n}\n}\n"), 0o600))
+	unseen := filepath.Join(at, "src/test/java/traps/Unseen.java")
+	must(os.WriteFile(unseen, []byte("package traps;\n\nclass Unseen {\nstatic void safe(Runnable r) {\ntry { r.run(); } catch (IllegalStateException e) { }\n}\n}\n"), 0o600))
+	tr = recorded(t, "-dir", at, "-run", "SafeTest.calls", "-skip", "Unseen")
+	if checkJVM(t, tr, 0, nil); len(tr.Nodes) != 3 || tr.Nodes[2].Panic == 0 {
+		t.Errorf("%d calls", len(tr.Nodes))
+	}
+	must(errors.Join(os.Remove(safe), os.Remove(unseen)))
+
 	// The test fails and prints a secret.
 	os.RemoveAll(filepath.Join(at, "target"))
 	s := warned(t, func() {
-		tr = recorded(t, "-dir", at, "-run", "TrapsTest.secrets", "-redact", "(?P<x>^passw[[:alpha:]]+$)|a\tb")
+		tr = recorded(t, "-dir", at, "-run", "TrapsTest.secrets", "-redact", "(^passw[a-z]+$)")
 	})
 	b, err := json.Marshal(tr.Nodes[1:]) // the test's own says what its assertion does
 	must(err)
@@ -174,6 +190,9 @@ func noSecret(t *testing.T, dir, secret string) {
 }
 
 func TestKotlinTraps(t *testing.T) {
+	if apartJVM(t, "gradle") {
+		return
+	}
 	dir := jvmProject(t, "jvm-kotlin", "gradle")
 	tr := recorded(t, "-dir", dir, "-pkg", ":core", "-run", "TrapsTest.code", "-redact", "^token$")
 	checkJVM(t, tr, 2, map[string]string{
@@ -227,6 +246,23 @@ TrapsTest.code.lambda1() | waited at assertEquals(3, steps(1)), assertEquals(12,
   account() -> 9
     Account.token.set(value=‹redacted›)
     Account.token.get() -> ‹redacted›`)
+	// Each of these lambdas is over a hundred lines long.
+	long := filepath.Join(dir, "core/src/test/kotlin/shop/LongTest.kt")
+	gap := strings.Repeat("\n", 120)
+	must(os.WriteFile(long, []byte("package shop\n\nfun hold(n: Int, f: () -> Unit) { f() }\nclass LongTest {\n    @org.junit.jupiter.api.Test fun all() {\n        hold(1) {\n            hold(2) {"+gap+"                hold(3) { twice(3) }\n            }"+gap+"            twice(1)\n        }\n    }\n}\n"), 0o600))
+	tr = recorded(t, "-dir", dir, "-pkg", ":core", "-run", "LongTest.all")
+	checkJVM(t, tr, 0, nil)
+	sameTree(t, tr, "shop.LongTest.all", `
+LongTest.all()
+  hold(n=1)
+    LongTest.all.lambda1()
+      hold(n=2)
+        LongTest.all.lambda2()
+          hold(n=3)
+            LongTest.all.lambda3()
+              twice(n=3) -> 6
+      twice(n=1) -> 2`)
+	must(os.Remove(long))
 	tr = recorded(t, "-dir", dir, "-pkg", ":core", "-run", "TrapsTest.lambdas")
 	checkJVM(t, tr, 2, nil)
 	sameTree(t, tr, "shop.TrapsTest.lambdas.lambda1", `
@@ -304,20 +340,16 @@ func TestQualified(t *testing.T) {
 	}
 }
 
-// Both languages find the same names.
+// What -redact takes means the same to the core and to the runtime.
 func TestJavaRegexp(t *testing.T) {
 	if _, err := exec.LookPath("java"); err != nil {
 		t.Skip("no JDK")
 	}
-	res := []string{"token", "^token$", "[[:alpha:]]+_key", "(?P<x>pass)word", "a\tb", `\bid\b`, "[^a-z]secret", "se.ret", "(?:pw|pin){2,3}?x", `\pLu`, `[\[&&x]y`, "ſ", "x*", `\Qa.b\E`, "(?m)^k$", "(?-i)Key"}
-	names := []string{"token", "TOKEN", "myToken", "api_key", "PassWord", "a\tb", "id", "my id", "grid", "Xsecret", "1secret", "se\nret", "secret", "pwpinx", "pwx", "ü", "Su", "[y", "&y", "s", "S", "", "a.b", "axb", "j\nk\nl", "Key", "key", "K"}
 	in, want := []string{}, ""
+	res, names := portableRes, portableNames
 	for _, r := range res {
-		j, err := javaRegexp(r)
+		j, err := portable(r)
 		must(err)
-		if strings.ContainsAny(j, "\t\n") {
-			t.Errorf("%q has blanks: %q", r, j)
-		}
 		in = append(in, j)
 		for _, n := range names {
 			want += map[bool]string{true: "1", false: "0"}[regexp.MustCompile("(?i)"+r).MatchString(n)]

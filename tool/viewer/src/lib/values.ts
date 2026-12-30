@@ -2,6 +2,11 @@
 // codetrace takes them apart in the same way, see tidy, split and field in ../../../agent.go. What both have to say is in testdata/values.json.
 export interface Bit { t: string; c: string }
 
+/** Words for no value, and those that are values themselves. Older recordings don't say what their language has. */
+const nothing = new Set(['nil', 'null', 'None', 'undefined']), said = new Set(['true', 'false', 'True', 'False']);
+export const constant = (s: string) => nothing.has(s) || said.has(s);
+export const know = (words: string[]) => words.forEach((w) => nothing.add(w));
+
 const outside = (s: string, f: (x: string) => string) => s.split(/("(?:[^"\\]|\\.)*")/).map((x, i) => (i % 2 ? x : f(x))).join('');
 /** Drops type names, pointers and what wasn't recorded. */
 export const tidy = (s: string) => outside(/^error\([\s\S]*\)$/.test(s) ? s.slice(6, -1) : s, (x) => x.replace(/&/g, '').replace(/(?:[\p{L}\p{N}_$]+\.)*[\p{L}\p{N}_$]+\{/gu, (m) => (m === 'map{' ? m : '{')).replace(/[\p{L}\p{N}_$]+: \{…\}(, )?/gu, ''));
@@ -12,8 +17,8 @@ export const isError = (v: string) => /^error\(/.test(v);
 export const dull = (s: string) => s === '{…}' || s === 'func' || s === '{}';
 /** Splits a value into coloured bits. */
 export const bits = (s: string): Bit[] =>
-  String(s).split(/("(?:[^"\\]|\\.)*"?|\b[\da-f]{8}-[\da-f-]{27}|\b\d{4}-\d\d-\d\dT[\d:.]+|\b\d[\d.]*\b|\b(?:true|false|nil|null|None|undefined|True|False)\b|[\p{L}\p{N}_$\]]+(?=: | = ))/u)
-    .map((t, i) => ({ t, c: i % 2 ? (t[0] === '"' ? 't-str' : /^[\da-f]{4,8}-\S{12}/.test(t) ? '' : /^\d/.test(t) ? 't-num' : /^(true|false|nil|null|None|undefined|True|False)$/.test(t) ? 't-const' : 't-mut') : '' }))
+  String(s).split(/("(?:[^"\\]|\\.)*"?|\b[\da-f]{8}-[\da-f-]{27}|\b\d{4}-\d\d-\d\dT[\d:.]+|\b\d[\d.]*\b|[\p{L}\p{N}_$\]]+(?=: | = )|[\p{L}_$][\p{L}\p{N}_$]*)/u)
+    .map((t, i, all) => ({ t, c: i % 2 ? (t[0] === '"' ? 't-str' : /^[\da-f]{4,8}-\S{12}/.test(t) ? '' : /^\d/.test(t) ? 't-num' : constant(t) ? 't-const' : /^(?:: | = )/.test(all[i + 1] ?? '') ? 't-mut' : '') : '' }))
     .filter((x) => x.t);
 /** The value as words in a sentence: a string loses its quotes. */
 export const bare = (v: unknown) => { const s = tidy(String(v)); try { return s[0] === '"' ? String(JSON.parse(s)) : s; } catch { return s; } };
@@ -76,14 +81,14 @@ export function parse(s: string): Tree {
   }
   return items.length ? { kind, type: m[1], items, more, t: s } : { kind: 'atom', t: s };
 }
-const zero = /^(|""|0|0s|nil|null|None|undefined|false|False|\{…?\}|\[\]|map\{\}|func|0001-01-01T.*|0{8}-[0-]+)$/;
+const none = (s: string) => nothing.has(s) || /^(\{…?\}|func)$/.test(s), zero = (s: string) => none(s) || /^(|""|0|0s|false|False|\[\]|map\{\}|0001-01-01T.*|0{8}-[0-]+)$/.test(s);
 /** The few words of a tidied value that fit beside a line of code, or '' when it has none that help. */
 export function brief(s: string, max = 40): string {
-  if (/^(nil|null|None|undefined|\{…?\}|func)$/.test(s)) return '';
+  if (none(s)) return '';
   const v = parse(s); if (v.kind === 'atom') return s.length <= max && !/[{[]/.test(s) ? s : '';
   if (v.kind === 'list' && s.length <= max && !/\{/.test(s)) return s;
   if (v.kind !== 'struct') return `${size(v)}${v.more ? '+' : ''} ${size(v) === 1 ? 'item' : 'items'}`;
   const out: string[] = []; let len = 0, left = v.more;
-  for (const x of v.items) { const t = x.v.t, n = x.k.length + t.length + 2; if (x.v.kind === 'atom' && x.k && !zero.test(t) && len + n <= max + 16 && out.length < 3) { out.push(x.k + ': ' + t); len += n; } else left = true; }
+  for (const x of v.items) { const t = x.v.t, n = x.k.length + t.length + 2; if (x.v.kind === 'atom' && x.k && !zero(t) && len + n <= max + 16 && out.length < 3) { out.push(x.k + ': ' + t); len += n; } else left = true; }
   return out.length ? `{${out.join(', ')}${left ? ', …' : ''}}` : '';
 }

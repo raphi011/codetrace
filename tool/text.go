@@ -79,7 +79,7 @@ func (c code) calm() {
 		}
 	}
 	for i := range c.Defs {
-		c.Defs[i].File = oneLine(c.Defs[i].File)
+		calmAll(oneLine, &c.Defs[i].File, &c.Defs[i].Kind)
 	}
 	for i := range c.Fns {
 		f := &c.Fns[i]
@@ -92,7 +92,7 @@ func (c code) calm() {
 // calm leaves out the values and the code, which several can share: those are calmed once.
 func (t *Trace) calm() {
 	calmAll(oneLine, &t.Title, &t.Module, &t.Root, &t.Command, &t.Date, &t.Test, &t.Why, &t.Lang.ID, &t.Lang.Name, &t.Lang.PkgSep, &t.Lang.Panicked, &t.Lang.Task, &t.Check.Tool)
-	for _, l := range [][]string{t.Check.Mismatches, t.Check.Outside, t.Check.In, t.Check.OpenIn, t.Check.Notes, t.Notes.Hide, t.Unknown} {
+	for _, l := range [][]string{t.Check.Mismatches, t.Check.Outside, t.Check.In, t.Check.OpenIn, t.Check.Notes, t.Notes.Hide, t.Unknown, t.Lang.Nothing} {
 		calmList(oneLine, l)
 	}
 	for i := range t.Check.Causes {

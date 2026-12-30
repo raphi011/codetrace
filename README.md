@@ -7,7 +7,7 @@ Records what one test really did, lets an agent explain it with checked notes, a
     codetrace annotate notes.json
     codetrace view
 
-Go, Java and Kotlin are built in, and the build file tells the language. Another one needs an adapter, a program named `codetrace-lang-NAME` in your PATH, and `record -lang NAME`. [tool/ADAPTERS.md](tool/ADAPTERS.md) describes what it has to write.
+Go, Java and Kotlin are built in, and the build file tells the language. Another one needs an adapter, a program named `codetrace-lang-NAME` in your PATH, and `record -lang NAME`. [tool/ADAPTERS.md](tool/ADAPTERS.md) describes what it has to write, and `codetrace adapter test` checks that it does.
 
 In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.gitignore`: they hold your source and real values.
 
@@ -70,6 +70,8 @@ A run of the test is stopped after 10 minutes, with the build that runs it. `rec
 
 `record -redact 'iban|token'` hides the values of fields and variables with a matching name, and what a function with a matching name returns, throws or panics with. For a method the name of its type counts too. When it is given, what a failing test prints is held back.
 
+The regexp is one of [Go's](https://pkg.go.dev/regexp/syntax), ignores case and means the same in every language: `\w`, `\d` and `\b` are about ASCII, and `$` is the very end. `record` refuses what can take forever: a repeat within a repeat, such as `(a+)+`, and two that can match the same characters, such as `\w*\w*`. A `.*` at its start or end says nothing and is dropped. It also refuses signs above U+FFFF.
+
 It goes by names, so the same value stays readable under another one: in an argument of such a function or in what it stores elsewhere, in another function's parameter or result, inside a longer string, or in a recovered panic that became another error. Go hides it in the variable that a call's result or a `recover` is assigned to, but not if the function was called through a variable with another name. Use test data.
 
 ## Ask an agent
@@ -103,18 +105,18 @@ The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The ag
 - Gradle builds into the user cache folder, and your project stays as it is, also with a `buildSrc` or included builds. Only a build script that works with a fixed path instead of `layout.buildDirectory` still writes there. Maven has no such switch, so it writes to `target/` as always.
 - Calls to an `inline` function aren't shown, but a lambda passed to one is shown as part of the code around it. Field initializers aren't recorded.
 - A coroutine started with `withContext` or `async` is shown as work of its own, below the call that started it.
-- A test records a function's first 1000 calls. Later ones and all they call are counted, not recorded: the numbers stay true, and `show`, the call tree and the page say at the line how many are missing. Leave out hot files with `-skip` to see more of the rest.
 - Where the compiled code doesn't tell the rounds of two nested loops apart, which a `break` or `continue` out of a `try` with `finally` can cause, the rounds aren't recorded, and the page names the loop.
 - Recording slows threads down, so it can bring out a race that the test rarely shows on its own.
-- When a test handles very much, later values are cut to a few words. A recording stops at 500 MB and names the largest functions.
+- When a test handles very much, later values are cut to a few words.
 - The lambda of a `sortedBy` runs for both sides of a comparison, and is shown as two calls.
-- `-redact` also covers accessors such as `getToken`, and all that a function with a matching name handles, its arguments and variables too. The text of other exceptions stays readable.
-- When the test passes alone and fails while it is recorded, `record` and the page say so.
+- `-redact` also covers accessors such as `getToken`, and all that a function with a matching name handles, its arguments and variables too. What such a function threw, or what it calls, is hidden wherever it goes, also in the temporary raw recording. The text of other exceptions stays readable, and so does one that another function caught, read and put into a text of its own.
 - After a change to `tool/jvm/src`, run `tool/jvm/build.sh`: the agent in the binary is built from it.
 
 ## Limits
 - Works on tests, not on a running server yet.
 - How sure a recording is depends on the coverage tool. Go's counts, another may only tell what ran, and without one nothing is checked. The page says which it was.
+- A test records a function's first 1000 calls. Later ones and all they call are counted, not recorded: the numbers stay true, and `show`, the call tree and the page say at the line how many are missing. Leave out hot files with `-skip` to see more of the rest. A recording stops at 500 MB for each process and names the largest functions.
+- When the test passes alone and fails while it is recorded, `record` and the page say so.
 - What follows about goroutines and cgo is about Go.
 - Only calls into your module are recorded. Generated files and files that use cgo are skipped.
 - `go f(x)` from the same line is matched by order, `go func() {...}()` is exact.
@@ -127,7 +129,7 @@ The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The ag
 - The checker proves the values in a fact or a story, not the wording. Reasons and possible problems are the agent's opinion.
 - If a test behaves differently from run to run, the coverage comparison can report a mismatch.
 
-Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once, `testdata/toy` an adapter for a language that doesn't exist. The tests of `testdata/jvm-*` need JDK 21 with Maven and Gradle, and those of the page need Node and `pnpm install` in `tool/viewer`. They are skipped without.
+Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once, `testdata/toy` an adapter for a language that doesn't exist, `testdata/kit` what every adapter has to get right. The tests of `testdata/jvm-*` need JDK 21 with Maven and Gradle, and those of the page need Node and `pnpm install` in `tool/viewer`. They are skipped without.
 
 The viewer is a Svelte app in `tool/viewer`, built into the one file `dist/index.html`, which is checked in so that `go install` needs no Node. To work on it:
 

@@ -40,7 +40,7 @@ else if (arg === 'grow') { // the story's first step: as told, with all the line
     const next = joined(show, spans), at = (j: number, up: boolean) => { const n = edge(of, show, spans, j, up).next; return n ? `${up ? '↑' : '↓'} ${n} ${n === 1 ? 'line' : 'lines'} ${up ? 'above' : 'below'}` : ''; };
     snippets(of, show, spans, () => viewer.gone).forEach((ls, j) => {
       say(`-- ${j}${j && show[j - 1].call === show[j].call && !next[j] ? ' gap' : ''} ${at(j, true)} ${at(j, false)}`);
-      for (const l of ls) say(`${j} ${l.L}${l.out ? ' around' : l.first ? " didn't run" : ''} | ${M.raw(M.fn(show[j].call).file)[l.L - 1].trim()}`);
+      for (const l of ls) say(`${j} ${l.L}${l.out ? ' around' : l.first ? ' ' + l.first : ''} | ${M.raw(M.fn(show[j].call).file)[l.L - 1].trim()}`);
     });
   };
   const press = (j: number, up: boolean, more: boolean) => { spans = spans.with(j, grow(of, show, spans, j, up, more)); };

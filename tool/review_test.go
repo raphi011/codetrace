@@ -29,11 +29,23 @@ func sum(t *testing.T, dir string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// reviewed proves the two findings of testdata/review about the shop.
+// reviewed is a copy of what proved made, once for all tests that need it.
 func reviewed(t *testing.T) (string, *Review) {
 	t.Helper()
-	t.Setenv("CODETRACE_CACHE", filepath.Join(t.TempDir(), "functions.json"))
-	f := filepath.Join(t.TempDir(), "review.json")
+	d, err := shared("review", func(dir string) error { proved(t, dir); return nil })
+	must(err)
+	dir := t.TempDir()
+	must(os.CopyFS(dir, os.DirFS(d)))
+	t.Setenv("CODETRACE_CACHE", filepath.Join(dir, "functions.json"))
+	f := filepath.Join(dir, "review.json")
+	return f, openReview(f)
+}
+
+// proved proves the two findings of testdata/review about the shop, and keeps in dir that they ran here.
+func proved(t *testing.T, dir string) (string, *Review) {
+	t.Helper()
+	t.Setenv("CODETRACE_CACHE", filepath.Join(dir, "functions.json"))
+	f := filepath.Join(dir, "review.json")
 	review([]string{"start", "-t", f, "-dir", "../shop", "-title", "Shop"})
 	for _, x := range [][]string{{"stock-leak", "leak", "TestStockComesBack", "./orders"}, {"cancelled", "cancelled", "TestCancelled", "./payment"}} {
 		d := "testdata/review/" + x[1]
@@ -48,8 +60,11 @@ func reviewed(t *testing.T) (string, *Review) {
 
 // Findings are proven by runs in a copy, and the page gets one run of each kind.
 func TestReview(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	before := sum(t, "../shop")
-	f, r := reviewed(t)
+	f, r := proved(t, t.TempDir())
 	if sum(t, "../shop") != before {
 		t.Error("the reviewed code was changed")
 	}
@@ -103,6 +118,9 @@ func TestReview(t *testing.T) {
 
 // The page walks through every finding and back, by keys and buttons, and says what is not the repository's.
 func TestReviewPage(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	_, r := reviewed(t)
 	leak := r.find("stock-leak")
 	if leak.Proof.Git == nil { // not in a checkout, so there is nothing to say about its state
@@ -131,6 +149,9 @@ func TestReviewPage(t *testing.T) {
 
 // What the runs don't show is refused, with the reason.
 func TestFalseFindings(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	_, r := reviewed(t)
 	b, err := json.Marshal(r.find("stock-leak").Claims)
 	must(err)
@@ -439,6 +460,7 @@ func TestEqual(t *testing.T) {
 		{"map{\"a\": 1, \"b\": 2}", "map{\"b\": 2.0, \"a\": 1}", true, true}, {"map{\"a\": 1}", "map{\"a\": 1, \"b\": 2}", false, false},
 		{"p.T{a: 1}", "p.T{a: 1, b: 2}", false, true}, {"p.T{a: 1}", "p.T{b: 1}", false, false}, {"[1, 2]", "[2, 1]", false, false},
 		{"[p.T{a: [1.0]}]", "[p.T{a: [1]}]", true, true}, {"{}", "{a: 1}", false, false}, {"[]", "[]", true, true}, {"", "x", false, false}, {"map", "m", false, false},
+		{"{tuple: [1, 2]}", "[1, 2]", false, false}, {"{set: [1, 2]}", "{tuple: [1, 2]}", false, false}, {"{tuple: [1, 2]}", "{tuple: [1, 2]}", true, true},
 	} {
 		if equal(x.a, x.b, false) != x.want || equal(x.a, x.b, true) != x.loose || equal(x.b, x.a, false) != x.want {
 			t.Errorf("%s and %s", x.a, x.b)

@@ -31,6 +31,9 @@ func packedReview(runs string) []byte {
 // A small file can't make codetrace take all of the memory, whatever it has many of. It's told
 // before anything is made of it.
 func TestSmallFileMuchMemory(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	t.Setenv("CODETRACE_CACHE", filepath.Join(t.TempDir(), "functions.json")) // nothing was run here
 	const n = 3e6
 	long := `"\` + `u0001` + strings.Repeat("a", 1<<20) + `"`
@@ -105,6 +108,9 @@ func TestWeight(t *testing.T) {
 
 // A damaged file gets an error that says what is wrong with it. What is read without one can be shown.
 func TestDamaged(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	tr := recorded(t, "-dir", "testdata/flow", "-run", "TestPay", "-focus", "flow.Bank.Pay")
 	tr.Notes.List = []Note{{Call: 1, Line: tr.Fns[tr.Nodes[1].Fn].Line, Kind: "fact", Text: "x"}}
 	tr.Notes.Story = []Step{{Title: "a", Text: "b", Show: []Show{{Call: 1, From: tr.Fns[tr.Nodes[1].Fn].Line, To: tr.Fns[tr.Nodes[1].Fn].End}}}}

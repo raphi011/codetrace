@@ -171,7 +171,7 @@ final class Dump {
         try { if (MESSAGE != null) m = (String) MESSAGE.get(t); } catch (IllegalAccessException e) { /* only its type, then */ }
         String n = type(t);
         b.append("error(");
-        string(m == null || m.isEmpty() ? n : n + ": " + m);
+        string(m == null || m.isEmpty() ? n : n + ": " + (Rt.hushed(t) ? REDACTED : m));
         b.append(')');
     }
 

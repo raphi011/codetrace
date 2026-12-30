@@ -29,10 +29,6 @@ final class Program {
 
     void write() {
         synchronized (weaver) {
-            if (Rt.full) {
-                b.append("{\"k\":\"full\"}\n");
-                for (Weaver.Fn f : weaver.fns) { b.append("{\"k\":\"size\",\"id\":").append(Rt.size(f.id)); put("name", f.name); put("file", f.file); b.append("}\n"); }
-            }
             for (Weaver.Fn f : weaver.fns) {
                 b.append("{\"k\":\"fn\",\"id\":").append(f.id);
                 put("key", f.cls + "." + f.method + f.desc); put("name", f.name); put("pkg", f.pkg); put("file", f.file); put("of", f.lit ? f.of : "");
@@ -43,7 +39,7 @@ final class Program {
                 for (int i = 0; i < f.segs.size(); i++) {
                     Weaver.Seg s = f.segs.get(i);
                     if (i > 0) b.append(',');
-                    b.append("{\"id\":").append(s.id).append(",\"a\":[").append(s.a[0]).append(',').append(s.a[1]).append("],\"b\":[").append(s.b[0]).append(',').append(s.b[1]).append("],\"block\":").append(s.block).append('}');
+                    b.append("{\"id\":").append(s.id).append(",\"a\":[").append(s.a[0]).append(',').append(s.a[1]).append("],\"b\":[").append(s.b[0]).append(',').append(s.b[1]).append("],\"block\":").append(s.block).append(s.under < 0 ? "}" : ",\"under\":" + s.under + "}");
                 }
                 b.append("],\"loops\":[");
                 for (int i = 0; i < f.loops.size(); i++) { int[] l = f.loops.get(i); b.append(i > 0 ? "," : "").append('[').append(l[0]).append(',').append(l[1]).append(',').append(l[2]).append(',').append(l[3]).append(']'); }
@@ -51,7 +47,6 @@ final class Program {
                 for (int[] l : f.loops) f.unclear.remove(l[0]);
                 for (int l : f.unclear) { b.append("{\"k\":\"unclear\""); put("file", f.file); b.append(",\"line\":").append(l).append("}\n"); }
             }
-            for (Weaver.Fn f : weaver.fns) { int[] n = Rt.limited(f.id); if (n != null) b.append("{\"k\":\"limit\",\"id\":").append(f.id).append(",\"lines\":[").append(n[0]).append(',').append(n[1]).append("]}\n"); }
             if (Rt.shortened()) b.append("{\"k\":\"short\"}\n");
             b.append("{\"k\":\"silent\",\"lines\":").append(Rt.silent()).append("}\n");
             for (Weaver.Ref r : weaver.refs) {
@@ -92,6 +87,7 @@ final class Program {
         }
         b.append("{\"k\":\"def\",\"id\":").append(count);
         String simple = simple(r.owner);
+        put("kind", r.name == null ? "type" : r.desc.startsWith("(") ? "func" : "field");
         put("name", r.name == null || r.name.equals("<init>") ? simple : simple.endsWith("Kt") ? r.name : simple + "." + r.name);
         put("sig", sig); put("file", file);
         if (file != null) b.append(",\"line\":").append(line);

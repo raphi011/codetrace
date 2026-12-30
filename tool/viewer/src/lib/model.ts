@@ -1,8 +1,9 @@
 import { tokenize, type Tok } from './tokens';
 import type { Loop, Note, Notes, Rest, Seg, Trace } from './types';
-import { cut, dull, isError, tidy } from './values';
+import { cut, dull, isError, know, tidy } from './values';
 
 export const HUES = 5;
+const UNTOLD = -1;
 export interface Bar { i: number; row: number; from: number; to: number }
 
 /** Where a span fits between those of a row, or -1. They're in order and don't overlap, so only its neighbours can be in the way. */
@@ -33,7 +34,7 @@ export class Model {
 
   constructor(readonly T: Trace) {
     // What is empty may be missing, and Go writes an empty list as null.
-    T.lang ||= { id: '', name: '', pkgSep: '/', task: 'thread', panicked: 'failed', syntax: {} }; T.lang.syntax ||= {}; T.refs ||= {}; T.defs ||= []; T.fns.forEach((f) => { f.params ||= []; f.results ||= []; }); T.nodes.forEach((n) => { n.segs ||= []; });
+    T.lang ||= { id: '', name: '', pkgSep: '/', task: 'thread', panicked: 'failed', syntax: {} }; know(T.lang.nothing || []); T.lang.syntax ||= {}; T.refs ||= {}; T.defs ||= []; T.fns.forEach((f) => { f.params ||= []; f.results ||= []; }); T.nodes.forEach((n) => { n.segs ||= []; });
     const N = T.nodes; this.kids = N.map(() => []);
     N.forEach((n, i) => (n.up < 0 ? this.roots : this.kids[n.up]).push(i));
     this.kids.forEach((k) => k.sort((a, b) => N[a].at - N[b].at));
@@ -87,12 +88,40 @@ export class Model {
   /** How deep a line is indented. */
   indent(file: string, L: number) { return this.T.levels[file][L - 1] ?? 0; }
   loop(fn: number, L: number) { return this.loops.get(fn + ':' + L); }
-  /** Whether a line of a call ran between two moments. 'lit' is code of an inner function, which is shown where it runs. */
-  status(i: number, L: number, lo: number, hi: number): 'yes' | 'no' | 'lit' {
-    const T = this.T, n = T.nodes[i], f = this.fn(i), at = T.blocks[f.file][L - 1] ?? -1;
-    if (L === f.line || L === f.end || at < 0) return 'yes';
-    if (T.segs[at].fn !== n.fn) { const g = T.fns[T.segs[at].fn]; return g.line >= f.line && g.end <= f.end ? 'lit' : 'yes'; }
-    return n.segs.some(([s, q]) => s === at && q >= lo && q < hi && !n.stops?.some((x) => x[0] === q && x[1] < L && (!x[2] || L < x[2]))) ? 'yes' : 'no';
+  private lefts: Map<number, [line: number, back: number][]>[] = [];
+  /** The starts of segments that a call left early. */
+  private left(i: number) {
+    if (!this.lefts[i]) { const m = (this.lefts[i] = new Map()); for (const [q, line, back] of this.T.nodes[i].stops || []) m.set(q, [...(m.get(q) || []), [line, back]]); }
+    return this.lefts[i];
+  }
+  /** Whether a call got to a line of a segment. Without a last word it never ended, and nothing tells. */
+  private ran(i: number, seg: number, L: number, lo: number, hi: number): 'yes' | 'no' | 'unknown' {
+    const n = this.T.nodes[i], left = this.left(i); let how: 'no' | 'unknown' = 'no', from = -1;
+    for (const [s, q] of n.segs) {
+      if (s !== seg || q < lo || q >= hi) continue;
+      const missed = (left.get(q) || []).filter(([line, back]) => line < L && (back <= 0 || L < back));
+      if (!missed.length) return 'yes';
+      if (missed.every((x) => x[1] === UNTOLD)) how = 'unknown';
+      if (from < 0) from = q;
+    }
+    // An argument can be on a line below its call.
+    const on = (line: number | undefined, q: number) => line === L && q >= from && q < hi;
+    return from >= 0 && (n.vals.some((v) => on(v.line, v.q)) || n.rest?.some((r) => on(r.line, r.q)) || this.kids[i].some((k) => on(this.T.nodes[k].line, this.T.nodes[k].at))) ? 'yes' : how;
+  }
+  /** Whether a segment has the loop in it whose round starts at `lo`: it started before all of them, as the head of [x for x in xs] does, or it's a part of a loop's head. */
+  private around(i: number, seg: number, lo: number) {
+    const n = this.T.nodes[i], at = lo === n.from ? undefined : n.segs.find((s) => s[1] === lo)?.[0]; if (at === undefined || at === seg) return false;
+    const x = this.T.segs[at], s = this.T.segs[seg], before = (a: [number, number], b: [number, number]) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+    return (!before(x.a, s.a) && !before(s.b, x.b)) || this.T.loops.some((l) => l.seg === at && l.fn === s.fn && s.a[0] >= l.line && !before(x.a, s.b));
+  }
+  /** Whether a line of a call ran between two moments. 'lit' is code of an inner function, which is shown where it runs. 'unknown' is where a call that never ended may have got to. */
+  status(i: number, L: number, lo: number, hi: number): 'yes' | 'no' | 'lit' | 'unknown' {
+    const T = this.T, n = T.nodes[i], f = this.fn(i), asks = T.asks[f.file][L - 1] || [], seg = (s: number) => (s < 0 ? -2 - s : s);
+    if (L === f.line || (L === f.end && T.shuts[n.fn]) || !asks.length) return 'yes';
+    const own = asks.filter((s) => T.segs[seg(s)].fn === n.fn), g = T.fns[T.segs[seg(asks[0])].fn]; if (!own.length) return g.line >= f.line && g.end <= f.end ? 'lit' : 'yes';
+    const part = own.filter((s) => !this.around(i, seg(s), lo)); // the rest of the line can be a part of the round
+    const is = (part.length ? part : own).map((s) => { const x = this.ran(i, seg(s), L, part.length ? lo : n.from, hi); return s < 0 && x === 'yes' ? 'unknown' : x; });
+    return is.includes('yes') ? 'yes' : is.includes('unknown') ? 'unknown' : 'no';
   }
   /** The timeline: events run left to right, depth goes down. Calls that overlap get rows of their own. */
   layout(gone: boolean[]): { bars: Bar[]; rows: number; from: number; to: number } {

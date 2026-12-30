@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -195,10 +196,42 @@ func TestShelfLate(t *testing.T) {
 	s, dir, _ := shelfOf(t)
 	store(t, filepath.Join(dir, "big.json"), &Trace{Version: version, Title: "Big", Root: dir, Nodes: make([]Node, 60000)})
 	c := s.book(filepath.Join(dir, "big.json"), dir)
-	if got, err := s.glance(c, time.Now().Add(-time.Second)); err != errLate || got != nil {
+	over, stop := context.WithCancel(context.Background())
+	stop()
+	if got, err := s.glance(over, c); err != errLate || got != nil {
 		t.Errorf("%v, %v", got, err)
 	}
-	if l := s.list(); len(l.Cards) != 1 || l.Cards[0].Calls != 60000 || l.Cut {
+	all := func() shelf { // however long the machine takes
+		for {
+			if l := s.list(); !l.Cut {
+				return l
+			}
+		}
+	}
+	if l := all(); len(l.Cards) != 1 || l.Cards[0].Calls != 60000 {
+		t.Errorf("%+v", l)
+	}
+
+	// What takes longer than the list may is read on, not anew.
+	st, err := os.Stat(c.path)
+	must(err)
+	r := &reading{glanced: glanced{size: st.Size(), mod: st.ModTime()}, stop: func() {}, done: make(chan struct{})}
+	clear(s.known)
+	s.reads[c.key] = r
+	if _, err := s.look(c, r.size, r.mod, time.Now()); err != errLate || s.reads[c.key] != r {
+		t.Error("it was given up:", err)
+	}
+	r.card = &card{Kind: "trace", Title: "Read on", Calls: 1}
+	close(r.done)
+	if l := all(); len(l.Cards) != 1 || l.Cards[0].Title != "Read on" || len(s.reads) > 0 {
+		t.Errorf("%+v", l)
+	}
+
+	// Unless the file is another one by now.
+	stopped := false
+	s.reads[c.key] = &reading{glanced: glanced{size: 1}, stop: func() { stopped = true }, done: make(chan struct{})}
+	clear(s.known)
+	if l := all(); len(l.Cards) != 1 || l.Cards[0].Calls != 60000 || !stopped {
 		t.Errorf("%+v", l)
 	}
 }

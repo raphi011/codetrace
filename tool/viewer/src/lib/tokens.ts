@@ -1,12 +1,13 @@
 import { lex } from './lexer';
 import type { Def, Trace } from './types';
+import { constant } from './values';
 
 /** One coloured piece of a source line. `def` points into trace.defs. */
 export interface Tok { t: string; c: string; def?: number }
 
 const TYPES = new Set('any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr'.split(' '));
 const FUNCS = new Set('append cap clear close complex copy delete imag len make max min new panic print println real recover'.split(' '));
-const CONSTS = new Set(['true', 'false', 'nil', 'iota']), WORDS = new Set(['true', 'false', 'null', 'nil', 'undefined', 'None', 'True', 'False']);
+const CONSTS = new Set(['true', 'false', 'nil', 'iota']);
 
 const ASCII = /^[\x00-\x7f]*$/, UTF8 = new TextEncoder();
 /** How many bytes a text has, which is what columns count. */
@@ -47,7 +48,7 @@ export function tokenize(T: Trace, file: string): Tok[][] {
     else if (kind === 'key') { put(t, 't-key'); word = t; if (!inside.length && /^(const|var|type|func)$/.test(t)) decl = t; }
     else if (kind === 'id') {
       const next = src[end], was = prev;
-      if (!go) put(t, '', (def) => looks(t, /\S/.exec(src.slice(end, end + 9))?.[0] ?? '', was, was !== '.' && param(lines.length, t), def !== undefined));
+      if (!go) put(t, '', (def) => (def !== undefined && FIRM.test(T.defs[def].kind ?? '') && meaning(T.defs[def], file, t, param)) || looks(t, /\S/.exec(src.slice(end, end + 9))?.[0] ?? '', was, was !== '.' && param(lines.length, t), def !== undefined));
       else {
         const after = /\S/.exec(src.slice(end, end + 40))?.[0] ?? '', where = inside[inside.length - 1], start = first || (prev === ',' && word === 'names');
         put(t, '', (def) => {
@@ -70,15 +71,18 @@ export function tokenize(T: Trace, file: string): Tok[][] {
   });
   return lines;
 }
-/** What Go's type checker says a name is. */
+/** Kinds that tell more than how a name is written. A field in capitals is a constant in most languages. */
+const FIRM = /^(type|func|const|param|package)$/;
+/** What the language's own tools say a name is. */
 function meaning(d: Def, file: string, name: string, param: (line: number, name: string) => boolean): string {
-  const k = d.sig.slice(0, d.sig.indexOf(' '));
+  const k = d.kind ?? d.sig.slice(0, d.sig.indexOf(' ')); // older recordings of Go have it there
   if (k === 'type') return 't-type';
   if (k === 'func') return 't-func';
   if (k === 'field') return 't-field';
   if (k === 'const') return 't-const';
   if (k === 'label') return 't-const';
   if (k === 'package') return 't-pkg';
+  if (k === 'param') return 't-param';
   if (k === 'var' && d.file === file && param(d.line!, name)) return 't-param';
   return '';
 }
@@ -91,7 +95,7 @@ function guess(name: string, next: string, prev: string): string {
 }
 /** What a name is in any other language, going by the habits that most of them share. */
 function looks(name: string, next: string, prev: string, param: boolean, known: boolean): string {
-  if (prev !== '.' && WORDS.has(name)) return 't-const';
+  if (prev !== '.' && constant(name)) return 't-const';
   if (param) return 't-param';
   if (/^\p{Lu}[\p{Lu}\p{N}_]+$/u.test(name)) return 't-const';
   if (/^\p{Lu}/u.test(name)) return 't-type';

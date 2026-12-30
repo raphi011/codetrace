@@ -1,23 +1,23 @@
-# Adds up what slow tasks give. Nothing runs this but the adapter's own script.
+# Adds up what slow tasks give. Nothing runs this but the adapter's own script. record: -run main
 fn main() {
     let text = """two
     lines {not code}"""
-    for n in [1, 2] {
-        fetch(n)
+    for n in [1, 2] { # scenario: loop rounds want: rounds=2; n=2
+        fetch(n) # want: each; makes=fetch
     }
     try {
-        fail(text)
+        fail(text) # scenario: caught want: yes
     } catch e {
-        print("caught ${e} of $text")
+        print("caught ${e} of $text") # want: yes scenario: speed want: fast
     }
 }
 
-async fn fetch(n) {
-    let raw = await read(n)
-    return raw + 1
+async fn fetch(n) { # scenario: async want: under=main scenario: values want: calls=2; n=1; returns=11
+    let raw = await read(n) # want: raw=20 scenario: async want: waits
+    return raw + 1 # want: yes
 }
 
-fn fail(why) {
-    throw why
-    print("never")
-}
+fn fail(why) { # scenario: thrown want: throws; calls=1
+    throw why # want: left
+    print("never") # want: no
+} # without: loop in an expression, names to redact, process exit, early return, branches, nested loops, recursion, closures, swallowed by a library, cleanup, tasks, redaction, call limits, timeout, failed test, speed: its script does none of it
