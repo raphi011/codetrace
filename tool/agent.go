@@ -389,10 +389,11 @@ func (t *Trace) around(i, seg, lo int) bool {
 	return !before(in.A, s.A) && !before(s.B, in.B) || slices.ContainsFunc(t.Loops, func(l Loop) bool { return l.Seg == n.Segs[k][0] && t.heads(l, seg) })
 }
 
-// heads tells whether a segment is a part of what a loop asks before each round.
+// heads tells whether a segment is a part of what a loop asks before each round. In [x + 1 for x in xs] over several lines
+// the element is before what begins the round, too, but below the last line of the head.
 func (t *Trace) heads(l Loop, seg int) bool {
 	s := t.Segs[seg]
-	return s.Fn == l.Fn && s.A[0] >= l.Line && !before(t.Segs[l.Seg].A, s.B)
+	return s.Fn == l.Fn && s.A[0] >= l.Line && !before([2]int{l.Body + 1, 1}, s.B) && !before(t.Segs[l.Seg].A, s.B)
 }
 
 // loopAt is the loop that starts at a line, or -1. Of several there the outermost has the others in its rounds.

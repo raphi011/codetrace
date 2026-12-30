@@ -6,11 +6,12 @@ The test runs twice, once untouched under the language's coverage tool and once 
 |---|---|---|---|
 | Go | `go.mod` | regexp, as in `go test -run` | `./api` |
 | Java, Kotlin | Gradle or Maven build file | `OrderTest`, `OrderTest.places`, or the method | `:module` for Gradle, `module` for Maven |
+| Python 3.12+ | `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini`, `tox.ini`, `requirements.txt` or `Pipfile` | `test_places`, `TestOrder.test_places`, `tests/test_order.py::test_places[two]` | `tests/api`, a file or a package |
 | other | `-lang NAME` | as its adapter `codetrace-lang-NAME` takes it | as its adapter takes it |
 
 - **Large module:** `-focus api.server.Create` makes that call the main one, with what background work did meanwhile. It is a regexp on the names from `outline`, and the first call that matches is taken. `-skip 'testutil/|_mock\.go$'` leaves out files, such as test helpers: a regexp on paths from the module's root, with `/`.
 - **Several requests in one test:** focus on the one the page is about. The others are recorded too: `outline -all` lists them, and notes and story steps can use any of those calls, such as the request that set things up.
-- **The repository's own way to run tests:** when a make target or a script sets up what the tests need, run codetrace through it, in place of its `go test` or `gradle test`, or with the same variables set. For a test that needs a database, start that the usual way first. The test runs twice, so it must find what it needs the second time as well: its own schema, or data that it cleans up.
+- **The repository's own way to run tests:** when a make target or a script sets up what the tests need, run codetrace through it, in place of its `go test`, `gradle test` or `pytest`, or with the same variables set. For a test that needs a database, start that the usual way first. The test runs twice, so it must find what it needs the second time as well: its own schema, or data that it cleans up.
 - **Secrets:** record tests with invented data. `-redact 'iban|token'` hides fields and variables with such names, and what functions with such names return or throw. It takes a regexp of Go's, and refuses one that can take forever: a repeat within a repeat, or two that can match the same characters, such as `\w*\w*`. The same value under another name or inside another string stays.
 - **Slow or hanging test:** each run is stopped after 10 minutes. `-timeout 30m` allows more, and `-timeout 1m` is enough to see where a test hangs: what it did until then is recorded, and the call that hangs is still open.
 - **Failing test:** it is recorded as well. A build error is printed instead.

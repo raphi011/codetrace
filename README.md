@@ -7,7 +7,7 @@ Records what one test really did, lets an agent explain it with checked notes, a
     codetrace annotate notes.json
     codetrace view
 
-Go, Java and Kotlin are built in, and the build file tells the language. Another one needs an adapter, a program named `codetrace-lang-NAME` in your PATH, and `record -lang NAME`. [tool/ADAPTERS.md](tool/ADAPTERS.md) describes what it has to write, and `codetrace adapter test` checks that it does.
+Go, Java, Kotlin and Python are built in, and the build file tells the language. Another one needs an adapter, a program named `codetrace-lang-NAME` in your PATH, and `record -lang NAME`. [tool/ADAPTERS.md](tool/ADAPTERS.md) describes what it has to write, and `codetrace adapter test` checks that it does.
 
 In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.gitignore`: they hold your source and real values.
 
@@ -112,6 +112,29 @@ The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The ag
 - `-redact` also covers accessors such as `getToken`, and all that a function with a matching name handles, its arguments and variables too. What such a function threw, or what it calls, is hidden wherever it goes, also in the temporary raw recording. The text of other exceptions stays readable, and so does one that another function caught, read and put into a text of its own.
 - After a change to `tool/jvm/src`, run `tool/jvm/build.sh`: the agent in the binary is built from it.
 
+## Python
+    codetrace record -run test_adds
+    codetrace record -run 'tests/test_cart.py::TestLimits::test_refuses'
+    codetrace record -pkg tests/api -run 'test_adds[three]'
+
+`-run` takes `test_name`, `TestClass`, `TestClass.test_name` or `module.TestClass.test_name`, or a pytest ID. A name without `[…]` runs all its parameters. `-pkg` is a directory, a file or a dotted package, to look in for the test.
+
+- It needs Python 3.12 or later, the first with `sys.monitoring`. Tested with 3.12 to 3.15.
+- The project's own environment is used, and nothing is installed or written: `UV_PROJECT_ENVIRONMENT` or `VIRTUAL_ENV`, then `.venv`, `venv` or `env` up to the root of the repository, PDM's or Poetry's, Conda's, or else `python3` from your PATH. Without a repository the search ends at the folder with the build file. `record` prints which Python it took. A file of the project can only name one that is in an environment, not another program. The test runs with pytest if that Python has it, and with unittest if not.
+- Python itself reports the calls, and marks put into the code in memory tell which pieces of it start. A second run of the untouched code under the standard library's `trace` checks it: which lines ran, and how often for those where the line alone tells.
+- Printing a value runs none of your code: no `__repr__`, property or `__getattr__`, and no lazy field of an ORM is loaded. An iterator isn't consumed. So a value shows its fields, not what `print` would show. A `list`, `dict`, text or number stands for itself. What only looks like one tells its type: `{tuple: [1, 2]}`, `{set: [1, 2]}`, `{PosixPath: "a"}`, `{Decimal: 1.10}`. In evidence `.tuple[0]` is the first element.
+- `while x := next()`: the value of the last test, after which no round follows, is shown as `x at the end`.
+- Recording starts with the test and its fixtures. What an import runs isn't recorded, nor is the body of a class outside of functions. Within a function it is a part of that, without the values of its variables. Comprehensions and generator expressions are shown as part of the code around them, also when another call runs them. Code that runs as `__main__`, such as through `runpy`, isn't recorded.
+- A test can find out that it is recorded: `builtins` has four names that start with `__codetrace_`, which are also in the `co_names` and the bytecode of your functions, tool 4 of `sys.monitoring` is taken, also in the untouched run, and `codetrace_run` is in `sys.modules`. A test that sets a tracer of its own takes the place of the one that checks, so mismatches are reported.
+- A test that ends its process, such as with `os._exit`, counts as failed. What it did until then is recorded, but nothing checks it, since the untouched run ends the same way.
+- pytest runs in one process, without `pytest-xdist` and `pytest-cov`. What a process that the test starts does isn't recorded.
+- Threads, pools, asyncio tasks and greenlets are shown below the call that started them. A Trio task is recorded, but not below what started it.
+- Methods that `dataclass` and the like write, and code from `exec`, have no source to show, so they are left out.
+- After 100 MB of recording, later values are cut to a few words.
+- Close to Python's limit for recursion some events can't be recorded. The page says how many.
+- `-redact` also hides what a function with a matching name returns, yields or raises, and what an `AssertionError` says, as pytest puts the compared values there. Of what such a function raised, or what it calls, only the type is shown, wherever it goes. The same value under another name stays.
+- In a review, an environment that leads to your repository, as after `pip install -e`, is led to the copy. If code still comes from the repository, the run is refused.
+
 ## Limits
 - Works on tests, not on a running server yet.
 - How sure a recording is depends on the coverage tool. Go's counts, another may only tell what ran, and without one nothing is checked. The page says which it was.
@@ -129,7 +152,7 @@ The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The ag
 - The checker proves the values in a fact or a story, not the wording. Reasons and possible problems are the agent's opinion.
 - If a test behaves differently from run to run, the coverage comparison can report a mismatch.
 
-Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once, `testdata/toy` an adapter for a language that doesn't exist, `testdata/kit` what every adapter has to get right. The tests of `testdata/jvm-*` need JDK 21 with Maven and Gradle, and those of the page need Node and `pnpm install` in `tool/viewer`. They are skipped without.
+Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once, `testdata/toy` an adapter for a language that doesn't exist, `testdata/kit` what every adapter has to get right. The tests of `testdata/jvm-*` need JDK 21 with Maven and Gradle, those of `testdata/python-*` Python 3.12, with pytest in it or in the environment that `CODETRACE_PYTEST` names, and those of the page need Node and `pnpm install` in `tool/viewer`. They are skipped without.
 
 The viewer is a Svelte app in `tool/viewer`, built into the one file `dist/index.html`, which is checked in so that `go install` needs no Node. To work on it:
 

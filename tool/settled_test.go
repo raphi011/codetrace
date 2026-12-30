@@ -176,6 +176,21 @@ func TestLoopHead(t *testing.T) {
 	}
 }
 
+// The element of a comprehension belongs to its rounds, though it stands before what begins them.
+func TestLoopElement(t *testing.T) {
+	p := kt("fun f(n) {\n  a([\n    n + 1\n    for (n in x)\n    if (n)\n  ])\n}", fn(7), [][5]int{{0, 1, 11, 7, 1}, {0, 3, 5, 3, 10}, {0, 3, 10, 4, 17}, {0, 5, 1, 5, 11}})
+	p.Loops = []Loop{{Line: 2, Body: 2, End: 6, Seg: 3}}
+	tr := played(t, p, nil, enter, event{K: "b", ID: 2}, event{K: "b", ID: 3}, event{K: "b", ID: 1}, event{K: "b", ID: 3}, event{K: "x"})
+	for _, x := range []struct {
+		check       string
+		line, round int
+	}{{"ran", 3, 1}, {"not_run", 3, 2}, {"ran", 5, 1}, {"ran", 5, 2}} {
+		if err := tr.prove(&Ev{Check: x.check, Line: x.line, Round: x.round}); err != nil {
+			t.Errorf("%+v: %v", x, err)
+		}
+	}
+}
+
 // Code that isn't recorded may catch what a function throws that it was given.
 func TestCaughtBySkipped(t *testing.T) {
 	d := t.TempDir()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -400,6 +401,7 @@ func (t *Trace) lacks(w want) string {
 	}
 	var all []string
 	how := map[string]int{} // whether the line ran, by call
+	refused := ""           // why nobody can ask for a round of it
 	calls, recorded := 0, 0
 	for _, r := range t.Rest {
 		if r.Fn == fn {
@@ -428,6 +430,13 @@ func (t *Trace) lacks(w want) string {
 				hits := append(t.rounds(i, l, n.From, n.To+1), n.To+1)
 				for k := range hits[1:] {
 					how[t.status(i, w.line, hits[k], hits[k+1])]++
+				}
+			}
+			if l := t.loopOf(i, w.line); l >= 0 { // a reader asks for a round of that one
+				for k := range t.rounds(i, t.Loops[l], n.From, n.To+1) {
+					if err := t.prove(&Ev{Call: i, Line: w.line, Round: k + 1, Check: "ran"}); err != nil {
+						refused = cmp.Or(refused, err.Error())
+					}
 				}
 			}
 		case "makes":
@@ -489,6 +498,9 @@ func (t *Trace) lacks(w want) string {
 				more = fmt.Sprintf(", and may have in %d more", how["unknown"])
 			}
 			return fmt.Sprintf("want: %s, but the recording says that it ran in %d of %s%s", w.kind, how["yes"], of, more)
+		}
+		if refused != "" {
+			return "want: each, but asked for a round: " + refused
 		}
 		return ""
 	case "under":
