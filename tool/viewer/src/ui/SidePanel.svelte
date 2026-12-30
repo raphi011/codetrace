@@ -1,16 +1,19 @@
 <script lang="ts">
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import X from '@lucide/svelte/icons/x';
   import { onMount } from 'svelte';
+  import { alike, times } from '../lib/calls';
   import { fn } from '../lib/context';
   import { enlarge } from '../lib/enlarge.svelte';
   import { nav } from '../lib/history.svelte';
   import { diff, dull, isError, tidy } from '../lib/values';
   import { viewer } from '../lib/viewer.svelte';
-  import { failedAt, threw } from '../lib/words';
+  import { failedAt } from '../lib/words';
   import Add from './Add.svelte';
   import Bits from './Bits.svelte';
+  import CallList from './CallList.svelte';
   import Enlarge from './Enlarge.svelte';
   import Foreign from './Foreign.svelte';
   import OpenIn from './OpenIn.svelte';
@@ -19,7 +22,7 @@
 
   // What the reader opened. With nothing open it follows the current call.
   const M = $derived(viewer.M!), p = $derived(viewer.panel), a = $derived(viewer.act);
-  const title = $derived(!p ? M.label(a) : 'hiding' in p ? 'Hide functions' : 'file' in p ? `${p.file.split('/').pop()}:${p.line}` : p.name);
+  const title = $derived(!p ? M.label(a) : 'calls' in p ? M.label(viewer.about) : 'hiding' in p ? 'Hide functions' : 'file' in p ? `${p.file.split('/').pop()}:${p.line}` : p.name);
 
   const now = $derived.by(() => {
     if (p) return null;
@@ -31,7 +34,7 @@
     if (!p || !('file' in p)) return [];
     const fi = M.T.fns.findIndex((f) => f.file === p.file && f.line === p.line); return fi < 0 ? [] : M.order.filter((i) => M.T.nodes[i].fn === fi);
   });
-  const said = (i: number) => (M.args(i, 50) || 'no arguments') + (M.T.nodes[i].panic ? ' → ' + threw(M, i, 50) : M.outs(i, 50) ? ' → ' + M.outs(i, 50) : '');
+  let listing = $state(false);
 
   // A named result has its name, others say what they are when there is more than one.
   const result = (j: number) => { const n = M.T.nodes[a], name = M.fn(a).results[j]; return name && name !== '_' ? name : n.out.length < 2 ? '' : j === n.out.length - 1 && isError(n.out[j]) ? 'Error' : `Result ${j + 1}`; };
@@ -58,19 +61,21 @@
     <h2 bind:this={heading} tabindex="-1" class="min-w-0 outline-none flex-1 truncate text-sm font-semibold {p && ('hiding' in p || 'text' in p) ? '' : 'font-mono text-[13px]'}" title={p && 'file' in p ? `${p.file}:${p.line}` : title}>{#if p}{title}{:else}<button class="max-w-full truncate align-bottom decoration-1 underline-offset-3 -outline-offset-2 hover:underline" title="Show the function in its file" onclick={() => viewer.code(a)}>{title}</button>{/if}</h2>
     {#if p && 'file' in p && M.T.fns.some((f) => f.file === p.file && f.line === p.line)}<Add what={() => fn(p.file, p.line)} name="this function" class="size-8!" />{/if}
     <Enlarge />
-    <button class="grid size-8 shrink-0 place-items-center rounded-md text-mut hover:bg-raised hover:text-ink" title="Close" aria-label="Close" onclick={() => viewer.panelClose()}><X size={16} aria-hidden="true" /></button>
+    <!-- The tab collapses it. What has none needs a button. -->
+    {#if !viewer.tab}<button class="grid size-8 shrink-0 place-items-center rounded-md text-mut hover:bg-raised hover:text-ink" title="Close (Escape)" aria-label="Close" onclick={() => viewer.panelClose()}><X size={16} aria-hidden="true" /></button>{/if}
   </header>
 
   {#if p && 'file' in p}
     {#if viewer.review?.foreign(p.file, M)}<p class="shrink-0 border-b px-4 py-2"><Foreign file={p.file} /></p>{/if}
     {#if p.sig}<p class="max-h-28 shrink-0 overflow-y-auto border-b px-4 py-2.5 font-mono text-[13px] leading-normal wrap-anywhere">{p.sig}</p>{/if}
     {#if calls.length}
-      <div class="max-h-48 shrink-0 overflow-y-auto border-b px-2 py-2">
-        <div class="px-2 pb-1 text-[13px] text-mut">Called {calls.length === 1 ? 'once' : calls.length + ' times'} in this trace</div>
-        {#each calls.slice(0, 20) as i}
-          <button class="block w-full rounded-md px-2 py-1 font-mono text-xs leading-normal wrap-anywhere hover:bg-surface" onclick={() => nav.visit(() => { if (viewer.small) viewer.panels = []; void viewer.go(i); })}><Bits text={said(i)} /></button>
-        {/each}
-        {#if calls.length > 20}<div class="px-2 pt-1 text-xs text-mut">and {calls.length - 20} more</div>{/if}
+      <div class="shrink-0 border-b p-1.5">
+        <button class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[13px] text-mut hover:bg-surface hover:text-ink pointer-coarse:py-2" aria-expanded={listing} onclick={() => (listing = !listing)}>
+          <ChevronRight size={14} class="shrink-0 transition-transform duration-150 motion-reduce:transition-none {listing ? 'rotate-90' : ''}" aria-hidden="true" />{times(M, calls)}
+        </button>
+        {#if listing}
+          <div class="max-h-48 overflow-y-auto pb-0.5"><CallList {calls} /></div>
+        {/if}
       </div>
     {/if}
     <div class="min-h-0 flex-1"><Source file={p.file} line={p.line} /></div>
@@ -109,6 +114,10 @@
             </button>
           {/each}
         </div>
+      {:else if p && 'calls' in p}
+        {const all = $derived(alike(M, viewer.about))}
+        <p class="border-b px-4 py-3 text-[13px] text-mut">{times(M, all)}</p>
+        {#key M.T.nodes[viewer.about].fn}<div class="p-2"><CallList calls={all} at={viewer.about} /></div>{/key}
       {:else if p && 'sig' in p}
         <p class="border-b px-4 py-3 font-mono text-[13px] leading-normal wrap-anywhere">{p.sig}</p>
         <p class="px-4 py-3.5 leading-relaxed">This lives outside your module, so it isn't in the trace.{#if p.url.startsWith('https://')}<br><a class="inline-flex items-center gap-1.5 font-medium text-accent hover:underline" href={p.url} target="_blank" rel="noopener noreferrer">Read the docs on {new URL(p.url).host.replace(/^www\./, '')}<ExternalLink size={13} aria-hidden="true" /></a>{/if}</p>

@@ -14,6 +14,7 @@ export async function tell(d: Desk, say: (s: string) => void) {
     f.story.forEach(() => { press('ArrowRight'); say('  step ' + at()); });
     for (const c of f.proof.changes) say(`  ${c.file} is ${d.foreign(c.file, d.model()) || 'the repository\'s'}, then ${d.foreign(c.file, d.model('after')) || 'the repository\'s'}`);
     for (const c of f.proof.changes) if (c.fix && !c.new) say(`  ${c.file} there: ${c.lines!.filter((l) => l.op !== '-').map((l) => { const at = d.inRepository(c.file, l.n, d.model('after')); return l.n + (at.exact ? '=' : '~') + at.line; }).join(' ')}`);
+    viewer.see(0); say('  scrolled to ' + at()); viewer.see(f.story.length - 1); say('  scrolled to ' + at());
     f.story.forEach(() => press('ArrowLeft')); say('  back ' + at());
     await viewer.toRead(); if (f.proof.after?.length) { await d.swap('after'); say('  swapped ' + at() + d.from()); await d.swap(''); say('  and back ' + at() + d.from()); }
     viewer.toCalls(); if (f.proof.after?.length) { d.swap('after'); say('  calls ' + at()); const M = viewer.M!; say('  fixed ' + [...new Set(M.order.filter((i) => d.foreign(M.fn(i).file, M, M.fn(i).line, M.fn(i).end) === 'fix').map((i) => M.label(i)))].join()); }

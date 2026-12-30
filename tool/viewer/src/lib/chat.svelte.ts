@@ -76,12 +76,13 @@ class Chat {
   private heads() { return { 'Content-Type': 'application/json', 'X-Codetrace': this.server!.key }; }
   drop(c: Ctx) { this.items = this.items.filter((x) => x !== c); this.input?.focus(); }
   addPicked() { const p = this.picked; this.unpick(); return this.add(...from.code(p)); }
-  unpick() { this.picked = []; this.spot = null; this.span = null; getSelection()?.removeAllRanges(); }
+  unpick() { this.picked = []; this.spot = null; this.span = null; this.anchor = null; this.last = null; this.held = false; }
 
   // ---- selecting lines
   private marks = $derived(new Set(this.picked.map((x) => x.run + ':' + x.call + ':' + x.file + ':' + x.L)));
   marked(file: string, L: number, call: number, M = viewer.M!) { return this.marks.size > 0 && this.marks.has(from.runOf(M) + ':' + call + ':' + file + ':' + L); }
-  private span: { a: Line; b: Line; pane: Element | null } | null = null; private down: Spot | null = null; private held = false; private from = 0;
+  /** What shift with the arrows moves, where the selection began, and the line it was dragged to last. */
+  private span: { a: Line; b: Line; pane: Element | null } | null = null; private anchor: Spot | null = null; private last: Line | null = null; private held = false;
   /** From one line to another, as they follow on the page. The rows far off the screen aren't there, but their lines in the same call are known. */
   private between(from: Spot, to: Spot): Line[] {
     const { line: one, pane, el: a } = from, { line: two, el: b } = to, out = [one];
@@ -93,24 +94,37 @@ class Chat {
     if (one.file === two.file && one.call === two.call && one.run === two.run) for (let L = Math.min(one.L, two.L); L <= Math.max(one.L, two.L); L++) out.push({ ...one, L });
     return out;
   }
-  press(e: PointerEvent) { this.held = true; this.down = spot((e.target as Element).closest?.('[data-file]')); this.from = e.clientY; if (this.picked.length && !(e.target as Element).closest?.('[data-pick]')) { this.picked = []; this.spot = null; this.span = null; } }
-  release(e: PointerEvent) {
-    this.held = false; const a = this.down; this.down = null; if (!this.on) return;
-    // Released beside the lines or outside the window: the line at that height.
+  private select(from: Spot, to: Spot) {
+    const a = from.line, b = to.line; this.last = b; this.picked = same(a, b) ? [a] : this.between(from, to);
+    this.span = a.file === b.file && a.call === b.call && a.run === b.run ? { a, b, pane: from.pane } : null;
+  }
+  /** Only the numbers select lines: a click takes one, a drag or shift all from the first to there. */
+  press(e: PointerEvent) {
+    const t = e.target as Element; if (e.button || t.closest('[data-pick]')) return;
+    const to = t.closest('[data-no]') ? spot(t.closest('[data-file]')) : null;
+    if (to) { if (!e.shiftKey || !this.anchor || this.anchor.pane !== to.pane) this.anchor = to; this.held = true; this.spot = null; this.select(this.anchor, to); return; }
+    // Scrolling to the other end keeps the first one.
+    if (t.clientWidth && (e.offsetX >= t.clientWidth || e.offsetY >= t.clientHeight)) return;
+    if (this.picked.length) this.unpick();
+  }
+  drag(e: PointerEvent) {
+    const a = this.anchor; if (!this.held || !a) return;
     let b = spot(document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-file]'));
-    if (a?.pane && !b && Math.abs(e.clientY - this.from) > 8) {
+    // Beside the lines or outside the window: the line at that height.
+    if (a.pane && b?.pane !== a.pane) {
       const far = (x: Element) => { const y = x.getBoundingClientRect(); return Math.max(0, y.top - e.clientY, e.clientY - y.bottom); }, box = a.pane.getBoundingClientRect();
       const seen = [...a.pane.querySelectorAll('[data-file]')].filter((x) => { const y = x.getBoundingClientRect(); return y.bottom > box.top && y.top < box.bottom; });
       b = spot(seen.sort((x, y) => far(x) - far(y))[0]);
     }
-    // Names in the code are buttons, where the browser starts no selection. Lines are what counts anyway.
-    if (a && b && !same(a.line, b.line)) { this.picked = this.between(a, b); this.spot = { x: e.clientX, y: e.clientY }; } else this.fromBrowser();
+    if (b && !(this.last && same(this.last, b.line))) this.select(a, b);
   }
-  /** Text selected with the browser's own means, such as touch. */
-  fromBrowser() {
-    if (this.held || !this.on || this.span) return; const s = getSelection(); if (!s || s.isCollapsed || !s.rangeCount) return;
-    const r = s.getRangeAt(0), line = (n: Node) => (n instanceof Element ? n : n.parentElement)?.closest('[data-file]'), a = spot(line(r.startContainer)), b = spot(line(r.endContainer)) ?? a; if (!a || !b) return;
-    this.picked = this.between(a, b); const box = r.getBoundingClientRect(); this.spot = { x: box.right, y: box.bottom };
+  release(e: PointerEvent) { if (!this.held) return; this.drag(e); this.held = false; this.spot = { x: e.clientX, y: e.clientY }; }
+  /** The touch became a scroll. */
+  cancel() { if (this.held) this.unpick(); }
+  /** The selected lines as they are in their files. */
+  source(): string {
+    const by = new Map<string, Line[]>(); for (const x of this.picked) { const k = x.run + ':' + x.call + ':' + x.file; by.set(k, [...(by.get(k) || []), x]); }
+    return [...by.values()].map((g) => { const raw = (viewer.review?.model(g[0].run) ?? viewer.M!).raw(g[0].file); return [...new Set(g.map((x) => x.L))].sort((a, b) => a - b).map((L) => raw[L - 1] ?? '').join('\n'); }).join('\n\n');
   }
   /** Selects lines with the keyboard: the one with the focus or the current one first, then up or down from there. */
   private byKey(d: number) {
@@ -118,7 +132,7 @@ class Chat {
     if (!d || !this.span) {
       const f = document.activeElement?.closest('[data-file]'), p = viewer.panel, pane = p && 'file' in p ? 'aside' : 'main', seen = [...document.querySelectorAll(pane + ' [data-file]')].filter((x) => { const y = x.getBoundingClientRect(); return y.top >= 48 && y.bottom <= innerHeight; });
       const el = f ?? seen.find((x) => (p && 'file' in p ? at(x).L === p.line : x.hasAttribute('data-mark') || (viewer.view === 'read' && at(x).call === viewer.act))) ?? seen[0]; if (!el) return;
-      this.span = { a: at(el), b: at(el), pane: el.closest('main, aside') };
+      this.anchor = spot(el); this.span = { a: at(el), b: at(el), pane: el.closest('main, aside') };
     } else {
       const { b } = this.span, M = viewer.review?.model(b.run) ?? viewer.M, f = b.call >= 0 ? M.fn(b.call) : { line: 1, end: M.raw(b.file).length }; this.span = { ...this.span, b: { ...b, L: Math.min(f.end, Math.max(f.line, b.L + d)) } };
     }
@@ -128,14 +142,14 @@ class Chat {
   }
   /** Single keys, before the viewer's own. */
   key(e: KeyboardEvent): boolean {
-    const el = e.target as HTMLElement | null; if (!this.on || viewer.palette || e.defaultPrevented || el?.closest?.('[role=dialog]:not([data-enlarged]),[role=menu],[role=listbox]')) return false;
+    const el = e.target as HTMLElement | null; if (viewer.palette || e.defaultPrevented || el?.closest?.('[role=dialog]:not([data-enlarged]),[role=menu],[role=listbox]')) return false;
     const use = (f: () => unknown) => { e.preventDefault(); void f(); return true; };
     if (e.key === 'Escape' && enlarge.el) return false; // that closes first
     if (e.key === 'Escape') return this.picked.length ? use(() => this.unpick()) : el?.closest?.('[data-chat]') ? use(() => this.hide()) : false;
     if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(el?.tagName || '') || el?.closest?.('[role=separator]')) return false;
     // The page's own keys would move what is behind the conversation.
     if (el?.closest?.('[data-chat]')) return e.key !== '/' && (enlarge.key(e), true);
-    if (e.key === 'c') return use(() => this.addHere());
+    if (e.key === 'c' && this.on) return use(() => this.addHere());
     if (e.key === 's') return use(() => this.byKey(0));
     if (this.span && e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) return use(() => this.byKey(e.key === 'ArrowDown' ? 1 : -1));
     return false;

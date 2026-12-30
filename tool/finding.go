@@ -178,7 +178,11 @@ func (f *Finding) words(fix bool) error {
 		}
 	}
 	for i, s := range f.Story {
-		if strings.ContainsFunc(s.Title, sly) || strings.ContainsFunc(s.Text+s.Why, slyInText) {
+		texts := s.Text + s.Why
+		for _, x := range s.texts() {
+			texts += *x
+		}
+		if strings.ContainsFunc(s.Title, sly) || strings.ContainsFunc(texts, slyInText) {
 			return fmt.Errorf("story[%d] has characters that can't be seen, write plain text", i)
 		}
 	}

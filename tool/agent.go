@@ -26,7 +26,7 @@ type Notes struct {
 	Story     []Step            `json:"story,omitempty"`
 }
 
-// Step is one page of the story: what to understand, and the lines that show it.
+// Step is one part of the story: what to understand, and the lines that show it.
 type Step struct {
 	Title    string `json:"title"`
 	Text     string `json:"text"`
@@ -35,12 +35,22 @@ type Step struct {
 	Show     []Show `json:"show"`
 }
 type Show struct {
-	In   string `json:"in,omitempty"` // after: the run with the fix, in a finding
+	In   string `json:"in,omitempty"`   // after: the run with the fix, in a finding
+	Text string `json:"text,omitempty"` // stands above the lines
 	Call int    `json:"call"`
 	From int    `json:"from"`
 	To   int    `json:"to"`
 	Mark []int  `json:"mark,omitempty"`
 }
+
+// texts are all words of a step that stand among its code.
+func (s *Step) texts() (out []*string) {
+	for i := range s.Show {
+		out = append(out, &s.Show[i].Text)
+	}
+	return
+}
+
 type Note struct {
 	ID       string `json:"id,omitempty"`
 	Call     int    `json:"call"`
@@ -1273,7 +1283,7 @@ func (t *Trace) checkStep(s *Step) error {
 	for _, x := range []struct {
 		name, text string
 		min, max   int
-	}{{"title", s.Title, 1, 60}, {"text", s.Text, 1, 700}, {"why", s.Why, 0, 400}} {
+	}{{"title", s.Title, 1, 60}, {"text", s.Text, 1, 1200}, {"why", s.Why, 0, 600}} {
 		if l := len([]rune(x.text)); l < x.min || l > x.max {
 			return fmt.Errorf("the %s has %d characters, it must have %d to %d", x.name, l, x.min, x.max)
 		}
@@ -1281,8 +1291,15 @@ func (t *Trace) checkStep(s *Step) error {
 	if len(s.Show) == 0 {
 		return fmt.Errorf("it shows no code")
 	}
-	src, lines := "", 0
-	for _, w := range s.Show {
+	src, lines, texts := "", 0, s.Text
+	for _, x := range s.texts() {
+		*x = strings.TrimSpace(*x)
+		texts += "\n" + *x
+	}
+	for i, w := range s.Show {
+		if l := len([]rune(w.Text)); l > 800 {
+			return fmt.Errorf("the text of show %d has %d characters, it must have at most 800", i+1, l)
+		}
 		t, err := t.in(w.In)
 		if err != nil {
 			return err
@@ -1310,7 +1327,7 @@ func (t *Trace) checkStep(s *Step) error {
 			return fmt.Errorf("evidence %d: %w", i+1, err)
 		}
 	}
-	return grounded(s.Text, s.Why, s.Evidence, src)
+	return grounded(texts, s.Why, s.Evidence, src)
 }
 
 // with is a run that knows the one with the fix, if there is one.
@@ -1567,6 +1584,11 @@ func listNotes(args []string) {
 	}
 	for i, s := range t.Notes.Story {
 		fmt.Printf("story %d, %s: %s\n", i+1, s.Title, oneLine(fill(Note{Text: s.Text, Evidence: s.Evidence})))
+		for _, w := range s.Show {
+			if w.Text != "" {
+				fmt.Printf("  at #%d, lines %d to %d: %s\n", w.Call, w.From, w.To, oneLine(fill(Note{Text: w.Text, Evidence: s.Evidence})))
+			}
+		}
 	}
 	for _, n := range t.Notes.List {
 		fmt.Printf("%s  #%d %s line %d  %s: %s\n", n.ID, n.Call, t.name(n.Call), n.Line, n.Kind, oneLine(fill(n)))

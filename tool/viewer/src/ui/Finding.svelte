@@ -46,7 +46,7 @@
 {/snippet}
 
 {#snippet next()}
-  <div class="flex shrink-0 justify-end border-t bg-bg py-2 pr-4 pl-8 max-[900px]:px-2"><button class="flex h-8 min-w-0 items-center gap-2 rounded-md px-3 text-[13px] font-medium pointer-coarse:h-10 bg-accent text-accent-ink hover:brightness-110" title="First step (right arrow)" onclick={() => desk.go({ view: 'story', step: 0 })}><span class="truncate">See how it happens: {f.story[0].title}</span><ArrowRight size={16} class="shrink-0" aria-hidden="true" /></button></div>
+  <div class="flex shrink-0 justify-end border-t bg-bg py-2 pr-4 pl-8 max-[900px]:px-2"><button class="flex h-8 shrink-0 items-center gap-2 rounded-md px-3 text-[13px] font-medium pointer-coarse:h-10 bg-accent text-accent-ink hover:brightness-110" title="{f.story[0].title} (right arrow)" onclick={() => desk.go({ view: 'story', step: 0 })}>See how it happens<ArrowRight size={16} class="shrink-0" aria-hidden="true" /></button></div>
 {/snippet}
 
 {#snippet value(name: string, v: string, cls: string, e?: Evidence, run: '' | 'after' = '')}
@@ -87,7 +87,7 @@
           {const mark = $derived(c.fix && !c.new ? l.op : '')}
           {#if l.gap}<div role="separator" aria-label="Lines left out" class="my-1.5 flex items-center gap-3 pl-6 text-mut"><span class="leading-none" aria-hidden="true">⋯</span><span class="h-px flex-1 bg-line"></span></div>{/if}
           <div data-file={known ? c.file : undefined} data-line={known ? l.n : undefined} data-run={known ? run : undefined} class="group/line relative flex {mark === '+' ? 'bg-accent/10' : mark === '-' ? 'bg-bad/10' : ''} {known && chat.marked(c.file, l.n, -1, l.M) ? 'bg-accent/25!' : ''}">
-            <span class="w-11 shrink-0 pr-2 text-right text-xs leading-6 text-mut tabular-nums select-none">{l.n}</span><span class="w-5 shrink-0 select-none {mark === '-' ? 'text-bad' : 'text-accent'}" aria-label={mark === '+' ? 'added' : mark === '-' ? 'removed' : undefined}>{mark}</span>
+            <span data-no={known ? '' : undefined} title={known ? 'Select this line. Drag, or hold shift and click another number, for more' : undefined} class="w-11 shrink-0 pr-2 text-right text-xs leading-6 text-mut tabular-nums select-none {known ? 'cursor-pointer hover:text-ink' : ''}">{l.n}</span><span class="w-5 shrink-0 select-none {mark === '-' ? 'text-bad' : 'text-accent'}" aria-label={mark === '+' ? 'added' : mark === '-' ? 'removed' : undefined}>{mark}</span>
             <div class="min-w-0 flex-1 pr-3 whitespace-pre-wrap wrap-anywhere"><Toks toks={l.toks} M={l.M} /></div>
             {#if l.t.trim()}<Add what={() => from.change(f, c, k)} name="line {l.n}" class="absolute top-0 right-1 bg-bg opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100" />{/if}
           </div>

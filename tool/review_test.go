@@ -140,7 +140,7 @@ func TestReviewPage(t *testing.T) {
 		"claim The order failed on the desks, but the two lamps reserved before it were gone: 3 of 5 were left.",
 		"test failed, then ended, but whether it passed isn't known",
 		"step stock-leak, story 3, before, orders.Service.Place\n  step stock-leak, story 4, after, orders.Service.Place\n",
-		"orders/leak_test.go is added, then added\n  orders/orders.go is the repository's, then fix\n  orders/orders.go there: 47=47 48=48 49=49 50~50 51=51 52~52 53=52 54=53 55=54\n  back stock-leak, finding 1, before",
+		"orders/leak_test.go is added, then added\n  orders/orders.go is the repository's, then fix\n  orders/orders.go there: 47=47 48=48 49=49 50~50 51=51 52~52 53=52 54=53 55=54\n  scrolled to stock-leak, story 1, before, orders.Service.Place\n  scrolled to stock-leak, story 4, after, orders.Service.Place\n  back stock-leak, finding 1, before",
 		"swapped stock-leak, read 1, after, orders.Service.Place -t 'my.json#stock-leak/after'\n  and back stock-leak, read 1, before, orders.Service.Place -t 'my.json#stock-leak'",
 		"calls stock-leak, calls 1, after, orders.Service.Place\n  fixed orders.Service.Place\n  escape the overview, after stock-leak\n  again stock-leak, calls 1, after,",
 		"] cancelled, finding 1", "[ stock-leak, finding 1, before, orders.Service.Place\n[ stock-leak",
@@ -406,6 +406,17 @@ func TestDiffers(t *testing.T) {
 	has(t, s, "6 in one way:\n    a\n    b\n    c\n    d\n    … 2 more\n  1 in another:\n    g\n", "Run it once more", "outline -mismatches -t 'x.json'")
 	has(t, printed(t, func() { c.differ("", true) }), "    d\n    e\n    f\n  1 in another:\n    g\n")
 	has(t, c.verdict(), "WARNING, 7 counts differ from cov: 6 in one way; 1 in another.")
+	for want, causes := range map[string][]Cause{
+		"vary": {{"in code that a separate goroutine" + byTiming, 5}, {onlyFirst, 2}},
+		"bad":  {{onlyFirst, 6}, {"only in the second of the two runs", 1}},
+	} {
+		if c.Causes = causes; c.said().Is != want {
+			t.Errorf("%v: %+v, not %s", causes, c.said(), want)
+		}
+	}
+	if c.Causes = []Cause{{onlyFirst, 6}}; c.said().Is != "bad" {
+		t.Error("a mismatch without a cause is explained")
+	}
 	c.Causes = nil
 	has(t, printed(t, func() { c.differ("", false) }), "7 for a reason that this recording doesn't tell")
 }

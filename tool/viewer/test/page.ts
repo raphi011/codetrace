@@ -1,4 +1,4 @@
-// Runs the viewer's logic on a trace and prints what the page says: node page.mjs trace.json [grow | places | chat | values | ID of a call to go to]
+// Runs the viewer's logic on a trace and prints what the page says: node page.mjs trace.json [grow | places | chat | values | calls | ID of a call to go to]
 import { arg, text } from './setup';
 import { edge, grow, joined, snippets, type Span } from '../src/lib/around';
 import type { Row } from '../src/lib/rows';
@@ -6,6 +6,7 @@ import type { Tok } from '../src/lib/tokens';
 import { cut, isError, tidy } from '../src/lib/values';
 import { viewer } from '../src/lib/viewer.svelte';
 import { commit, ended, tag, threw } from '../src/lib/words';
+import { calls } from './calls';
 import { talk } from './chat';
 import { places } from './places';
 import { tell } from './review';
@@ -30,6 +31,7 @@ function print(r: Row) {
 }
 
 if (arg === 'values') values(JSON.parse(text), say);
+else if (arg === 'calls') calls(say);
 else if (arg === 'shelf') listed(say);
 else if (arg === 'chat') await talk(say);
 else if (viewer.review) await tell(viewer.review, say);
@@ -52,7 +54,7 @@ else if (arg === 'grow') { // the story's first step: as told, with all the line
   viewer.view = 'read'; viewer.setup = true; viewer.open = Object.fromEntries(M.order.map((i) => [i, true]));
   if (arg) await viewer.go(+arg);
   const v = M.T.said, c = commit(M);
-  say([v.name, '-', v.tip, ...v.list, ...v.more].join(' ')); if (c) say(`commit ${c.id}${c.more} - ${c.tip}`);
+  say([v.name, '-', v.tip, ...v.list, ...v.more].join(' ')); if (c) say(`${c.text}. ${c.dirty}`);
   viewer.rows.forEach(print);
   for (const f of Object.keys(M.T.files)) M.code(f).forEach((l) => say(kinds(l)));
 }

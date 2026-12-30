@@ -13,12 +13,22 @@ export const tidy = (s: string) => outside(/^error\([\s\S]*\)$/.test(s) ? s.slic
 /** Counts whole characters, so none is cut in two. */
 export const cut = (s: string, n: number) => { if (s.length <= n) return s; const c = [...s.slice(0, 2 * n + 2)]; return c.length > n ? c.slice(0, n - 1).join('') + '…' : s; };
 export const isError = (v: string) => /^error\(/.test(v);
+const ids = /\b(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|[\da-f]{32,})\b/gi;
+/** Shortens UUIDs and hashes in the middle. Two that differ in these texts stay different, with a longer end or whole. */
+export function shortIds(texts: string[]): (s: string) => string {
+  const all = new Set(texts.flatMap((s) => s.match(ids) || [])), short = new Map<string, string>();
+  for (const end of [4, 8, 12]) {
+    const by = new Map<string, string[]>(); for (const id of all) if (!short.has(id)) { const s = id.slice(0, 8) + '…' + id.slice(-end); by.set(s, [...(by.get(s) || []), id]); }
+    for (const [s, l] of by) if (l.length === 1) short.set(l[0], s);
+  }
+  return (s) => s.replace(ids, (id) => short.get(id) ?? id);
+}
 /** A value that says nothing. */
 export const dull = (s: string) => s === '{…}' || s === 'func' || s === '{}';
 /** Splits a value into coloured bits. */
 export const bits = (s: string): Bit[] =>
-  String(s).split(/("(?:[^"\\]|\\.)*"?|\b[\da-f]{8}-[\da-f-]{27}|\b\d{4}-\d\d-\d\dT[\d:.]+|\b\d[\d.]*\b|[\p{L}\p{N}_$\]]+(?=: | = )|[\p{L}_$][\p{L}\p{N}_$]*)/u)
-    .map((t, i, all) => ({ t, c: i % 2 ? (t[0] === '"' ? 't-str' : /^[\da-f]{4,8}-\S{12}/.test(t) ? '' : /^\d/.test(t) ? 't-num' : constant(t) ? 't-const' : /^(?:: | = )/.test(all[i + 1] ?? '') ? 't-mut' : '') : '' }))
+  String(s).split(/("(?:[^"\\]|\\.)*"?|\b[\da-f]{8}-[\da-f-]{27}|\b[\da-fA-F]{8}…[\da-fA-F]{4,12}\b|\b\d{4}-\d\d-\d\dT[\d:.]+|\b\d[\d.]*\b|[\p{L}\p{N}_$\]]+(?=: | = )|[\p{L}_$][\p{L}\p{N}_$]*)/u)
+    .map((t, i, all) => ({ t, c: i % 2 ? (t[0] === '"' ? 't-str' : /^[\da-f]{4,8}-\S{12}|^[\da-f]{8}…/i.test(t) ? '' : /^\d/.test(t) ? 't-num' : constant(t) ? 't-const' : /^(?:: | = )/.test(all[i + 1] ?? '') ? 't-mut' : '') : '' }))
     .filter((x) => x.t);
 /** The value as words in a sentence: a string loses its quotes. */
 export const bare = (v: unknown) => { const s = tidy(String(v)); try { return s[0] === '"' ? String(JSON.parse(s)) : s; } catch { return s; } };

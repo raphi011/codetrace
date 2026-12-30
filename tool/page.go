@@ -44,7 +44,7 @@ type pageRun struct {
 
 // verdict is what an independent tool says of the recording, and what it can't say.
 type verdict struct {
-	Is    string   `json:"is"` // good, part, none or bad
+	Is    string   `json:"is"` // good, part, none, vary (differs, for a likely reason) or bad
 	Short string   `json:"short"`
 	Name  string   `json:"name"`
 	Tip   string   `json:"tip"`
@@ -171,7 +171,19 @@ func (c Check) said() verdict {
 		v.Is, v.List = "bad", short(c.Mismatches)
 		v.Short = count(n, one+" differs", many+" differ")
 		v.Name = fmt.Sprintf("%d of %d %s differ from %s", n, c.Blocks, many, c.Tool)
-		v.Tip = fmt.Sprintf("%d of %d code blocks don't %s:", n, c.Blocks, differs)
+		why := []string{}
+		for _, x := range c.Causes {
+			why = append(why, fmt.Sprintf("%d %s", x.N, x.Why))
+		}
+		v.Tip = fmt.Sprintf("%d of %d code blocks don't %s", n, c.Blocks, differs)
+		if len(why) > 0 {
+			v.Tip += ": " + strings.Join(why, "; ")
+		}
+		v.Tip += "."
+		if c.explained() {
+			v.Is, v.Name = "vary", fmt.Sprintf("%d of %d %s vary between the two runs", n, c.Blocks, many)
+			v.Tip = strings.Join(why, "; ") + ". That is a likely reason, not a proven one."
+		}
 		return v
 	}
 	done := "agrees with " + c.Tool

@@ -21,7 +21,7 @@
   const actions = $derived.by<Action[]>(() => {
     if (!viewer.palette) return []; const act = viewer.act, read = viewer.view === 'read', story = M.notes.story.length > 0;
     return ([
-      { name: 'Go to the story', icon: BookOpen, run: () => viewer.toStep(viewer.step), if: story && viewer.view !== 'story' },
+      { name: 'Go to the story', icon: BookOpen, run: () => viewer.toStory(), if: story && viewer.view !== 'story' },
       { name: 'Read the code', icon: Code, run: () => viewer.toRead(), if: !read },
       { name: 'Show the call tree', icon: ListTree, run: () => viewer.toCalls(), if: viewer.view !== 'calls' },
       { name: 'Back to where I was', key: 'b', icon: Undo2, run: () => nav.back(), if: nav.at > 0 },

@@ -24,7 +24,9 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 
 `codetrace outline` lists only the focus of a trace that has one; `outline -all` lists every call.
 
-If the notes have a story, the page opens on it: a guided tour in short steps, with the lines each one talks about beside it. Go on with the arrow keys, open any of the code in **Read**, and come back with **Back to story**. The links at the edges of a snippet show ten more lines above or below it. What isn't part of the call is marked as context. `codetrace guide` tells an agent how to write one.
+If the notes have a story, the page opens on it: a guided tour in one column, read from top to bottom, with the lines each step talks about below its words. Scroll, or go from step to step with the arrow keys, open any of the code in **Read**, and come back with **Story** to where you left it. The links at the edges of a snippet show ten more lines above or below it. What isn't part of the call is marked as context. `codetrace guide` tells an agent how to write one.
+
+The icon beside the title says how the recording was checked: grey when nothing differs, amber when all that differs has a likely reason, such as the timing of goroutines, and red when something has none. Hover it for the details and the commit.
 
 The page and `outline` name the commit that was checked out, and say when the traced directory had uncommitted changes, because then the commit alone isn't what ran.
 
@@ -52,7 +54,7 @@ A review holds your source, real values and the names of uncommitted files. Add 
     ln -s "$PWD/tool/skill" ~/.claude/skills/codetrace
 
 ## Reading the page
-Arguments and results are in the **Values** panel beside the code, which follows the call you are reading.
+The sidebar beside the code has a tab for each thing it can show, and they stay in reach when it's collapsed. **Values** has the arguments and results of the call you are reading, and follows it. **Code** is the file or definition you opened last, by a click on a name, or else the current function in its file. **Calls** lists all calls of the current function with what they were given and returned, and each leads to its place in **Read**. **Hidden** lists the functions to hide. A press on the open tab collapses the sidebar, and `v` shows or hides the values.
 
 The agent's notes also say which functions are noise, such as id parsing, and the page hides their calls. Hover a call and press **Hide**, or press `h`, to hide more; **Options** lists every function. A hidden call leaves a small link on its line. Your choices stay in the browser.
 
@@ -82,7 +84,7 @@ The first lists the recordings and reviews in this folder and four levels below,
 
 `-t FILE` opens one directly. The books button in the top bar leads to the list, and `Ctrl K` to the other recordings. The browser's back returns to where you were in each.
 
-Each page has a chat that asks Claude Code (`claude`), which has to be installed and logged in. Select code with the mouse, or with `s` and shift with the arrows, and press `c` to ask about it. Without a selection `c` takes the current call or step. Values, notes, rounds of a loop, functions and packages have a small button for the same. In a review so do a finding, what was measured, a change and each changed line, and the agent is told which words are the reviewer's. Places and calls in an answer lead to the code, and the browser's back returns to where you were, with the chat still open.
+Each page has a chat that asks Claude Code (`claude`), which has to be installed and logged in. Select lines by their numbers, with a click, a drag, or a click and another one with shift, or with `s` and shift with the arrows, and press `c` to ask about them. Without a selection `c` takes the current call or step. Values, notes, rounds of a loop, functions and packages have a small button for the same. In a review so do a finding, what was measured, a change and each changed line, and the agent is told which words are the reviewer's. Places and calls in an answer lead to the code, and the browser's back returns to where you were, with the chat still open.
 
 A question sends the call tree or the list of findings, what you added and what the agent reads to the agent's provider. Claude Code also sends your git user name, the branch, the status and the last commits. Nothing is sent before you ask. The agent can read secrets in the project, such as a `.env` file, even if you recorded with `-redact`. `.git` is closed to Claude Code and Antigravity, as it can hold passwords. A conversation is about one recording: it ends when you go to another one or reload the page, so open the other one in a new tab to keep it; the agents keep their own history on this machine.
 
@@ -93,7 +95,7 @@ Claude Code has three tools that read files in the traced folder, and codetrace'
 
 Agents may read the folder that was recorded, for each recording its own, and only if it is in the repository where you started the command, or in that folder if there is no repository. Others in the list can be read, but have no chat and no editors, and say why. For one of those, start the command in its project, or name the folder with `-t FILE -dir FOLDER`, also if the source has moved. Your home folder and `/` are refused. If files have changed since the recording, the chat names them and tells the agent. After a new recording, reload the page.
 
-The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The agents and all they started end with it, also when it is killed. On macOS a program that left the agent's process group stays, and on Windows an agent can. Its address holds a random key, so don't share it: whoever has it can ask the agent and open your editors. A page from `codetrace view` has no chat.
+The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The agents and all they started end with it, also when it is killed. On macOS a program that left the agent's process group stays, and on Windows an agent can. Its address holds a random key, so don't share it: whoever has it can ask the agent and open your editors. A page from `codetrace view` has no chat, but its lines can be selected and copied in the same way.
 
 ## Java and Kotlin
     codetrace record -run CheckoutTest.pays

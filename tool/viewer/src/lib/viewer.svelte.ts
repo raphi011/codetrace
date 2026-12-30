@@ -12,7 +12,9 @@ import { bare } from './values';
 export type View = 'finding' | 'story' | 'read' | 'calls';
 export type Theme = 'system' | 'light' | 'dark';
 /** What the side panel shows. With none open it follows the current call. */
-export type Panel = { file: string; line: number; sig?: string; def?: number } | { name: string; sig: string; url: string; def?: number } | { name: string; value: string; call?: number } | { name: string; text: string } | { hiding: true };
+export type Panel = { file: string; line: number; sig?: string; def?: number } | { name: string; sig: string; url: string; def?: number } | { name: string; value: string; call?: number } | { name: string; text: string } | { hiding: true } | { calls: true };
+/** The tabs of the sidebar. */
+export type Tab = 'values' | 'code' | 'calls' | 'hiding';
 export interface Part { t: string; v?: string; go?: () => void }
 /** The Read view registers itself here, so a jump can scroll it. */
 export interface Reader {
@@ -29,6 +31,8 @@ const UI = 'codetrace-ui';
 const load = (k: string) => { try { return JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch { return {}; } };
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* not kept then */ } };
 
+const tabOf = (p?: Panel): Tab | null => (!p || 'text' in p ? null : 'hiding' in p ? 'hiding' : 'calls' in p ? 'calls' : 'value' in p ? 'values' : 'code');
+
 /** The state of the page, and everything a reader can do to it. */
 export class Viewer {
   M = $state.raw<Model | null>(null);
@@ -37,12 +41,19 @@ export class Viewer {
   view = $state<View>('read');
   /** The current call, and the one picked in the call tree. */
   act = $state(0); sel = $state(-1);
-  step = $state(0); detour = $state(false);
+  step = $state(0);
+  /** Counts how often the story was sent to a step, also to the one it's at. */
+  told = $state(0);
   open = $state.raw<Record<number, boolean>>({}); folded = $state.raw<Record<string, boolean>>({}); iter = $state.raw<Record<string, number>>({});
   all = $state.raw<Record<string, boolean>>({}); unf = $state.raw<Record<string, boolean>>({}); shut = $state.raw<Record<number, boolean>>({});
   notes = $state(true); skip = $state(false); setup = $state(false); reveal = $state(false);
   hid = $state.raw<Record<string, boolean>>({}); peek = $state.raw<Record<number, boolean>>({});
-  panels = $state.raw<Panel[]>([]); vals = $state<boolean | null>(null);
+  private stack = $state.raw<Panel[]>([]);
+  /** The code that was opened last, for its tab. */
+  opened = $state.raw<Panel[]>([]);
+  get panels() { return this.stack; }
+  set panels(to: Panel[]) { this.stack = to; if (tabOf(to[to.length - 1]) === 'code') this.opened = to; }
+  vals = $state<boolean | null>(null);
   /** The row a jump went to, as in Row.at, for a moment. */
   flash = $state('');
   /** The call that was just expanded, for a moment: its rows slide in. */
@@ -64,6 +75,10 @@ export class Viewer {
   dark = $derived(this.theme === 'system' ? this.night : this.theme === 'dark');
   valsOn = $derived(this.view === 'read' && (this.vals ?? this.w >= 1000));
   panel = $derived<Panel | null>(this.panels[this.panels.length - 1] ?? null);
+  /** What the sidebar shows, or null when it's collapsed or shows something that has no tab. */
+  tab = $derived<Tab | null>(this.panel ? tabOf(this.panel) : this.valsOn ? 'values' : null);
+  /** The call that the sidebar is about when nothing was opened in it. */
+  about = $derived(this.view === 'calls' && this.sel >= 0 ? this.sel : this.act);
   /** For every call: whether it or a caller of it is hidden. */
   gone = $derived.by(() => { const g: boolean[] = [], M = this.M; M?.order.forEach((i) => { const u = M.T.nodes[i].up; g[i] = (u >= 0 && g[u]) || this.hidden(i); }); return g; });
   /** The calls that j and k step through. */
@@ -86,8 +101,8 @@ export class Viewer {
   /** Starts to read a trace, with nothing opened yet. */
   begin(M: Model) {
     const T = M.T; this.M = M;
-    this.open = {}; this.iter = {}; this.all = {}; this.unf = {}; this.shut = {}; this.folded = {}; this.panels = []; this.peek = {}; this.spot = null; this.hits = [];
-    this.q = ''; this.hit = -1; this.sel = -1; this.setup = false; this.reveal = false; this.detour = false; this.step = 0; this.hid = load('codetrace:' + T.title);
+    this.open = {}; this.iter = {}; this.all = {}; this.unf = {}; this.shut = {}; this.folded = {}; this.panels = []; this.opened = []; this.peek = {}; this.spot = null; this.hits = [];
+    this.q = ''; this.hit = -1; this.sel = -1; this.setup = false; this.reveal = false; this.step = 0; this.hid = load('codetrace:' + T.title);
     const first = M.notes.story[0]; this.view = first ? 'story' : 'read'; this.act = first ? first.show[0].call : M.main;
   }
   /** Keeps the theme, the editor and the sizes in this browser. */
@@ -97,7 +112,9 @@ export class Viewer {
 
   // ---- hiding
   /** Whether a call is one to hide, even while it's shown by `peek` or `reveal`. */
-  off(i: number) { const M = this.M!, name = M.full(i), u = this.hid[name]; return i !== M.main && (u !== undefined ? u : !M.keep[i] && M.hides.has(M.T.nodes[i].fn)); }
+  off(i: number, M = this.M!) { const name = M.full(i), u = this.hid[name]; return i !== M.main && (u !== undefined ? u : !M.keep[i] && M.hides.has(M.T.nodes[i].fn)); }
+  /** As `gone`, for any run of a finding. */
+  goneIn(M: Model): boolean[] { if (M === this.M) return this.gone; const g: boolean[] = []; for (const i of M.order) { const u = M.T.nodes[i].up; g[i] = (u >= 0 && g[u]) || (!this.reveal && this.off(i, M)); } return g; }
   hidden(i: number) { return !this.reveal && !this.peek[i] && this.off(i); }
   /** Changes what is hidden, and keeps the text that is on screen where it is. */
   private async veil(change: () => void, i?: number) {
@@ -149,7 +166,7 @@ export class Viewer {
   /** Opens a call in Read, with everything on the way to it, and scrolls to it or to one of its lines. */
   go(i: number, line?: number | 'ret') { return nav.visit(() => this.jump(i, line)); }
   private async jump(i: number, line?: number | 'ret') {
-    const M = this.M!, near = this.view === 'read'; if (this.view === 'story') this.detour = true;
+    const M = this.M!, near = this.view === 'read';
     this.reach(i); this.view = 'read'; this.spot = line ? { i, line } : null;
     const at = i + ':' + (line || 'head'); this.flash = at; this.after('flash', 1800, () => (this.flash = ''));
     await tick(); if (this.M === M) this.reader?.jump(at, i, near);
@@ -159,7 +176,7 @@ export class Viewer {
   /** Puts the current call, or the line that was jumped to, on the screen. */
   scroll() { this.reader?.jump(this.act + ':' + (this.jumped || 'head'), this.act, false); }
   /** What a return needs besides the address. */
-  kept() { return { iter: this.iter, peek: this.peek, detour: this.detour, open: this.open, all: this.all, unf: this.unf, shut: this.shut, vals: this.vals, setup: this.setup, skip: this.skip }; }
+  kept() { return { iter: this.iter, peek: this.peek, open: this.open, all: this.all, unf: this.unf, shut: this.shut, vals: this.vals, setup: this.setup, skip: this.skip }; }
   /** Shows a place from the address. What makes no sense in this trace becomes its first page. */
   recall(view: string, n: number, line: number | 'ret' | undefined, panels: string[], saved: (name: string) => unknown) {
     const M = this.M!, st = M.notes.story, was = saved('viewer') as ReturnType<Viewer['kept']> | undefined, call = n >= 0 && n < M.T.nodes.length; this.flash = ''; this.palette = false;
@@ -168,10 +185,10 @@ export class Viewer {
     if (was && ![this.open, this.all, this.unf, this.shut].some((o) => Object.keys(o).length)) { this.open = was.open; this.all = was.all; this.unf = was.unf; this.shut = was.shut; this.setup ||= was.setup; this.skip ||= was.skip; }
     if (view === 'read' && call) {
       if (was) this.peek = was.peek; this.reach(n); if (was) this.iter = was.iter;
-      this.view = 'read'; this.spot = line === 'ret' || (line && line <= M.raw(M.fn(n).file).length) ? { i: n, line } : null; this.detour = was?.detour ?? false;
+      this.view = 'read'; this.spot = line === 'ret' || (line && line <= M.raw(M.fn(n).file).length) ? { i: n, line } : null;
     } else if (view === 'calls' && call) { this.view = 'calls'; this.sel = this.act = n; }
     else if (view === 'story' && n > 0 && n <= st.length) this.tell(n - 1);
-    else if (this.review) { this.view = 'finding'; this.detour = false; }
+    else if (this.review) this.view = 'finding';
     else if (st.length) this.tell(0);
     else { this.view = 'read'; this.act = M.main; this.spot = null; }
     this.panels = (saved(PRIVATE) as Panel[] | undefined) ?? panels.map((s) => readPanel(M, s)).filter((p) => p !== null);
@@ -196,12 +213,14 @@ export class Viewer {
   move(d: number) { const l = this.line; if (l.length) return this.go(l[Math.min(l.length - 1, Math.max(0, l.indexOf(this.act) + d))]); }
   toRead() { return this.go(this.view === 'calls' && this.sel >= 0 ? this.sel : this.act); }
   toCalls() { nav.visit(() => { this.sel = this.act; this.view = 'calls'; this.panels = []; }); }
-  /** Picks a call in the call tree and shows its code beside it. */
-  look(i: number) { const f = this.M!.fn(i); nav.visit(() => { this.sel = i; this.panels = [{ file: f.file, line: f.line }]; }); }
+  /** Picks a call in the call tree and shows its code beside it, or keeps the list of calls there, which follows it. */
+  look(i: number) { const f = this.M!.fn(i); nav.visit(() => { this.sel = i; if (this.tab !== 'calls') this.panels = [{ file: f.file, line: f.line }]; }); }
   toStep(k: number) { nav.visit(() => this.tell(k)); }
-  /** Back to the story, where it was left. */
-  toStory() { const at = 'story.' + (this.step + 1); nav.returnTo((get, now) => get('at') === at && (now('finding') ? get('finding') === now('finding') : get('t') === now('t')), () => this.tell(this.step)); }
-  private tell(k: number) { const st = this.M!.notes.story; if (!st.length) return; k = Math.max(0, Math.min(st.length - 1, k)); this.review?.enter(st[k].show[0].in); this.step = k; this.act = st[this.step].show[0].call; this.panels = []; this.detour = false; this.view = 'story'; }
+  /** The reader scrolled to a step: it's the current one now, without a visit. */
+  see(k: number) { const s = this.M!.notes.story[k]; if (!s || k === this.step) return; this.review?.enter(s.show[0].in); this.step = k; this.act = s.show[0].call; }
+  /** Back to the story, where it was left. From within, to the start of the step. */
+  toStory() { if (this.view === 'story') return this.toStep(this.step); const at = 'story.' + (this.step + 1); nav.returnTo((get, now) => get('at') === at && (now('finding') ? get('finding') === now('finding') : get('t') === now('t')), () => this.tell(this.step)); }
+  private tell(k: number) { const st = this.M!.notes.story; if (!st.length) return; k = Math.max(0, Math.min(st.length - 1, k)); this.review?.enter(st[k].show[0].in); this.step = k; this.told++; this.act = st[this.step].show[0].call; this.panels = []; this.view = 'story'; }
 
   // ---- finding
   private hay: string[] = []; private hayOf: Model | null = null;
@@ -232,6 +251,21 @@ export class Viewer {
     if (this.panels.length) this.drop(); else this.vals = false;
     await tick(); if (!mine) return;
     if (to instanceof HTMLElement && to.isConnected && to !== document.body) to.focus({ preventScroll: true }); else this.reader?.focus?.();
+  }
+  /** Leaves only the tabs of the sidebar. */
+  collapse() { if (this.view === 'read') this.vals = false; return this.panelClose(); }
+  /** Shows a tab of the sidebar, or collapses it when it's the one that shows. */
+  toTab(t: Tab) {
+    if (this.tab === t) return this.collapse();
+    if (t === 'values') { this.vals = true; return this.drop(); }
+    nav.visit(() => {
+      if (!this.panels.length) this.opener = document.activeElement;
+      if (t === 'hiding') this.panels = [{ hiding: true }];
+      else if (t === 'calls') this.panels = [{ calls: true }];
+      else if (this.opened.length) this.panels = this.opened;
+      // Nobody opened this one, so the tab doesn't come back to it from another call.
+      else { const f = this.M!.fn(this.about); this.panels = [{ file: f.file, line: f.line }]; this.opened = []; }
+    });
   }
   flipVals() { this.vals = this.panels.length ? true : !this.valsOn; this.drop(); }
   /** `copied` holds the id for a moment, so the button can say so. */

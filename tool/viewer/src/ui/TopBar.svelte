@@ -11,9 +11,11 @@
   const M = $derived(viewer.M), mac = /Mac|iP/.test(navigator.platform);
   const calls = $derived(M ? M.T.nodes.filter((_, i) => viewer.setup || !M.setup[i]).length : 0);
   const check = $derived(M?.T.said), git = $derived(M && commit(M));
+  // Only what the reader has to know before trusting the page is in words. The rest is in the popup.
+  const short = $derived(check && viewer.w >= 900 && (check.is === 'bad' || check.is === 'none') ? check.short : '');
   const views = $derived<{ id: View; name: string; go: () => void }[]>([
     ...(viewer.review ? [{ id: 'finding' as const, name: 'Finding', go: () => viewer.review!.go({ view: 'finding' }) }] : []),
-    ...(M?.notes.story.length ? [{ id: 'story' as const, name: 'Story', go: () => viewer.toStep(viewer.step) }] : []),
+    ...(M?.notes.story.length ? [{ id: 'story' as const, name: 'Story', go: () => viewer.toStory() }] : []),
     { id: 'read', name: 'Read', go: () => viewer.toRead() }, { id: 'calls', name: viewer.small ? 'Calls' : 'Call tree', go: () => viewer.toCalls() },
   ]);
   const hits = $derived(viewer.hits.length > 0);
@@ -34,22 +36,24 @@
   {#if M && check}
     <div class="flex min-w-0 flex-1 items-center gap-3">
       {#if !(viewer.review && viewer.small)}<h1 class="min-w-0 truncate text-[15px] font-semibold tracking-tight" title={M.T.title}>{M.T.title}</h1>{/if}
-      {#if viewer.w >= 900}<span class="shrink-0 text-[13px] text-mut tabular-nums">{calls} {calls === 1 ? 'call' : 'calls'}</span>{/if}
       <Tooltip.Provider delayDuration={150}>
         <Tooltip.Root disableCloseOnTriggerClick>
-          <Tooltip.Trigger class="flex h-6 shrink-0 items-center gap-1.5 rounded-full px-1.5 text-xs font-medium {viewer.w >= 1200 ? 'pr-2.5 pl-2' : ''} {check.is === 'bad' ? 'bg-bad/10 text-bad' : 'bg-ink/6 text-mut'}" aria-label={check.name}>
-            {#if check.is === 'bad'}<TriangleAlert size={13} />{:else if check.is !== 'good'}<Minus size={13} strokeWidth={2.5} />{:else}<Check size={13} strokeWidth={2.5} />{/if}{#if viewer.w >= 1200}{check.short}{/if}
+          <Tooltip.Trigger class="flex h-7 shrink-0 items-center gap-1.5 rounded-md text-xs font-medium hover:bg-raised {short ? 'px-2' : 'w-7 justify-center'} {check.is === 'bad' ? 'bg-bad/10 text-bad' : check.is === 'vary' ? 'text-warn' : 'text-mut'}" aria-label="About this recording: {check.name}">
+            {#if check.is === 'bad' || check.is === 'vary'}<TriangleAlert size={14} aria-hidden="true" />{:else if check.is !== 'good'}<Minus size={14} strokeWidth={2.5} aria-hidden="true" />{:else}<Check size={14} strokeWidth={2.5} aria-hidden="true" />{/if}{short}
           </Tooltip.Trigger>
           <Tooltip.Portal>
             <Tooltip.Content side="bottom" align="start" sideOffset={8} collisionPadding={8} class="pop z-50 max-w-md rounded-lg border bg-bg px-3.5 py-2.5 text-[13px] leading-relaxed shadow-pop">
-              <p class="font-semibold {check.is === 'bad' ? 'text-bad' : ''}">{check.name}</p><p class="text-mut">{check.tip}</p>
+              <p class="font-semibold {check.is === 'bad' ? 'text-bad' : check.is === 'vary' ? 'text-warn' : ''}">{check.name}</p><p class="text-mut">{check.tip}</p>
               {#if check.list.length}<ul class="mt-1 font-mono text-xs leading-5">{#each check.list as x}<li class="wrap-anywhere">{x}</li>{/each}</ul>{/if}
               {#each check.more as x}<p class="mt-1 text-mut wrap-anywhere">{x}</p>{/each}
+              <div class="mt-2.5 border-t pt-2 text-mut">
+                <p>{calls} {calls === 1 ? 'call' : 'calls'}</p>
+                {#if git}<p class="wrap-anywhere">{git.text}</p>{#if git.dirty}<p class="text-warn">{git.dirty}</p>{/if}{/if}
+              </div>
             </Tooltip.Content>
           </Tooltip.Portal>
         </Tooltip.Root>
       </Tooltip.Provider>
-      {#if git && viewer.w >= 700}<span class="min-w-0 shrink-[99] truncate text-xs text-mut" title={git.tip}><span class="font-mono">{git.id}</span>{git.more}</span>{/if}
     </div>
 
     <div class="flex shrink-0 rounded-lg bg-raised p-0.5" role="group" aria-label="View">

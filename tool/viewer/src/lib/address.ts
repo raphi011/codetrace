@@ -19,6 +19,7 @@ const count = (s: string | undefined, end: number) => { const n = /^\d+$/.test(s
 /** '' for what has no address, such as a text to copy. */
 export function sayPanel(M: Model, p: Panel): string {
   if ('hiding' in p) return 'hiding';
+  if ('calls' in p) return 'calls';
   if ('text' in p) return '';
   if ('value' in p) {
     const n = p.call === undefined ? undefined : M.T.nodes[p.call]; if (!n) return '';
@@ -31,6 +32,7 @@ export function sayPanel(M: Model, p: Panel): string {
 export function readPanel(M: Model, s: string): Panel | null {
   const [kind, a, b, c] = s.split('.'), T = M.T;
   if (kind === 'hiding') return { hiding: true };
+  if (kind === 'calls') return { calls: true };
   if (kind === 'def') { const k = count(a, T.defs.length); return k < 0 ? null : defPanel(M, k); }
   if (kind === 'file') { const file = mark(M).files[count(a, Infinity)], line = file ? count(b, M.raw(file).length + 1) : -1; return line < 1 ? null : { file, line }; }
   if (kind === 'value') {

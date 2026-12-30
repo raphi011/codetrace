@@ -101,6 +101,9 @@
 }
 @media (prefers-reduced-motion: reduce) { [data-enlarged] { animation: none; } }
 
+/* Lines of code are selected by their numbers, see lib/chat.svelte.ts. */
+[data-file], .code { -webkit-user-select: none; user-select: none; }
+
 /* Source. See lib/tokens.ts for where the classes come from. */
 .t-key { color: var(--s-key); font-weight: 500; }
 .t-type { color: var(--s-type); }

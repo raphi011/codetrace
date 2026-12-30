@@ -48,9 +48,11 @@ export async function talk(say: (s: string) => void) {
 
   // Lines that were selected while the first of them scrolled away: rows leave the page, so what follows comes from the list.
   await viewer.go(M.main); const pane = { matches: (s: string) => s === 'main' }, rows = viewer.rows.flatMap((r) => (r.t === 'code' && !r.blank && !r.after ? [r] : []));
-  const el = (r: (typeof rows)[0]) => { const e = { dataset: { file: M.fn(r.i).file, line: '' + r.L, call: '' + r.i }, isConnected: false, closest: (s: string): unknown => (s === '[data-file]' ? e : s === 'main, aside' ? pane : null) }; return e; };
+  const el = (r: (typeof rows)[0], number = true) => { const e = { dataset: { file: M.fn(r.i).file, line: '' + r.L, call: '' + r.i }, isConnected: false, closest: (s: string): unknown => (s === '[data-file]' || (s === '[data-no]' && number) ? e : s === 'main, aside' ? pane : null) }; return e; };
   const [a, b] = [rows[1], rows[rows.length - 2]]; Object.assign(document, { elementFromPoint: () => el(b) });
-  chat.press({ target: el(a), clientY: 0 } as unknown as PointerEvent); chat.release({ clientX: 0, clientY: 900 } as unknown as PointerEvent);
+  const down = (r: (typeof rows)[0], shiftKey = false, number = true) => chat.press({ target: el(r, number), button: 0, shiftKey } as unknown as PointerEvent), up = () => chat.release({ clientX: 0, clientY: 900 } as unknown as PointerEvent), many = () => new Set(chat.picked.map((p) => p.call + ':' + p.L)).size;
+  down(a, false, false); up(); say(`dragged over code ${many()}`); down(b); up(); say(`a click ${many()}, ${chat.source() === M.raw(M.fn(b.i).file)[b.L - 1]}`); down(a, false, false); say(`a click beside it ${many()}`);
+  down(a); up(); const dragged = many(); down(a); chat.cancel(); say(`a scroll ${many()}`); Object.assign(document, { elementFromPoint: () => el(a) }); down(a); up(); say(`one ${many()}`); Object.assign(document, { elementFromPoint: () => el(b) }); down(b, true); up(); say(`with shift the same as dragged ${many() === dragged}`);
   const seen = new Set(rows.slice(1, -1).map((r) => r.i + ':' + r.L)); say(`selected all ${seen.size > 20 && [...seen].every((x) => chat.picked.some((p) => p.call + ':' + p.L === x))}, in ${from.code(chat.picked).length === new Set(rows.slice(1, -1).map((r) => r.i)).size ? 'one part a call' : 'other parts'}`);
 
   // Escape: a menu, what fills the window, the selection, then the chat.

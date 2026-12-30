@@ -150,6 +150,32 @@ func dataIn(t *testing.T, page string) string {
 	return string(b)
 }
 
+// Calls that were given and gave the same are one line in the list of a function's calls. Others never look the same.
+func TestCalled(t *testing.T) {
+	has(t, pageOf(t, json.RawMessage("[]"), nil, "calls"), `
+== same
+1,3: id = 01a2c5c9…9617 → true | id = 01a2c5c9-5130-74c9-8dab-bf79b4579617 → true
+2: id = 01a2c5c9…9617 → false | id = 01a2c5c9-5130-74c9-8dab-bf79b4579617 → false
+== ends alike
+1: id = 01a2c5c9-5130-74c9-8dab-bf79b4579617
+2: id = 01a2c5c9…0000 | id = 01a2c5c9-5130-74c9-8dab-bf79b4570000
+3: id = 01a2c5c9…00009617 | id = 01a2c5c9-5130-74c9-8dab-bf7900009617
+4: id = 01a2c5c9-5131-74c9-8dab-bf79b4579617
+== cut alike
+1: id = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx1"
+2: id = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx2"
+== tidied alike
+1: a.X{N: 1} | id = {N: 1}
+2: a.Y{N: 1} | id = {N: 1}
+== failed
+1,3: id = 1 → failed: "no"
+2: id = 1
+== of a.A: 0,2. Called 2 times in this trace.
+== of a.B: 1. Called 6 times in this trace, 5 only counted.
+== colours id[t-mut] = []01a2c5c9…9617[]
+`[1:])
+}
+
 // Every click has its address, back and forward lead through them, and an address that says nothing
 // about this trace is the first page.
 func TestPlaces(t *testing.T) {
@@ -169,6 +195,8 @@ start: #at=story.1 of 1, story 4 0
 step: #at=story.2 of 2, story 7 0
 read: #at=read.2.27 of 3, read 2 0
 to story: #at=story.2 of 3, story 7 0
+scrolled up: #at=story.2 of 3, story 4 0
+scrolled down: #at=story.2 of 3, story 7 0
 forward: #at=read.2.27 of 3, read 2 0
 panel: #at=read.2.27&panel=file.5.3 of 4, read 2 1
 definition: #at=read.2.27&panel=file.5.3_def.0 of 5, read 2 2
@@ -183,12 +211,28 @@ a later one: #at=read.8 of 5, read 8 0
 back over both: #at=read.2.27 of 5, read 2 0
 what has no address: #at=read.2.27 of 5, read 2 1
 #at=read.3.ret&panel=hiding&t: #at=read.3.ret&panel=hiding of 4, read 3 1
-#at=read.3&t=other: #at=story.1 of 5, story 4 0
-#at=read.999999&t: #at=story.1 of 6, story 4 0
-#at=story.77&t: #at=story.1 of 7, story 4 0
-#at=calls.4&panel=def.99999_file.0.999999_value.0.0.99_file.0.2&t: #at=calls.4&panel=file.0.2 of 8, calls 4 1
-#%E0%A4: #at=story.1 of 9, story 4 0
-#__proto__=1&at=constructor.1&t: #at=story.1 of 10, story 4 0
+#at=read.3&panel=calls&t: #at=read.3&panel=calls of 5, read 3 1
+#at=read.3&t=other: #at=story.1 of 6, story 4 0
+#at=read.999999&t: #at=story.1 of 7, story 4 0
+#at=story.77&t: #at=story.1 of 8, story 4 0
+#at=calls.4&panel=def.99999_file.0.999999_value.0.0.99_file.0.2&t: #at=calls.4&panel=file.0.2 of 9, calls 4 1
+#%E0%A4: #at=story.1 of 10, story 4 0
+#__proto__=1&at=constructor.1&t: #at=story.1 of 11, story 4 0
+sidebar: values
+values again: collapsed
+code of the call: code 26
+code again: collapsed
+code of another call: code 16
+collapsed: collapsed
+what was opened: code 16 3
+calls: calls calls
+calls of another: calls calls
+picked in the tree: calls calls
+hidden: hiding hiding
+values: values
+one value: values name
+closed: collapsed
+in the story: code 16 3
 `[1:], `
 link vscode://file/r%20x/a%20b/%C3%A9%25%3F%23.go:2:2
 windows vscode://file/C%3A/r/a.go:1:1

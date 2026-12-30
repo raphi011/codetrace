@@ -60,6 +60,7 @@ func (e *Ev) calm() {
 func (s *Step) calm() {
 	s.Title = oneLine(s.Title)
 	calmAll(calm, &s.Text, &s.Why)
+	calmAll(calm, s.texts()...)
 	for i := range s.Evidence {
 		s.Evidence[i].calm()
 	}

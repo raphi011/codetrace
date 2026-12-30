@@ -25,3 +25,6 @@ Read `tool/ADAPTERS.md` before you change anything about a language: it is the c
 
 ## The repository is public
 Use made-up names, paths and values in code, tests, examples and commits. Recordings of other projects stay out: they hold source and real values.
+
+## Worktrees
+Put them in `.worktrees/`, which git ignores: `git worktree add .worktrees/NAME -b NAME`. Remove one once its branch is in `main`.

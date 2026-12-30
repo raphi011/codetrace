@@ -853,9 +853,9 @@ func (t *Trace) compare(cov *Coverage) {
 		})
 		switch ran := slices.ContainsFunc(segs, func(s int) bool { return by[s] != nil || t.quiet[s] != 0 }); {
 		case tasks:
-			why = "in code that a separate " + t.Lang.Task + " ran too, whose timing can differ from run to run"
+			why = "in code that a separate " + t.Lang.Task + byTiming
 		case !ran:
-			why = "only in the first of the two runs, as for setup that is done once"
+			why = onlyFirst
 		case b.Hits == 0:
 			why = "only in the second of the two runs"
 		default:
@@ -907,6 +907,24 @@ func (t *Trace) unchecked(hits map[int]int, seen map[int]bool) {
 }
 
 func (c Check) checked() bool { return c.Tool != "" && c.Blocks > 0 }
+
+// What two runs of a sound recording can differ by. Other causes say only how they differ, not why.
+const (
+	byTiming  = " ran too, whose timing can differ from run to run"
+	onlyFirst = "only in the first of the two runs, as for setup that is done once"
+)
+
+// explained says whether all mismatches have a likely reason, which isn't a proven one.
+func (c Check) explained() bool {
+	n := 0
+	for _, x := range c.Causes {
+		if x.Why != onlyFirst && !strings.HasSuffix(x.Why, byTiming) {
+			return false
+		}
+		n += x.N
+	}
+	return n == len(c.Mismatches)
+}
 
 // differ prints the mismatches by what they have in common: some of them, or all.
 func (c Check) differ(path string, all bool) {

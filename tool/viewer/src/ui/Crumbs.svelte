@@ -1,10 +1,8 @@
 <script lang="ts">
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
-  import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
-  import Copy from '@lucide/svelte/icons/copy';
   import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
   import { chat } from '../lib/chat.svelte';
   import * as from from '../lib/context';
@@ -41,14 +39,8 @@
       {#if !on}<ChevronRight size={13} class="mx-0.5 shrink-0 text-mut" aria-hidden="true" />{/if}
     {/each}
   </div>
-  {#if viewer.detour}<button class="{button} bg-accent text-accent-ink hover:bg-accent/85" aria-label="Back to story" onclick={() => viewer.toStory()}>{bar < 560 ? 'Story' : 'Back to story'}</button>{/if}
-  <button class="{button} {viewer.valsOn ? 'bg-raised' : 'text-mut hover:text-ink'}" aria-pressed={viewer.valsOn} title="Show what the current call was given and returned (v)" onclick={() => viewer.flipVals()}>Values</button>
   {#if chat.on}
     <button class="{button} text-mut hover:text-ink" title="Ask about this call (c)" aria-label="Ask about this call" onclick={() => chat.add(from.call(viewer.act))}><MessageSquarePlus size={14} aria-hidden="true" />{bar < 560 ? '' : 'Ask'}</button>
-  {:else if !viewer.small}
-    <button class="{button} text-mut hover:text-ink" title="Copies a prompt for any coding agent: which call this is and how to look it up. Add your question" aria-label={viewer.copied === 'ask' ? 'Copied' : 'Copy as prompt'} onclick={() => viewer.ask()}>
-      {#if viewer.copied === 'ask'}<Check size={14} class="text-accent" />{bar < 760 ? '' : 'Copied'}{:else}<Copy size={14} />{bar < 760 ? '' : 'Copy as prompt'}{/if}
-    </button>
   {/if}
   {#if bar >= 480}<OpenIn file={M.fn(viewer.act).file} line={typeof viewer.jumped === 'number' ? viewer.jumped : M.fn(viewer.act).line} short={bar < 760} />{/if}
   <span class="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true"></span>

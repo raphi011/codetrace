@@ -48,7 +48,7 @@ export class Desk {
     this.pick(id, s.run); const f = this.finding; if (!f) return;
     v.step = Math.max(0, Math.min(f.story.length - 1, s.step));
     if (s.view === 'story') return v.toStep(v.step);
-    this.enter(s.run); v.panels = []; v.detour = false; v.view = s.view; if (s.view === 'calls') v.sel = v.act;
+    this.enter(s.run); v.panels = []; v.view = s.view; if (s.view === 'calls') v.sel = v.act;
   }
   /** Makes a finding the open one. One that isn't there is the overview. */
   private pick(id: string, run: Run = '') {
@@ -60,7 +60,7 @@ export class Desk {
   /** Reads on in another run, in the same view. Calls differ between runs, so what was opened doesn't come along. */
   enter(run: string = '') {
     const v = this.v, M = this.model(run); if (v.M === M) return;
-    const { view, step, detour } = v; v.begin(M); v.view = view; v.step = step; v.detour = detour; this.run = M === this.model() ? '' : 'after';
+    const { view, step } = v; v.begin(M); v.view = view; v.step = step; this.run = M === this.model() ? '' : 'after';
   }
   /** Shows the current call in the other run, or its main call if it's not in there. */
   swap(run: Run) { return nav.visit(() => this.turn(run)); }

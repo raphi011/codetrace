@@ -5,7 +5,7 @@ import { cut, tidy } from './values';
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 /** How a call failed, with what was thrown if that was recorded. */
-export const threw = (M: Model, i: number, max: number) => { const n = M.T.nodes[i]; return M.T.lang.panicked + (n.threw ? ': ' + cut(tidy(n.threw), max) : ''); };
+export const threw = (M: Model, i: number, max: number, f = (s: string) => s) => { const n = M.T.nodes[i]; return M.T.lang.panicked + (n.threw ? ': ' + cut(f(tidy(n.threw)), max) : ''); };
 export const failedAt = (M: Model, i: number) => `${cap(M.T.lang.panicked)} at line ${M.T.nodes[i].panic}`;
 /** What is special about a call, beside its name. */
 export function tag(M: Model, i: number, open: boolean): string {
@@ -20,7 +20,7 @@ export function ended(M: Model, i: number): string {
 }
 
 /** The commit that ran, and whether it is all that ran. */
-export function commit(M: Model): { id: string; more: string; tip: string } | null {
+export function commit(M: Model): { text: string; dirty: string } | null {
   const g = M.T.git; if (!g) return null;
-  return { id: g.commit.slice(0, 7), more: g.dirty ? ', with uncommitted changes' : '', tip: `Commit ${g.commit}${g.branch ? ' on ' + g.branch : ''}: ${g.subject}` + (g.dirty ? '. The traced directory had uncommitted changes, so the commit alone is not what ran' : '') };
+  return { text: `Commit ${g.commit.slice(0, 7)}${g.branch ? ' on ' + g.branch : ''}: ${g.subject}`, dirty: g.dirty ? 'The traced directory had uncommitted changes, so the commit alone is not what ran.' : '' };
 }

@@ -114,13 +114,18 @@ func TestStory(t *testing.T) {
 		change(&s)
 		return tr.checkStep(&s)
 	}
-	if err := step(func(*Step) {}); err != nil {
+	if err := step(func(s *Step) {
+		s.Show[0].Text = "Here {out} is made."
+	}); err != nil {
 		t.Error(err)
 	}
 	for what, change := range map[string]func(*Step){
 		"a wrong value":           func(s *Step) { s.Evidence[0].Value = "2" },
 		"a number from nowhere":   func(s *Step) { s.Text = "It took 98765 tries." },
 		"a hole without evidence": func(s *Step) { s.Why = "{gone}" },
+		"a number below the text": func(s *Step) { s.Show[0].Text = "It took 98765 tries." },
+		"a hole below the text":   func(s *Step) { s.Show[0].Text = "{gone}" },
+		"a long text in between":  func(s *Step) { s.Show[0].Text = strings.Repeat("a", 801) },
 		"no code":                 func(s *Step) { s.Show = nil },
 		"another function's line": func(s *Step) { s.Show[0].To = f.End + 1 },
 		"a mark outside":          func(s *Step) { s.Show[0].Mark[0] = f.End },

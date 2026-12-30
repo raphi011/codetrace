@@ -13,6 +13,7 @@
   import Overview from './ui/Overview.svelte';
   import Palette from './ui/Palette.svelte';
   import Pick from './ui/Pick.svelte';
+  import Rail from './ui/Rail.svelte';
   import Reader from './ui/Reader.svelte';
   import Resizer from './ui/Resizer.svelte';
   import { shelf } from './lib/shelf.svelte';
@@ -47,21 +48,28 @@
   {#if viewer.review}<FindingBar />{/if}
   <!-- What fails says so: a page that only stops looks frozen. -->
   <svelte:boundary>{#snippet failed(e, again)}<Broken {e} {again} />{/snippet}
-  {#if viewer.M}{#key viewer.M}
-    {#if viewer.view !== 'calls' && viewer.view !== 'finding' && viewer.layout.bars.length > 1}<Timeline />{/if}
+  {#if viewer.M}
+    <!-- A story goes on over both runs of its finding. All else begins anew with another run. -->
+    {#key viewer.M}{#if viewer.view !== 'calls' && viewer.view !== 'finding' && viewer.layout.bars.length > 1}<Timeline />{/if}{/key}
     <div class="relative flex min-h-0 flex-1">
+      {#if viewer.view === 'story'}{#key viewer.review?.finding ?? viewer.M}<Story />{/key}{:else}{#key viewer.M}
       {#if viewer.view === 'read' && viewer.w > 1000}
         <div class="relative shrink-0 border-r bg-surface" style:width="{outline}px"><Outline /><Resizer name="outline" size={outline} min={160} max={480} edge="right" label="Width of the call list" /></div>
       {/if}
-      {#if viewer.view === 'read'}<Reader />{:else if viewer.view === 'story'}<Story />{:else if viewer.view === 'finding'}<Finding />{:else}<CallTree />{/if}
+      {#if viewer.view === 'read'}<Reader />{:else if viewer.view === 'finding'}<Finding />{:else}<CallTree />{/if}
+      {/key}{/if}
+      {#key viewer.M}
       {#if aside && viewer.w >= 900}
-        <div class="relative shrink-0 border-l" style:width="{panel}px"><SidePanel /><Resizer name="panel" size={panel} min={280} max={Math.max(280, viewer.w - 640)} edge="left" label="Width of the panel" /></div>
+        <div class="relative shrink-0 border-l" style:width="{panel}px"><SidePanel /><Resizer name="panel" size={panel} min={280} max={Math.max(280, viewer.w - 676)} edge="left" label="Width of the panel" /></div>
       {:else if aside}
         <div class="absolute inset-x-0 bottom-0 z-20 h-3/5 border-t bg-bg shadow-pop"><SidePanel /></div>
       {/if}
+      {/key}
+      {#if viewer.w >= 900}<Rail flat={false} />{/if}
     </div>
-    <Palette />
-  {/key}{:else}
+    {#if viewer.w < 900}<Rail flat />{/if}
+    {#key viewer.M}<Palette />{/key}
+  {:else}
     <p class="m-auto max-w-md p-8 text-center text-mut">No trace is open. Record one with <code class="font-mono text-ink">codetrace record</code>, and <code class="font-mono text-ink">codetrace view</code> makes its page.</p>
   {/if}
   </svelte:boundary>
@@ -70,6 +78,6 @@
 {#if chat.on && chat.open}
   <div class={beside ? 'relative shrink-0 border-l' : 'absolute inset-0 z-30 bg-bg'} style:width={beside ? talk + 'px' : undefined}><Chat {beside} />{#if beside}<Resizer name="chat" size={talk} min={300} max={Math.max(300, inner - 560)} edge="left" label="Width of the chat" />{/if}</div>
 {/if}
-{#if chat.on}<Pick />{/if}
+{#if viewer.M || viewer.review}<Pick />{/if}
 <Licences />
 </div>

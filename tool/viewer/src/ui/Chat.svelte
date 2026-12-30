@@ -54,7 +54,7 @@
       <p class="leading-relaxed text-mut">None of the chosen agents was found on this machine. Install Claude Code, or choose another with <code class="font-mono text-ink">codetrace serve -agents</code>.</p>
     {:else if !chat.said.length}
       <div class="space-y-3 text-[13px] leading-relaxed text-mut">
-        <p>Select code, or use <span class="text-ink">Ask about</span> on a {viewer.review ? 'finding, call or value' : 'call, value, note or package'}, then ask your question. It runs {chat.who?.name} on this machine.</p>
+        <p>Select lines by their numbers, or use <span class="text-ink">Ask about</span> on a {viewer.review ? 'finding, call or value' : 'call, value, note or package'}, then ask your question. It runs {chat.who?.name} on this machine.</p>
         <p class={chat.who?.risky ? 'text-warn' : ''}>{chat.who?.limits}</p>
         <p>A question sends the {viewer.review ? 'list of findings' : 'call tree'}, what you added and what the agent reads in <span class="font-mono text-xs wrap-anywhere">{chat.root}</span> to the agent's provider. Nothing is sent before you ask.</p>
         <p>The agent can read secrets in that folder, such as a .env file, also when the trace leaves them out. It keeps the conversation in its own history on this machine.</p>

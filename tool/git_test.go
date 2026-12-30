@@ -82,7 +82,7 @@ func TestCommitShown(t *testing.T) {
 		t.Error("a commit from nowhere")
 	}
 	tr.Git = &Git{"0123456789abcdef", "topic", "Say hello", true}
-	has(t, page(t, tr), "commit 0123456, with uncommitted changes - Commit 0123456789abcdef on topic: Say hello. The traced directory had uncommitted changes")
+	has(t, page(t, tr), "Commit 0123456 on topic: Say hello. The traced directory had uncommitted changes")
 }
 
 // Snippets grow to the ends of their file and never show a line twice. What is around the

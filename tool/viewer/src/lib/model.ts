@@ -78,11 +78,11 @@ export class Model {
   failed(i: number) { const n = this.T.nodes[i]; return !!n.panic || n.out.some(isError); }
   risky(i: number) { return this.byCall[i].some((x) => x.kind === 'risk'); }
   chain(i: number) { const c: number[] = []; for (let u = i; u >= 0; u = this.T.nodes[u].up) c.unshift(u); return c; }
-  args(i: number, max: number) {
+  args(i: number, max: number, as = (s: string) => s) {
     const n = this.T.nodes[i], f = this.fn(i), recv = f.recv && n.in.length > 1;
-    return n.in.map((v, j) => [f.params[j], tidy(v)]).filter((x, j) => !dull(x[1]) && !(recv && j === 0)).map((x) => x[0] + ' = ' + cut(x[1], max)).join(', ');
+    return n.in.map((v, j) => [f.params[j], tidy(v)]).filter((x, j) => !dull(x[1]) && !(recv && j === 0)).map((x) => x[0] + ' = ' + cut(as(x[1]), max)).join(', ');
   }
-  outs(i: number, max: number) { return this.T.nodes[i].out.map((v) => cut(tidy(v), max)).join(', '); }
+  outs(i: number, max: number, as = (s: string) => s) { return this.T.nodes[i].out.map((v) => cut(as(tidy(v)), max)).join(', '); }
   raw(file: string) { let r = this.raws.get(file); if (!r) this.raws.set(file, (r = this.T.files[file].split('\n'))); return r; }
   code(file: string) { let c = this.codes.get(file); if (!c) this.codes.set(file, (c = tokenize(this.T, file))); return c; }
   /** How deep a line is indented. */

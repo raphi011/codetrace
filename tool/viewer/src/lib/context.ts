@@ -112,7 +112,7 @@ export function note(n: Note): Ctx {
 export function step(k: number): Ctx {
   const M = viewer.M!, s = M.notes.story[k];
   const by = viewer.review ? "in the reviewer's words, which are a claim" : 'by an earlier agent', of = (run?: string) => (viewer.review ? model(run || '') : M);
-  return made(M, 'step:' + k, `Step ${k + 1}: ${cut(s.title, 40)}`, () => viewer.toStep(k), () => [`Step ${k + 1} of the story, ${by}: ${s.title}`, viewer.words(s), ...(s.why ? ['Likely reason: ' + viewer.words({ text: s.why, evidence: s.evidence })] : []), ...s.show.map((w) => `${viewer.review ? `In the run ${w.in || 'before'}: ` : ''}${head(of(w.in), w.call)}\n${source(of(w.in), of(w.in).fn(w.call).file, span(w.from, w.to), w.call)}`)].join('\n\n'));
+  return made(M, 'step:' + k, `Step ${k + 1}: ${cut(s.title, 40)}`, () => viewer.toStep(k), () => [`Step ${k + 1} of the story, ${by}: ${s.title}`, viewer.words(s), ...(s.why ? ['Likely reason: ' + viewer.words({ text: s.why, evidence: s.evidence })] : []), ...s.show.map((w) => `${w.text ? viewer.words({ text: w.text, evidence: s.evidence }) + '\n\n' : ''}${viewer.review ? `In the run ${w.in || 'before'}: ` : ''}${head(of(w.in), w.call)}\n${source(of(w.in), of(w.in).fn(w.call).file, span(w.from, w.to), w.call)}`)].join('\n\n'));
 }
 const foreign = (M: Model, file: string, n: number[]) => { const is = viewer.review?.foreign(file, M, n[0], n[n.length - 1]); return is === 'added' ? ', a file that the reviewer added for the proof' : is === 'fix' ? ', with lines that the proposed fix changed' : ''; };
 

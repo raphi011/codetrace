@@ -38,7 +38,8 @@ export interface Call {
 export interface Rest { q: number; fn: number; line?: number; by: number; n: number }
 export interface Evidence { /** after: the run with the fix, in a finding */ in?: string; as?: string; check?: string; call: number; line?: number; name?: string; value?: string | number; fn?: string; round?: number }
 export interface Note { id?: string; call: number; line?: number; kind: 'fact' | 'why' | 'risk'; text: string; evidence?: Evidence[] }
-export interface Show { in?: string; call: number; from: number; to: number; mark?: number[] }
+/** Lines of a call. `text` stands above them. */
+export interface Show { in?: string; text?: string; call: number; from: number; to: number; mark?: number[] }
 export interface Step { title: string; text: string; why?: string; evidence?: Evidence[]; show: Show[] }
 export interface Notes { summary: Note | null; functions: Record<string, string>; list: Note[]; story: Step[] }
 /** How a kind of file is written, for its colours. Holes are code in a string, as in "${", "}". Without an end they hold one name. */
@@ -48,7 +49,7 @@ export interface Syntax {
 }
 export interface Lang { id: string; name: string; pkgSep: string; task: string; panicked: string; /** Its words for no value. */ nothing?: string[]; syntax: Record<string, Syntax> }
 /** What an independent tool says of the recording, and what it can't say. */
-export interface Verdict { is: 'good' | 'part' | 'none' | 'bad'; short: string; name: string; tip: string; list: string[]; more: string[] }
+export interface Verdict { is: 'good' | 'part' | 'none' | 'vary' | 'bad'; short: string; name: string; tip: string; list: string[]; more: string[] }
 export interface Trace {
   version: number; title: string; module: string; root: string; command: string; date: string; lang: Lang;
   /** The commit that was checked out. With `dirty` it isn't all that ran. */

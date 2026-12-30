@@ -855,6 +855,12 @@ asked /ask/I K H run "" session "s1" with 0: |||codetrace serve is no longer run
 /r/a.go has changed
 {"url":"/edit/I","key":"K","trace":"H","run":"","editor":"vim","file":"a.go","line":2,"col":3,"anyway":false}
 opened ""
+dragged over code 0
+a click 1, true
+a click beside it 0
+a scroll 0
+one 1
+with shift the same as dragged true
 selected all true, in one part a call
 in a menu true true
 enlarged 1 true true
