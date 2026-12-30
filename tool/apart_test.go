@@ -26,7 +26,10 @@ func apartJVM(t *testing.T, tool string) bool {
 	return beside(t, map[string]*chan struct{}{"mvn": &apartMaven, "gradle": &apartGradle}[tool])
 }
 
-var apartGo, apartMaven, apartGradle chan struct{} // how many run at once
+// apartDotnet is apart for tests that build with the .NET SDK, which takes several cores.
+func apartDotnet(t *testing.T) bool { return beside(t, &apartNet) }
+
+var apartGo, apartMaven, apartGradle, apartNet chan struct{} // how many run at once
 
 const apartEnv = "CODETRACE_TEST_APART" // where the processes keep what they share
 
@@ -40,6 +43,7 @@ func beside(t *testing.T, slots *chan struct{}) bool {
 		apartGo = make(chan struct{}, min(most, max(2, runtime.NumCPU()*3/4)))
 		builds := min(2, max(1, runtime.NumCPU()/4))
 		apartMaven, apartGradle = make(chan struct{}, builds), make(chan struct{}, builds)
+		apartNet = make(chan struct{}, min(3, max(1, runtime.NumCPU()/2)))
 	}
 	self, err := os.Executable()
 	must(err)

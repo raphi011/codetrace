@@ -82,6 +82,9 @@ func TestMain(m *testing.M) {
 	if ownDir != "" {
 		os.RemoveAll(ownDir)
 	}
+	if ownDir != "" {
+		os.RemoveAll(ownDir)
+	}
 	os.Exit(code)
 }
 

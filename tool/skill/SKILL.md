@@ -1,6 +1,6 @@
 ---
 name: codetrace
-description: Records what one test really did (every call, value, branch and error) and turns it into a page that explains the code, or into a code review whose findings were run and proven. Use when asked how code behaves or works end to end, to trace or explain a test or a request, to write a code story, or to review code with proof. Go, Java, Kotlin and Python, others through adapters.
+description: Records what one test really did (every call, value, branch and error) and turns it into a page that explains the code, or into a code review whose findings were run and proven. Use when asked how code behaves or works end to end, to trace or explain a test or a request, to write a code story, or to review code with proof. Go, Java, Kotlin, Python and C#, others through adapters.
 ---
 
 # codetrace

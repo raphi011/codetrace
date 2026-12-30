@@ -52,7 +52,7 @@ type said struct {
 	Output  string   `json:"output"`  // what else it printed, for the terminal
 }
 
-var adapters = []adapter{golang{}, jvm{}, python{}}
+var adapters = []adapter{golang{}, jvm{}, python{}, csharp{}}
 
 type Request struct {
 	Format  int      `json:"format"`

@@ -64,77 +64,91 @@ func TestRandomLoops(t *testing.T) {
 		if kotlin {
 			args = append(args, "-pkg", ":core")
 		}
-		tr := recorded(t, args...)
-		if len(tr.Check.Mismatches) > 0 {
-			t.Errorf("%s: %v", x.ext, few(tr.Check.Mismatches))
+		compareLoops(t, recorded(t, args...), want, x.ext)
+	}
+}
+
+// compareLoops tells where the recording differs from what the functions did here. A loop may be missing if the
+// recording says so, which has to be rare.
+func compareLoops(t *testing.T, tr *Trace, want map[string]*looped, ext string) {
+	t.Helper()
+	if len(tr.Check.Mismatches) > 0 {
+		t.Errorf("%s: %v", ext, few(tr.Check.Mismatches))
+	}
+	all, loops, bad, told := len(want), 0, 0, 0
+	for i, n := range tr.Nodes {
+		f := tr.Fns[n.Fn]
+		r := want[f.Name]
+		if r == nil {
+			continue
 		}
-		loops, bad := 0, 0
-		for i, n := range tr.Nodes {
-			f := tr.Fns[n.Fn]
-			r := want[f.Name]
-			if r == nil {
-				continue
-			}
-			delete(want, f.Name)
-			type at struct {
-				q int
-				s string
-			}
-			var got []at
-			known := map[int]bool{}
-			for _, l := range tr.Loops {
-				if l.Fn == n.Fn {
-					known[l.Line] = true
-					for _, q := range tr.rounds(i, l, n.From, n.To+1) {
-						got = append(got, at{q, fmt.Sprintf("round of %d", l.Line)})
-					}
+		delete(want, f.Name)
+		type at struct {
+			q int
+			s string
+		}
+		var got []at
+		known := map[int]bool{}
+		for _, l := range tr.Loops {
+			if l.Fn == n.Fn {
+				known[l.Line] = true
+				for _, q := range tr.rounds(i, l, n.From, n.To+1) {
+					got = append(got, at{q, fmt.Sprintf("round of %d", l.Line)})
 				}
 			}
-			for _, v := range n.Vals {
-				if v.N[0] == "x" {
-					got = append(got, at{v.Q, "x=" + v.V[0]})
-				}
+		}
+		for _, v := range n.Vals {
+			if v.N[0] == "x" {
+				got = append(got, at{v.Q, "x=" + v.V[0]})
 			}
-			slices.SortStableFunc(got, func(a, b at) int { return cmp.Compare(a.q, b.q) })
-			var have, should []string
-			for _, a := range got {
-				have = append(have, a.s)
-			}
-			for l, again := range r.loops {
-				loops++
-				if again && !known[l] {
-					have = append(have, fmt.Sprintf("the loop at line %d is missing", l))
-				}
-			}
-			for _, e := range r.log {
-				if p := strings.Fields(e); len(p) == 3 && p[0] != "round" { // a condition that never has another turn is no loop to the compiler
-					if k, _ := strconv.Atoi(p[1]); known[k] == (p[0] == "each") {
-						should = append(should, p[2])
-					}
+		}
+		slices.SortStableFunc(got, func(a, b at) int { return cmp.Compare(a.q, b.q) })
+		var have, should []string
+		for _, a := range got {
+			have = append(have, a.s)
+		}
+		for l, again := range r.loops {
+			loops++
+			if again && !known[l] {
+				at := fmt.Sprintf("the loop at %s:%d aren't recorded", f.File, l)
+				if slices.ContainsFunc(tr.Check.Notes, func(s string) bool { return strings.Contains(s, at) }) {
+					told++
 					continue
 				}
-				if l, ok := strings.CutPrefix(e, "round of "); ok {
-					if k, _ := strconv.Atoi(l); !known[k] {
-						continue
-					}
-				}
-				should = append(should, e)
-			}
-			if !slices.Equal(have, should) {
-				if bad++; bad <= 3 {
-					k := 0
-					for k < min(len(have), len(should)) && have[k] == should[k] {
-						k++
-					}
-					t.Errorf("%s%s: after %v recorded %v, not %v\n%s", f.Name, x.ext, have[max(0, k-4):k], have[k:min(len(have), k+4)], should[k:min(len(should), k+4)], numbered(tr, f))
-				}
+				have = append(have, fmt.Sprintf("the loop at line %d is missing", l))
 			}
 		}
-		if len(want) > 0 {
-			t.Errorf("%s: %d functions weren't recorded", x.ext, len(want))
+		for _, e := range r.log {
+			if p := strings.Fields(e); len(p) == 3 && p[0] != "round" { // a condition that never has another turn is no loop to the compiler
+				if k, _ := strconv.Atoi(p[1]); known[k] == (p[0] == "each") {
+					should = append(should, p[2])
+				}
+				continue
+			}
+			if l, ok := strings.CutPrefix(e, "round of "); ok {
+				if k, _ := strconv.Atoi(l); !known[k] {
+					continue
+				}
+			}
+			should = append(should, e)
 		}
-		t.Logf("%s: %d loops in %d functions, %d functions differ", x.ext, loops, files*25, bad)
+		if !slices.Equal(have, should) {
+			if bad++; bad <= 3 {
+				k := 0
+				for k < min(len(have), len(should)) && have[k] == should[k] {
+					k++
+				}
+				t.Errorf("%s%s: after %v recorded %v, not %v\n%s", f.Name, ext, have[max(0, k-4):k], have[k:min(len(have), k+4)], should[k:min(len(should), k+4)], numbered(tr, f))
+			}
+		}
 	}
+	if len(want) > 0 {
+		t.Errorf("%s: %d functions weren't recorded", ext, len(want))
+	}
+	if told > loops/100 {
+		t.Errorf("%s: %d of %d loops have no rounds, as the recording says", ext, told, loops)
+	}
+	t.Logf("%s: %d loops in %d functions, %d functions differ, %d loops without rounds, as the recording says", ext, loops, all, bad, told)
 }
 
 func numbered(tr *Trace, f Fn) string {
@@ -204,6 +218,7 @@ type action func(r *looped) exit
 type loopGen struct {
 	r      *rand.Rand
 	kotlin bool
+	csharp bool // no names for loops
 	b      strings.Builder
 	n, in  int
 	labels []int // the loops around, by line, from the outside in
@@ -283,7 +298,7 @@ func (g *loopGen) assign() action {
 func (g *loopGen) leave() (string, action) {
 	word, k := []string{"break", "continue"}[g.r.Intn(2)], len(g.labels)-1
 	s := word
-	if g.r.Intn(3) == 0 {
+	if g.r.Intn(3) == 0 && !g.csharp {
 		k = g.r.Intn(len(g.labels))
 		s += map[bool]string{true: "@", false: " "}[g.kotlin] + fmt.Sprintf("l%d", g.labels[k])
 	}
@@ -441,7 +456,7 @@ func (g *loopGen) try(depth int) (action, bool) {
 
 func (g *loopGen) loop(depth int) (action, bool) {
 	me := g.n + 1
-	if g.r.Intn(1+depth) > 0 || true { // every loop has a name, so that any can be left
+	if !g.csharp { // every loop has a name, so that any can be left
 		me++
 		g.line(map[bool]string{true: "l%d@", false: "l%d:"}[g.kotlin], me)
 	}

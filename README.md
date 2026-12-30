@@ -7,7 +7,7 @@ Records what one test really did, lets an agent explain it with checked notes, a
     codetrace annotate notes.json
     codetrace view
 
-Go, Java, Kotlin and Python are built in, and the build file tells the language. Another one needs an adapter, a program named `codetrace-lang-NAME` in your PATH, and `record -lang NAME`. [tool/ADAPTERS.md](tool/ADAPTERS.md) describes what it has to write, and `codetrace adapter test` checks that it does.
+Go, Java, Kotlin, Python and C# are built in, and the build file tells the language. Another one needs an adapter, a program named `codetrace-lang-NAME` in your PATH, and `record -lang NAME`. [tool/ADAPTERS.md](tool/ADAPTERS.md) describes what it has to write, and `codetrace adapter test` checks that it does.
 
 In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.gitignore`: they hold your source and real values.
 
@@ -135,6 +135,26 @@ The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The ag
 - `-redact` also hides what a function with a matching name returns, yields or raises, and what an `AssertionError` says, as pytest puts the compared values there. Of what such a function raised, or what it calls, only the type is shown, wherever it goes. The same value under another name stays.
 - In a review, an environment that leads to your repository, as after `pip install -e`, is led to the copy. If code still comes from the repository, the run is refused.
 
+## C#
+    codetrace record -run CartTests.Pays
+    codetrace record -pkg Shop.Tests@net8.0 -run CartTests
+
+It needs the .NET SDK 8 or later. xUnit, NUnit and MSTest work, under VSTest and Microsoft.Testing.Platform. `-run` takes `TestClass`, `TestClass.Method` or a method, all cases of a theory at once. `-pkg` names the test project by its name or path, and what follows an `@` picks one of its targets, or else it is the newest one with a runtime here. Without `-pkg` the project is the one whose source has the test. If no solution or project is in the folder or above it, `-lang csharp` says what it is. `Configuration=Release codetrace record …` records the optimized build.
+
+- The compiler of your own SDK builds the project a second time, from sources with calls to a small recorder in them. If a function doesn't compile with them, it gets fewer or none, and the page names it. Only fields are read, never a property with code, `ToString` or a sequence that nobody asked for yet. An assignment shows the value that was assigned. If a setter with code gets it, the page says `(assigned)`, and what is kept shows inside the setter. Fields that a deconstruction or `?.` assigns aren't shown.
+- What dotnet needs for a build and isn't on your machine yet, it fetches from the project's package sources, as your own `dotnet test` would. A line on the terminal says so before the first build. Like every dotnet command it may write to `~/.dotnet` and `~/.nuget`.
+- Both builds are in the user cache folder, with links to your project, which stays as it is. A second recording of the same project waits for the first. Builds of projects that nobody recorded for 30 days are removed, and so are all but the 20 latest. A build script that writes to a fixed path of its own is stopped with an error, or still writes there if MSBuild can't see it.
+- Coverlet (MIT) counts in the untouched run how often each statement ran, and the recording is compared with that. It is fetched once from nuget.org, or from the mirror in `CODETRACE_NUGET`. Without it nothing is checked. Of a `switch` expression, `? :` and the like it counts only the whole.
+- Generated code isn't recorded, such as that of a source generator, and neither are field initializers, nor code of a project in F# or Visual Basic, nor an assembly with interceptors.
+- An iterator is one call, from its first `MoveNext` to its end. LINQ calls its lambdas when somebody asks for the values, and there they are shown.
+- A filter (`catch … when`) runs before the `finally` of the calls that threw. What it calls is shown as work of its own, below the function with the `try` and after the call that threw. If the filter is a library's, it is shown under the call that threw.
+- Of code over several lines, the page knows for each line whether it ran, except where the compiled code can't tell it, as inside a query or a pattern. There it says so.
+- The program can notice some things: lambdas have other compiler-made names, the assembly has a few more compiler-made types, which a test that lists all types sees, `StackTrace` shows the recorder's lambdas before .NET 6 or C# 10, code runs slower, and an awaited struct is kept in an object.
+- A test that ends its process, by `Environment.Exit`, `Environment.FailFast` or endless recursion, is a failed one. The recording has what ran until then, and isn't checked against Coverlet.
+- NUnit makes the cases of all tests before it runs one. Of code that no chosen test called, only the first part is recorded, and the page says so.
+- The first 1000 calls of a function, the limit on size, `-redact` and slower threads are as with Java and Kotlin. What a function with a matching name returns and throws is hidden. A program doesn't know the names in a tuple type, so if one matches, that item is hidden in all tuples with as many items and the same type there.
+- After a change to `tool/csharp`, run `tool/csharp/build.sh`.
+
 ## Limits
 - Works on tests, not on a running server yet.
 - How sure a recording is depends on the coverage tool. Go's counts, another may only tell what ran, and without one nothing is checked. The page says which it was.
@@ -152,7 +172,7 @@ The server listens on 127.0.0.1 at a random port and stops with `Ctrl C`. The ag
 - The checker proves the values in a fact or a story, not the wording. Reasons and possible problems are the agent's opinion.
 - If a test behaves differently from run to run, the coverage comparison can report a mismatch.
 
-Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once, `testdata/toy` an adapter for a language that doesn't exist, `testdata/kit` what every adapter has to get right. The tests of `testdata/jvm-*` need JDK 21 with Maven and Gradle, those of `testdata/python-*` Python 3.12, with pytest in it or in the environment that `CODETRACE_PYTEST` names, and those of the page need Node and `pnpm install` in `tool/viewer`. They are skipped without.
+Tests: `cd tool && go test ./...`. `testdata/flow` holds what a recording got wrong once, `testdata/toy` an adapter for a language that doesn't exist, `testdata/kit` what every adapter has to get right. The tests of `testdata/jvm-*` need JDK 21 with Maven and Gradle, those of `testdata/python-*` Python 3.12, with pytest in it or in the environment that `CODETRACE_PYTEST` names, those of `testdata/csharp` the .NET SDK 10, and those of the page need Node and `pnpm install` in `tool/viewer`. They are skipped without.
 
 The viewer is a Svelte app in `tool/viewer`, built into the one file `dist/index.html`, which is checked in so that `go install` needs no Node. To work on it:
 

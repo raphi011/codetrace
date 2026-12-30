@@ -7,6 +7,7 @@ The test runs twice, once untouched under the language's coverage tool and once 
 | Go | `go.mod` | regexp, as in `go test -run` | `./api` |
 | Java, Kotlin | Gradle or Maven build file | `OrderTest`, `OrderTest.places`, or the method | `:module` for Gradle, `module` for Maven |
 | Python 3.12+ | `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini`, `tox.ini`, `requirements.txt` or `Pipfile` | `test_places`, `TestOrder.test_places`, `tests/test_order.py::test_places[two]` | `tests/api`, a file or a package |
+| C# | `.csproj`, `.sln`, `.slnx` or `global.json` | `OrderTests`, `OrderTests.Places`, or the method | the test project: its name or path, with a target as `Shop.Tests@net8.0` |
 | other | `-lang NAME` | as its adapter `codetrace-lang-NAME` takes it | as its adapter takes it |
 
 - **Large module:** `-focus api.server.Create` makes that call the main one, with what background work did meanwhile. It is a regexp on the names from `outline`, and the first call that matches is taken. `-skip 'testutil/|_mock\.go$'` leaves out files, such as test helpers: a regexp on paths from the module's root, with `/`.

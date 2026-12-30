@@ -1,0 +1,10 @@
+<Solution>
+  <Project Path="src/Shop/Shop.csproj" />
+  <Project Path="src/Till/Till.csproj" />
+  <Project Path="test/Shop.Tests/Shop.Tests.csproj" />
+  <Project Path="test/Shop.NUnit/Shop.NUnit.csproj" />
+  <Project Path="test/Shop.MSTest/Shop.MSTest.csproj" />
+  <Project Path="test/Shop.V3/Shop.V3.csproj" />
+  <Project Path="test/Traps/Traps.csproj" />
+  <Project Path="test/Kit/Kit.csproj" />
+</Solution>
