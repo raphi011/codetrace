@@ -28,6 +28,7 @@ type Language struct {
 	TestFiles  []string `json:"testFiles"`
 
 	plainEnv, toldEnv []string                             // names of variables that a proof gets, and those that the review tells of
+	flows             bool                                 // its adapter tells where values come from, see flow.go
 	setEnv            map[string]string                    // those that it needs when they aren't set
 	env               func(k, v string) (string, bool)     // what of a variable is passed on
 	settings          func(dir string) map[string]string   // what else decides how it builds

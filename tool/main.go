@@ -40,6 +40,8 @@ type Seg struct {
 	B  [2]int `json:"b"` // end, exclusive
 
 	Under *int `json:"under,omitempty"` // it can run without a start, if the segment with this index did. Then nothing tells
+
+	part bool // of an expression
 }
 type Loop struct {
 	Fn   int `json:"fn"`
@@ -65,6 +67,7 @@ type Node struct {
 	G       int      `json:"g"`
 	Line    int      `json:"line,omitempty"` // call site in the parent
 	Via     string   `json:"via,omitempty"`
+	Past    bool     `json:"past,omitempty"` // other code that isn't recorded is between its caller and it, such as a test's
 	Go      bool     `json:"go,omitempty"`
 	Bg      bool     `json:"bg,omitempty"`   // of a goroutine from before the focus, placed by time
 	Main    bool     `json:"main,omitempty"` // the focus
@@ -84,7 +87,6 @@ type Node struct {
 	saw  []sighting        // objects in its values, until their history is known
 	left map[int][]leaving // by when a segment started: how it was left early
 	made [][2]int          // where it made calls, and when
-	past bool              // code that isn't recorded is between its caller and it, and may have caught what it threw
 }
 
 // stop is when a call left a segment early, after which line, the line where it went on, or 0, or untold if nothing tells,
@@ -128,6 +130,7 @@ type Trace struct {
 	Fns     []Fn                `json:"fns"`
 	Segs    []Seg               `json:"segs"`
 	Loops   []Loop              `json:"loops"`
+	Flow    *Flow               `json:"flow,omitempty"` // if the adapter tells where values come from
 	Nodes   []Node              `json:"nodes"`
 	Rest    []Rest              `json:"rest,omitempty"`      // calls from outside that were counted, not recorded
 	Unknown []string            `json:"uncounted,omitempty"` // functions with calls that weren't even counted
@@ -342,6 +345,9 @@ func (k take) trace() (*Trace, error) {
 	}
 	t.verify(x.coverage)
 	t.trim()
+	if t.Flow != nil {
+		t.Flow.trim(t)
+	}
 	taken(t)
 	return t, nil
 }
@@ -380,6 +386,7 @@ For an agent that explains the trace:
   codetrace guide              what to do, from start to end
   codetrace outline            the call tree with IDs
   codetrace show ID...         one call: lines that ran, values, results
+  codetrace origin ID NAME     where a value came from: assignments, results and arguments, back to its inputs
   codetrace history [ID]       the objects that changed, or what is known of one from first to last
   codetrace annotate FILE      check notes and add the valid ones ("-" reads stdin)
   codetrace notes              list the notes in the trace
@@ -420,6 +427,8 @@ func main() {
 		show(a)
 	case "history":
 		history(a)
+	case "origin":
+		originCommand(a)
 	case "review":
 		review(a)
 	case "index":

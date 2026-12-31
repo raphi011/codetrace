@@ -37,9 +37,10 @@ type pageLoop struct {
 }
 type pageRun struct {
 	wireTrace
-	Same  []int   `json:"same"`  // calls that took the path of an earlier one
-	Hides []int   `json:"hides"` // functions that the notes hide
-	Said  verdict `json:"said"`
+	Same   []int       `json:"same"`  // calls that took the path of an earlier one
+	Hides  []int       `json:"hides"` // functions that the notes hide
+	Said   verdict     `json:"said"`
+	Origin *pageOrigin `json:"origin"`
 }
 
 // verdict is what an independent tool says of the recording, and what it can't say.
@@ -56,6 +57,7 @@ func dataOf(data any, edit *Editing) *pageData {
 	d, p := &pageData{}, &pool{}
 	add := func(t *Trace) int {
 		w := p.share(t)
+		w.Flow = nil // the page only gets what follows from it
 		for i := range w.Nodes {
 			w.Nodes[i].Stops = nil
 			for _, q := range slices.Sorted(maps.Keys(t.Nodes[i].left)) {
@@ -64,7 +66,7 @@ func dataOf(data any, edit *Editing) *pageData {
 				}
 			}
 		}
-		x := pageRun{wireTrace: w, Same: []int{}, Hides: []int{}, Said: t.Check.said()}
+		x := pageRun{wireTrace: w, Same: []int{}, Hides: []int{}, Said: t.Check.said(), Origin: t.pageOrigin(p)}
 		kids, _ := t.callTree()
 		first := map[int]bool{}
 		for i, path := range t.paths(kids) {

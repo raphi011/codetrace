@@ -1,3 +1,4 @@
+import { at as origin } from './origins';
 import type { Model } from './model';
 import { chars, type Tok } from './tokens';
 import type { Note, Rest } from './types';
@@ -18,7 +19,7 @@ export type Row = Base & (
   | { t: 'intro' }
   | { t: 'gap' }
   | { t: 'head'; open: boolean; note: string }
-  | { t: 'code'; L: number; /** The round that it's in. */ lo: number; hi: number; indent: number; blank: boolean; dim: boolean; after: boolean; toks: Tok[] | null; vals: [string, string][]; fold: Fold | null; hid: { name: string; calls: number[] }[] }
+  | { t: 'code'; L: number; /** The round that it's in. */ lo: number; hi: number; indent: number; blank: boolean; dim: boolean; after: boolean; toks: Tok[] | null; vals: [name: string, value: string, at?: string][]; fold: Fold | null; hid: { name: string; calls: number[] }[] }
   | { t: 'note'; note: Note }
   | { t: 'round'; L: number; lo: number; hi: number; n: number; of: number; vals: string; prev: Turn | null; next: Turn | null }
   | { t: 'more'; text: string; act: Act }
@@ -28,8 +29,20 @@ export type Row = Base & (
 export type RowOf<K extends Row['t']> = Extract<Row, { t: K }>;
 type Code = RowOf<'code'>;
 
-/** The key of the row that a jump looks for. A line can be there in several rounds of a loop, so `q` picks the one in which it ran then. */
-export const rowAt = (rows: Row[], at: string, q?: number) => (q === undefined ? undefined : rows.find((r) => r.t === 'code' && r.at === at && q >= r.lo && q < r.hi)?.key) ?? at;
+/**
+ * Where a jump leads: the row of a line of call i, or the heading of the call. A line in a loop can be there once for each round, and
+ * event q says which one is meant. The values in the head of a loop are on the heading of their round.
+ */
+export function rowFor(rows: Row[], i: number, line?: number | 'ret', q?: number): number {
+  const at = i + ':' + (line || 'head'), then = (r: { lo: number; hi: number }) => q !== undefined && r.lo <= q && q < r.hi;
+  const ways: ((r: Row) => boolean)[] = q === undefined || typeof line !== 'number' ? [] : [
+    (r) => r.t === 'round' && r.i === i && r.L === line && then(r),
+    (r) => r.t === 'code' && r.at === at && then(r),
+    (r) => r.t === 'round' && r.i === i && then(r), // the line is folded
+  ];
+  for (const w of ways) { const k = rows.findLastIndex(w); if (k >= 0) return k; } // the last is the innermost
+  const k = rows.findIndex((r) => r.at === at); return k >= 0 ? k : rows.findIndex((r) => r.at === i + ':head');
+}
 
 /** The main call as one text: each call's code sits where it was called, with only what ran. */
 export function build(s: Reading): Row[] {
@@ -56,10 +69,10 @@ export function build(s: Reading): Row[] {
     const raw = M.raw(f.file), base = M.indent(f.file, f.line) + 1, kids = M.kids[i], done = new Set<number>(), rest = n.rest || [], counted = new Set<Rest>();
     const status = (L: number, lo: number, hi: number) => M.status(i, L, lo, hi);
     const vals = (L: number, lo: number, hi: number) => {
-      const o: Record<string, string> = {}; for (const v of n.vals) if (v.line === L && v.q >= lo && v.q < hi) v.n.forEach((k, j) => { o[k] = v.v[j]; });
-      return Object.entries(o);
+      const o: Record<string, [string, string]> = {}; n.vals.forEach((v, x) => { if (v.line === L && v.q >= lo && v.q < hi) v.n.forEach((k, j) => { o[k] = [v.v[j], origin.set(i, x, j)]; }); });
+      return Object.entries(o).map(([k, [v, at]]): [string, string, string] => [k, v, at]);
     };
-    const telling = (vs: [string, string][]) => vs.filter((x) => !dull(tidy(x[1])));
+    const telling = (vs: [string, string, string][]) => vs.filter((x) => !dull(tidy(x[1])));
     const line = (L: number, o: Partial<Code> = {}): Code => push(rs, 'code', { at: i + ':' + L, L, lo: within[0], hi: within[1], indent: Math.max(0, M.indent(f.file, L) - base), blank: false, dim: false, after: false, toks: null, vals: [], fold: null, hid: [], ...o });
     const calls = (L: number, lo: number, hi: number) => {
       const all = kids.filter((k) => T.nodes[k].line === L && T.nodes[k].at >= lo && T.nodes[k].at < hi), at = all.filter((k) => !s.hidden(k)), host = rows[rows.length - 1]; all.forEach((k) => done.add(k));

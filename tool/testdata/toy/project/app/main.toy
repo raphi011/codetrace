@@ -13,7 +13,7 @@ fn main() {
 }
 
 async fn fetch(n) { # scenario: async want: under=main scenario: values want: calls=2; n=1; returns=11
-    let raw = await read(n) # want: raw=20 scenario: async want: waits
+    let raw = await read(n) # want: raw=20 scenario: origins want: comes=raw: 2, 10 scenario: async want: waits
     return raw + 1 # want: yes
 }
 

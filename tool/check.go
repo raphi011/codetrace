@@ -120,6 +120,11 @@ func (t *Trace) check(left *budget) error {
 	if err := t.code().check(); err != nil {
 		return err
 	}
+	if t.Flow != nil {
+		if err := t.Flow.check(t.code()); err != nil {
+			return err
+		}
+	}
 	if left != nil {
 		if err := t.fits(left); err != nil {
 			return err

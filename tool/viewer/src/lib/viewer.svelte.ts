@@ -5,20 +5,20 @@ import { enlarge } from './enlarge.svelte';
 import { nav, PRIVATE } from './history.svelte';
 import { Model } from './model';
 import { Desk } from './review.svelte';
-import { build, rowAt, type Act, type Row, type Turn } from './rows';
+import { build, rowFor, type Act, type Row, type Turn } from './rows';
 import type { Evidence } from './types';
 import { bare } from './values';
 
 export type View = 'finding' | 'story' | 'read' | 'calls';
 export type Theme = 'system' | 'light' | 'dark';
 /** What the side panel shows. With none open it follows the current call. */
-export type Panel = { file: string; line: number; sig?: string; def?: number } | { name: string; sig: string; url: string; def?: number } | { name: string; value: string; call?: number } | { name: string; text: string } | { hiding: true } | { calls: true } | { objects: true; object?: number };
+export type Panel = { file: string; line: number; sig?: string; def?: number } | { name: string; sig: string; url: string; def?: number } | { name: string; value: string; call?: number; at?: string } | { name: string; text: string } | { hiding: true } | { calls: true } | { objects: true; object?: number };
 /** The tabs of the sidebar. */
 export type Tab = 'values' | 'code' | 'calls' | 'hiding' | 'objects';
 export interface Part { t: string; v?: string; go?: () => void }
 /** The Read view registers itself here, so a jump can scroll it. */
 export interface Reader {
-  jump(at: string, i: number, near: boolean): void;
+  jump(row: string, near: boolean): void;
   /** What is on screen, and a way to put it back after the rows changed. */
   place(i?: number): Place; restore(p: Place): void;
   /** So that the scroll keys work. With a call, its heading or the link that stands for it when it's hidden. */
@@ -168,16 +168,17 @@ export class Viewer {
   private async jump(i: number, line?: number | 'ret', q?: number) {
     const M = this.M!, near = this.view === 'read';
     this.reach(i, typeof line === 'number' ? line : undefined, q); this.view = 'read'; this.spot = line ? { i, line, q } : null;
-    const at = rowAt(this.rows, i + ':' + (line || 'head'), q); this.flash = at; this.after('flash', 1800, () => (this.flash = ''));
-    await tick(); if (this.M === M) this.reader?.jump(at, i, near);
+    const to = this.rowKey(i, line, q); this.flash = to; this.after('flash', 1800, () => (this.flash = ''));
+    await tick(); if (this.M === M) this.reader?.jump(to, near);
   }
+  private rowKey(i: number, line?: number | 'ret', q?: number) { return this.rows[rowFor(this.rows, i, line, q)]?.key ?? ''; }
   /** The line of the current call that the last jump went to. */
   get jumped() { return this.spot?.i === this.act ? this.spot.line : undefined; }
   private get when() { return this.spot?.i === this.act ? this.spot.q : undefined; }
   /** The same for the address: a line, and when it ran if that matters. */
   get place() { return [this.jumped, this.when].filter(Boolean).join('.'); }
   /** Puts the current call, or the line that was jumped to, on the screen. */
-  scroll() { this.reader?.jump(rowAt(this.rows, this.act + ':' + (this.jumped || 'head'), this.when), this.act, false); }
+  scroll() { this.reader?.jump(this.rowKey(this.act, this.jumped, this.when), false); }
   /** What a return needs besides the address. */
   kept() { return { iter: this.iter, peek: this.peek, open: this.open, all: this.all, unf: this.unf, shut: this.shut, vals: this.vals, setup: this.setup, skip: this.skip }; }
   /** Shows a place from the address. What makes no sense in this trace becomes its first page. */
@@ -200,15 +201,15 @@ export class Viewer {
   private reach(i: number, line?: number, q?: number) {
     const M = this.M!, T = M.T, open = { ...this.open }, all = { ...this.all }, iter = { ...this.iter }, peek = { ...this.peek };
     for (const u of M.chain(i)) { if (!this.isOpen(u)) open[u] = true; if (this.off(u)) peek[u] = true; }
-    // Turn every loop on the way to the round that holds this call.
-    const turn = (c: number, line: number, at: number) => {
-      const p = T.nodes[c]; let lo = p.from, hi = p.to + 1;
-      for (const l of T.loops.filter((x) => x.fn === p.fn && line > x.body && line <= x.end).sort((a, b) => a.line - b.line)) {
-        const h = p.segs.filter((x) => x[0] === l.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]); let k = 0; while (k + 1 < h.length && h[k + 1] <= at) k++;
-        if (!h.length) break; const key = c + ':' + l.line + ':' + lo; if ((iter[key] || 0) !== k) iter[key] = k; lo = h[k]; hi = h[k + 1] ?? hi;
+    // Turn every loop on the way to the round that holds this call, or in it event q of a line of its own.
+    const turn = (up: number, line: number, q: number, head = 1) => { // with a head of 0 also when the line is that of the loop itself
+      const p = T.nodes[up]; let lo = p.from, hi = p.to + 1;
+      for (const l of T.loops.filter((x) => x.fn === p.fn && line >= (head ? x.body + 1 : x.line) && line <= x.end).sort((a, b) => a.line - b.line)) {
+        const h = p.segs.filter((x) => x[0] === l.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]); let k = 0; while (k + 1 < h.length && h[k + 1] <= q) k++;
+        if (!h.length) break; const key = up + ':' + l.line + ':' + lo; if ((iter[key] || 0) !== k) iter[key] = k; lo = h[k]; hi = h[k + 1] ?? hi;
       }
     };
-    if (line && q !== undefined) turn(i, line, q);
+    if (line && q !== undefined) turn(i, line, q, 0);
     for (let u = i; T.nodes[u].up >= 0; u = T.nodes[u].up) {
       const n = T.nodes[u]; if (this.M!.kids[n.up].filter((k) => T.nodes[k].line === n.line).length > 5) all[n.up + ':' + n.line] = true;
       turn(n.up, n.line!, n.at);

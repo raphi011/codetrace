@@ -254,6 +254,7 @@ type Program struct {
 	Fns     []Fn                `json:"fns"`
 	Segs    []Seg               `json:"segs"`
 	Loops   []Loop              `json:"loops"`
+	Flow    *Flow               `json:"flow,omitempty"`    // where values come from, if the adapter tells
 	Notes   []string            `json:"notes,omitempty"`   // what else a reader should know, in sentences
 	Objects bool                `json:"objects,omitempty"` // values have the numbers of their objects
 
@@ -573,7 +574,11 @@ func (p *Program) check() error {
 			return fmt.Errorf("fns[%d] %s: %q isn't in files", i, f.Name, f.File)
 		}
 	}
-	return code{p.Files, p.Refs, p.Defs, p.Fns, p.Segs, p.Loops}.check()
+	c := code{p.Files, p.Refs, p.Defs, p.Fns, p.Segs, p.Loops}
+	if err := c.check(); err != nil || p.Flow == nil {
+		return err
+	}
+	return p.Flow.check(c)
 }
 
 var errNothing = errors.New("nothing was recorded: does -run match a test, and does it reach code in this module?")

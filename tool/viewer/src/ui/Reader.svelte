@@ -24,19 +24,19 @@
   const keys = new Set(['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' ']);
 
   const top = (k: number) => list!.getItemOffset(k);
-  const find = (at: string, i: number) => { const k = viewer.rows.findIndex((r) => r.key === at || r.at === at); return k >= 0 ? k : viewer.rows.findIndex((r) => r.at === i + ':head'); };
+  const find = (key: string) => viewer.rows.findIndex((r) => r.key === key);
   onMount(() => {
     const me: Reader = {
-      jump(at, i, near) {
-        const k = find(at, i); if (k < 0 || !list) return;
+      jump(key, near) {
+        const k = find(key); if (k < 0 || !list) return;
         mine = false; if (box.contains(document.activeElement)) me.focus!(); // the pressed button may scroll away
-        const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, offset = at.endsWith(':head') ? -6 : -90, smooth = near && !calm && Math.abs(top(k) + offset - list.getScrollOffset()) < 1600;
+        const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, offset = key.endsWith(':head') ? -6 : -90, smooth = near && !calm && Math.abs(top(k) + offset - list.getScrollOffset()) < 1600;
         list.scrollToIndex(k, { align: 'start', offset, smooth });
         if (!smooth && !calm) box.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' });
       },
       place(i) {
         if (!list) return [];
-        const y = list.getScrollOffset(), rows = viewer.rows, was = i === undefined ? -1 : find(i + ':head', i), seen: Place = [];
+        const y = list.getScrollOffset(), rows = viewer.rows, was = i === undefined ? -1 : find(i + ':head'), seen: Place = [];
         // The row itself may go away, so remember those above it, too.
         for (let k = was >= 0 && top(was) >= y ? was : list.findItemIndex(y); k >= 0; k--) if (rows[k]) seen.push([rows[k].key, top(k) - y]);
         return seen;

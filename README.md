@@ -18,6 +18,7 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 | `serve` | all recordings and reviews of a folder as a list, each with a chat, see below |
 | `outline`, `show ID` | the trace as text, for an agent or the terminal |
 | `history`, `history ID` | the objects that changed, and what happened to one of them, see below |
+| `origin ID NAME` | where a value came from, back to its inputs, see below |
 | `annotate FILE` | checks notes against the recording and adds the valid ones |
 | `notes` | lists the notes, `annotate -drop ID` removes one |
 | `guide` | the skill for agents, `guide notes` one part of it |
@@ -130,6 +131,10 @@ The page has the stops with what each teaches, what to know before it and why it
     ln -s "$PWD/tool/skill" ~/.claude/skills/codetrace
 
 ## Reading the page
+**Where did this value come from?** Press a value in **Values** or beside a line, and the panel shows the way back: which assignment, which call's result, which argument of which caller, down to a literal or to what came from outside, such as the test. Each step leads to its line, in the round of its loop. Where several went into a value, as in a sum, all are shown. `codetrace origin 12 order.Total` tells the same in the terminal, and `-line` and `-round` pick one of several values.
+
+It is worked out from the source and the calls that were recorded, never from values that look alike. Where that isn't enough, it says "unknown" and why: a write through a pointer that could have been to another place, a call that was only counted, code that isn't recorded and could have changed it, another goroutine, a channel, an element of an array. A place with an equal value is then at most named as "same value, not proven". The conditions that led to a line aren't part of the way. This is only there for Go so far, and for recordings made since it exists.
+
 The sidebar beside the code has a tab for each thing it can show, and they stay in reach when it's collapsed. **Values** has the arguments and results of the call you are reading, and follows it. **Code** is the file or definition you opened last, by a click on a name, or else the current function in its file. **Calls** lists all calls of the current function with what they were given and returned, and each leads to its place in **Read**. **Objects** follows one object through the run, see below. **Hidden** lists the functions to hide. A press on the open tab collapses the sidebar, and `v` shows or hides the values.
 
 The agent's notes also say which functions are noise, such as id parsing, and the page hides their calls. Hover a call and press **Hide**, or press `h`, to hide more; **Options** lists every function. A hidden call leaves a small link on its line. Your choices stay in the browser.

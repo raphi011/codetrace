@@ -1,4 +1,4 @@
-// Runs the viewer's logic on a trace and prints what the page says: node page.mjs trace.json [atlas | grow | places | objects | chat | values | calls | ID of a call to go to]
+// Runs the viewer's logic on a trace and prints what the page says: node page.mjs trace.json [atlas | grow | places | objects | origins | chat | values | calls | ID of a call to go to]
 import { arg, text } from './setup';
 import { edge, grow, joined, snippets, type Span } from '../src/lib/around';
 import type { Row } from '../src/lib/rows';
@@ -13,6 +13,7 @@ import { calls } from './calls';
 import { talk } from './chat';
 import { objects } from './objects';
 import { walk } from './path';
+import { origins } from './origins';
 import { places } from './places';
 import { tell } from './review';
 import { listed } from './shelf';
@@ -46,6 +47,7 @@ else if (arg === 'chat') await talk(say);
 else if (viewer.review) await tell(viewer.review, say);
 else if (arg === 'objects') await objects(say);
 else if (arg === 'places') await places(say);
+else if (arg === 'origins') await origins(say);
 else if (arg === 'grow') { // the story's first step: as told, with all the lines around, and as told again
   const show = M.notes.story[0].show, told = show.map((w): Span => [w.from, w.to]); let spans = [...told];
   const all = () => {

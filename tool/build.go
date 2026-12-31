@@ -43,7 +43,7 @@ type builder struct {
 type spawn struct{ node, line, q int }
 
 func build(p *Program, es []event, hide *regexp.Regexp) (*Trace, error) {
-	b := &builder{&Trace{Module: p.Module, Command: p.Command, Lang: p.Lang, Files: p.Files, Refs: p.Refs, Defs: p.Defs, Fns: p.Fns, Segs: p.Segs, Loops: p.Loops, Nodes: []Node{}, quiet: map[int]int{}, jumps: map[int][]int{}},
+	b := &builder{&Trace{Module: p.Module, Command: p.Command, Lang: p.Lang, Files: p.Files, Refs: p.Refs, Defs: p.Defs, Fns: p.Fns, Segs: p.Segs, Loops: p.Loops, Flow: p.Flow, Nodes: []Node{}, quiet: map[int]int{}, jumps: map[int][]int{}},
 		p, hide, map[int][]int{}, map[int]spawn{}, map[int]int{}, map[string]int{}, map[int][]event{}, map[string][]int{}, map[int][2]int{}, map[int]int{}, nil, map[int]bool{}, map[string]bool{}, map[string]*seenIn{}, nil}
 	for _, e := range es {
 		if e.K == "s" || e.K == "g" {
@@ -222,7 +222,7 @@ func (b *builder) take(e event) error {
 			n.Up, n.Line, n.At, n.Go, n.Via = g.node, g.line, g.q, true, ""
 		} else if top >= 0 {
 			n.Line = site(e.CS, b.Fns[b.Nodes[top].Fn])
-			n.past = e.Via != "" || len(e.CS) > 0 && site(e.CS[:1], b.Fns[b.Nodes[top].Fn]) == 0
+			n.Past = e.Via == "" && len(e.CS) > 0 && site(e.CS[:1], b.Fns[b.Nodes[top].Fn]) == 0
 		}
 		b.open[e.G] = append(s, len(b.Nodes))
 		b.Nodes = append(b.Nodes, n)
@@ -595,7 +595,7 @@ func (t *Trace) leave() {
 		if n.Up >= 0 {
 			up := &t.Nodes[n.Up]
 			up.made = append(up.made, [2]int{n.Line, n.At})
-			if t.jumps != nil && n.Panic > 0 && !n.Go && !t.Fns[n.Fn].Defer && !n.past && n.Waits == nil && up.Waits == nil { // it can't just have gone on
+			if t.jumps != nil && n.Panic > 0 && !n.Go && !t.Fns[n.Fn].Defer && n.Via == "" && !n.Past && n.Waits == nil && up.Waits == nil { // it can't just have gone on
 				k, _ := slices.BinarySearchFunc(up.Segs, n.To, func(s [2]int, q int) int { return s[1] - q })
 				next := up.To
 				if k < len(up.Segs) {

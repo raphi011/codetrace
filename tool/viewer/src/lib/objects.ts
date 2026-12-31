@@ -75,3 +75,10 @@ export function objectsIn(M: Model, call: number): { o: Thing; as: string[] }[] 
   }
   return by.get(call) || [];
 }
+
+/** The object that a call was given or returned as a whole, by its place as in origins.ts. A variable's isn't known by its name. */
+export function objectAt(M: Model, at: string): Thing | undefined {
+  const [, call, how, j] = /^(\d+)\.([io])(\d+)$/.exec(at) || []; if (!call || (how === 'o' && M.T.nodes[+call].out.length > 1)) return;
+  const name = how === 'o' ? 'return' : M.fn(+call).params[+j], is = M.T.objects?.list.filter((o) => o.entries.some((e) => e.call === +call && e.how === (how === 'o' ? 'out' : 'in') && e.name === name)) || [];
+  return is.length === 1 ? is[0] : undefined;
+}

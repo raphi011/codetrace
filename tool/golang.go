@@ -44,6 +44,7 @@ var goLanguage = Language{
 		Strings:  []Quote{{Open: "\"", Close: "\"", Escape: true}, {Open: "`", Close: "`", Lines: true}, {Open: "'", Close: "'", Escape: true, Char: true}},
 	}}},
 	Detect:     []string{"go.mod"},
+	flows:      true,
 	BuildFiles: []string{"go\\.(mod|sum|work|work\\.sum)", "vendor/.*", "[^/]*\\.syso"}, // the linker takes those along
 	TestFiles:  []string{"testdata/.*", "[^/]*_test\\.go"},
 
@@ -265,13 +266,14 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 	t := &Program{Files: map[string]string{}, Refs: map[string][][4]int{}}
 	m := &goModule{Program: t, claims: map[string]string{}}
 	ov, root := map[string]string{}, ""
-	defs := map[types.Object]int{}
+	defs, recorded := map[types.Object]int{}, map[*ast.File]string{}
 	spans := bytes.NewBufferString("\nvar long = map[string]int{")
 	for _, p := range pkgs {
 		if p.Module == nil {
 			continue
 		}
 		t.Module, root = p.Module.Path, p.Module.Dir
+		zz := beginning(p)
 		for _, f := range p.Syntax {
 			full := p.Fset.PositionFor(f.Pos(), false).Filename
 			rel, err := filepath.Rel(abs, full)
@@ -304,10 +306,10 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 				fmt.Fprintf(spans, "%q: %d, ", rel+":"+strconv.Itoa(l), z)
 			}
 			q := filepath.Join(tmp, strings.ReplaceAll(rel, "/", "__"))
-			if err := os.WriteFile(q, rewrite(t, p, f, rel, src, hide), 0o600); err != nil {
+			if err := os.WriteFile(q, rewrite(t, p, f, rel, zz, src, hide), 0o600); err != nil {
 				return nil, err
 			}
-			ov[full] = q
+			ov[full], recorded[f] = q, rel
 		}
 	}
 	if root == "" {
@@ -321,6 +323,7 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 		return nil, err
 	}
 	spans.WriteString("}\n")
+	t.Flow = flowOf(t, pkgs, recorded, abs, root)
 	m.path = path.Join(t.Module, filepath.ToSlash(sub))
 	rt := filepath.Join(tmp, "zz_rt.go")
 	if err := os.WriteFile(rt, slices.Concat(runtimeSrc, []byte(secrets(t, hide)), spans.Bytes()), 0o600); err != nil {
@@ -586,7 +589,27 @@ func kind(o types.Object) string {
 	return ""
 }
 
-func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byte, hide *regexp.Regexp) []byte {
+// own stands for the beginning of the names that rewrite puts into the code, such as "\x00f". The code can hide any name that it uses,
+// also those of Go itself, such as any and true. So rewrite puts in only names of its own, with a beginning that the package doesn't have.
+const own = "\x00"
+
+// beginning is that of the names that are put into a package.
+func beginning(p *packages.Package) string {
+	b := "zz"
+	for _, f := range p.Syntax {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				for strings.HasPrefix(id.Name, b) {
+					b += "z"
+				}
+			}
+			return true
+		})
+	}
+	return b
+}
+
+func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src []byte, hide *regexp.Regexp) []byte {
 	fset := p.Fset
 	kept := givenOut(p.TypesInfo, f, hide)
 	held := holdersOf(p, f)
@@ -596,7 +619,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 	line := func(x token.Pos) int { return fset.PositionFor(x, false).Line }
 	var is []ins
 	add := func(x token.Pos, s string) { is = append(is, ins{off(x), s}) }
-	add(f.Name.End(), `; import zz_ "`+t.Module+`/zztrace"`)
+	add(f.Name.End(), "; import \x00_ "+strconv.Quote(t.Module+"/zztrace"))
 	uid := 0
 	deferred := map[*ast.FuncLit]bool{}
 	joined := map[*ast.FuncLit]string{}
@@ -632,17 +655,17 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 			if n := pure(e); n != "" {
 				v := n
 				if hush || kept[rootVar(p.TypesInfo, e)] {
-					v = "zz_.Hidden{}"
+					v = "\x00_.Hidden{}"
 				} else if caught {
-					v = "zz_.Caught(" + n + ")"
+					v = "\x00_.Caught(" + n + ")"
 				} else if held.shared(e) {
-					v = "zz_.At{&" + n + "}"
+					v = "\x00_.At{&" + n + "}"
 				}
 				if of, path := held.set(set, e); of != "" && !caught {
 					if v == n {
 						v = "&" + n
 					}
-					v = fmt.Sprintf("zz_.Set{%s, %s, %q}", v, of, path)
+					v = fmt.Sprintf("\x00_.Set{%s, %s, %q}", v, of, path)
 				}
 				a = append(a, strconv.Quote(n)+", "+v)
 			}
@@ -650,7 +673,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 		if a == nil {
 			return ""
 		}
-		return fmt.Sprintf("zz_.V(zzf, %d, %s); ", ln, strings.Join(a, ", "))
+		return fmt.Sprintf("\x00_.V(\x00f, %d, %s); ", ln, strings.Join(a, ", "))
 	}
 	stmtVals := func(s ast.Stmt) string {
 		switch v := s.(type) {
@@ -690,7 +713,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 		t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(open), B: lc(end)})
 		cur := first
 		if begin != "" {
-			add(open, fmt.Sprintf(" zz_.%s(zzf, %d); %s", begin, cur, pre))
+			add(open, fmt.Sprintf(" \x00_.%s(\x00f, %d); %s", begin, cur, pre))
 		}
 		for i, s := range ss {
 			inner, at := s, s.Pos()
@@ -706,22 +729,22 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 				t.Segs[cur].B = lc(s.Pos())
 				cur = len(t.Segs)
 				t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(s.Pos()), B: lc(end)})
-				add(at, fmt.Sprintf(" zz_.B(zzf, %d); ", cur))
+				add(at, fmt.Sprintf(" \x00_.B(\x00f, %d); ", cur))
 			}
 			if g, ok := s.(*ast.GoStmt); ok {
 				uid++
 				l, lit := g.Call.Fun.(*ast.FuncLit)
 				at := fmt.Sprintf("%s:%d", rel, line(g.Pos()))
 				if lit {
-					v := fmt.Sprintf("zzg%d", uid)
+					v := fmt.Sprintf("\x00g%d", uid)
 					joined[l] = v
-					add(s.Pos(), fmt.Sprintf("%s := zz_.Go(zzf, %d, %q, true); ", v, line(g.Pos()), at))
+					add(s.Pos(), fmt.Sprintf("%s := \x00_.Go(\x00f, %d, %q, 1); ", v, line(g.Pos()), at))
 				} else {
-					add(s.Pos(), fmt.Sprintf("zz_.Go(zzf, %d, %q, false); ", line(g.Pos()), at))
+					add(s.Pos(), fmt.Sprintf("\x00_.Go(\x00f, %d, %q, 0); ", line(g.Pos()), at))
 				}
 			}
 			if _, ok := inner.(*ast.DeferStmt); ok {
-				add(s.End(), "; defer zz_.D(zzf)")
+				add(s.End(), "; defer \x00_.D(\x00f)")
 			}
 			set = s
 			v := stmtVals(s)
@@ -755,7 +778,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 			for i, fd := range r.List {
 				if len(fd.Names) == 0 {
 					uid++
-					n := fmt.Sprintf("zzo%d", uid)
+					n := fmt.Sprintf("\x00o%d", uid)
 					if !r.Opening.IsValid() {
 						n = "(" + n
 						add(fd.End(), ")")
@@ -775,14 +798,14 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 			Params: params, Results: show, Recv: len(self) > 0, Lit: lit != nil, Of: of, Defer: deferred[lit]})
 		join := ""
 		if v := joined[lit]; lit != nil && v != "" {
-			join = "zz_.Join(" + v + "); "
+			join = "\x00_.Join(" + v + "); "
 		}
 		in := strings.Join(params, ", ")
 		c := in
 		if c != "" {
 			c = ", " + c
 		}
-		add(body.Lbrace+1, fmt.Sprintf(" %szzf := zz_.Enter(%d%s); defer func() { zz_.Exit(zzf, []any{%s}, []any{%s}) }(); ", join, id, c, strings.Join(res, ", "), in))
+		add(body.Lbrace+1, fmt.Sprintf(" %s\x00f := \x00_.Enter(%d%s); defer func() { \x00_.Exit(\x00f, \x00_.L{%s}, \x00_.L{%s}) }(); ", join, id, c, strings.Join(res, ", "), in))
 		seg := list(id, body.Lbrace+1, body.Rbrace, body.List, "", "")
 		t.Fns[id].Seg = seg
 		return id
@@ -818,14 +841,14 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 				case *ast.IfStmt:
 					pres[e.Body] = pre
 					// Its condition runs less often than the code around it, so it is a segment, in a block of its own.
-					add(e.Pos(), fmt.Sprintf("{ zz_.B(zzf, %d); ", len(t.Segs)))
+					add(e.Pos(), fmt.Sprintf("{ \x00_.B(\x00f, %d); ", len(t.Segs)))
 					add(e.End(), " }")
 					t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(e.Pos()), B: lc(e.Body.Lbrace + 1)})
 				}
 			case *ast.BinaryExpr: // the second part of a && b doesn't always run. It is a segment if it has lines of its own
 				if (v.Op == token.LAND || v.Op == token.LOR) && line(v.Y.Pos()) > line(v.X.End()) && p.TypesInfo.Types[v].Value == nil {
-					add(v.Y.Pos(), fmt.Sprintf("zz_.T(zzf, %d) == 0 && ", len(t.Segs)))
-					t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(v.Y.Pos()), B: lc(v.Y.End())})
+					add(v.Y.Pos(), fmt.Sprintf("\x00_.T(\x00f, %d) == 0 && ", len(t.Segs)))
+					t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(v.Y.Pos()), B: lc(v.Y.End()), part: true})
 				}
 			case *ast.ForStmt:
 				if v.Init != nil {
@@ -891,11 +914,11 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 	last := 0
 	for _, i := range is {
 		b.Write(src[last:i.off])
-		b.WriteString(i.s)
+		b.WriteString(strings.ReplaceAll(i.s, own, zz))
 		last = i.off
 	}
 	b.Write(src[last:])
-	b.WriteString("\nvar _ = zz_.B\n")
+	b.WriteString("\nvar _ = " + zz + "_.B\n")
 	return lineComment.ReplaceAllFunc(b.Bytes(), func(m []byte) []byte { return bytes.Replace(m, []byte("line"), []byte("LINE"), 1) })
 }
 

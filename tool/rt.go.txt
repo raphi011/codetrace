@@ -447,7 +447,10 @@ func D(call int) {
 	}
 }
 
-func Exit(call int, res []any, in []any) {
+// L is a list of values. The code can have hidden the word any.
+type L = []any
+
+func Exit(call int, res, in L) {
 	if call < 0 {
 		quit(-1 - call)
 		return
@@ -606,8 +609,8 @@ func V(call, line int, kv ...any) {
 	mu.Unlock()
 }
 
-// Go comes before a go statement.
-func Go(call, line int, pos string, joined bool) int {
+// Go comes before a go statement. joined isn't 0 if what it starts calls Join.
+func Go(call, line int, pos string, joined int) int {
 	g, t := here()
 	defer mu.Unlock()
 	toks++
@@ -627,7 +630,7 @@ func Go(call, line int, pos string, joined bool) int {
 		t.emit(g, e)
 	}
 	starts[tok] = s
-	if !joined {
+	if joined == 0 {
 		pend = append(pend, pending{tok, g, pos})
 	}
 	return tok

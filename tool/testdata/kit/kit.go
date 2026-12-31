@@ -28,6 +28,7 @@ func all() {
 	values(order{"A-1", []int{1, 2}}, nil)
 	objects()
 	guarded()
+	origins([]int{6, 8})
 	for i := range 1500 {
 		tiny(i)
 	}
@@ -194,6 +195,25 @@ func tasks() {
 	wg.Wait() // want: yes
 }
 func part(n int) int { return n * 2 } // want: calls=2; under=tasks.func1; returns=2
+
+// scenario: origins
+func origins(given []int) int {
+	same, three := 7, 3                           // 7 is what others are, too, which proves nothing
+	kept := three + 4                             // want: comes=kept: 3, 4
+	got := less(kept+1, same)                     // want: comes=got: 3, 4, 1, 7
+	last, all := kept, strings.Count("abab", "a") // want: comes=last: 3, 4; comes=all: outside
+	if got > 100 {
+		last = 11
+	}
+	for range 2 {
+		same = last // want: comes=same: 3, 4; comes=same: 12
+		last = 12   // want: comes=last: 12
+	}
+	return same + all + given[0]
+}
+func less(from, by int) int { // want: comes=from: 3, 4, 1; comes=by: 7
+	return from - by
+}
 
 // without: async, loop in an expression: Go has no functions that suspend, and a loop is a statement
 

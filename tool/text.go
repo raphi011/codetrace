@@ -101,6 +101,9 @@ func (t *Trace) calm() {
 	}
 	t.Git.calm()
 	t.Objects.calm()
+	if t.Flow != nil {
+		t.Flow.calm()
+	}
 	for i := range t.Nodes {
 		n := &t.Nodes[i]
 		n.Via, n.Threw = oneLine(n.Via), calm(n.Threw)

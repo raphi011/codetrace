@@ -63,7 +63,34 @@ func program(r request) {
 		return m{"name": name, "pkg": pkg, "file": file, "line": line, "body": line, "end": end, "seg": seg, "params": params, "results": []string{""}}
 	}
 	seg := func(fn int, a, b [2]int) m { return m{"fn": fn, "a": a, "b": b} }
+	// Where values come from. All numbers are of type 0, and the list in main of type 1. The classes of their places start at 1.
+	lit := func(s string, line, col int) m {
+		return m{"k": "lit", "n": s, "at": [4]int{line, col, line, col + len(s)}}
+	}
+	read := func(v, line, col, n int) m { return m{"k": "var", "v": v, "at": [4]int{line, col, line, col + n}} }
+	list := m{"k": "make", "t": 1, "at": [4]int{5, 14, 5, 20}, "ks": []string{"0", "1"}, "x": []m{lit("1", 5, 15), lit("2", 5, 18)}}
+	flow := m{
+		"types": []m{{"cell": 1}, {"k": "list", "cell": 2, "el": 0, "in": 3}},
+		"vars":  []m{{"n": "n", "fn": 0}, {"n": "n", "fn": 1, "p": 1}, {"n": "raw", "fn": 1}, {"n": "n", "fn": 3, "p": 1}},
+		"sites": []m{
+			{"fn": 0, "seg": 0, "at": [4]int{5, 9, 5, 20}, "line": 5, "name": "n", "v": 0, "decl": true, "loop": 1,
+				"from": m{"k": "elem", "at": [4]int{5, 14, 5, 20}, "x": []m{list, {"k": "round", "at": [4]int{5, 9, 5, 10}}}}},
+			{"fn": 1, "seg": 5, "at": [4]int{16, 5, 16, 28}, "line": 16, "name": "raw", "v": 2, "decl": true, "from": m{"k": "call", "v": 1, "at": [4]int{16, 21, 16, 28}}},
+		},
+		"calls": []m{
+			{"fn": 0, "seg": 1, "at": [4]int{6, 9, 6, 17}, "in": [2]int{6, 6}, "to": 1, "whose": "fetch", "x": []m{read(0, 6, 15, 1)}},
+			{"fn": 1, "seg": 5, "at": [4]int{16, 21, 16, 28}, "in": [2]int{16, 16}, "to": 3, "whose": "read",
+				"x": []m{read(1, 16, 26, 1), {"k": "none", "n": "the token isn't in the source", "at": [4]int{16, 21, 16, 28}}}},
+		},
+		"rets": []m{
+			{"fn": 1, "seg": 5, "at": [4]int{17, 5, 17, 19}, "x": []m{{"k": "op", "at": [4]int{17, 12, 17, 19}, "x": []m{read(2, 17, 12, 3), lit("1", 17, 18)}}}},
+			{"fn": 3, "seg": 7, "at": [4]int{2, 2, 2, 15}, "x": []m{{"k": "op", "at": [4]int{2, 9, 2, 15}, "x": []m{read(3, 2, 9, 1), lit("10", 2, 13)}}}},
+		},
+		"fns": []m{{"out": []int{0}}, {"args": 1, "pos": []int{0}, "in": []int{0}, "out": []int{0}}, {"args": 1, "pos": []int{0}, "in": []int{0}, "out": []int{0}},
+			{"args": 2, "pos": []int{0, 1}, "in": []int{0, 0}, "out": []int{0}}},
+	}
 	save(r.Out, "program.json", m{
+		"flow":   flow,
 		"format": 2, "module": "toy", "command": "toy test main", "files": files,
 		"fns": []m{fn("main", "toy.app", "app/main.toy", 2, 13, 0), fn("fetch", "toy.app", "app/main.toy", 15, 18, 5, "n"),
 			fn("fail", "toy.app", "app/main.toy", 20, 23, 6, "why"), fn("read", "toy.lib", "lib/read.tab", 1, 3, 7, "n", "token")},

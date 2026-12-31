@@ -401,14 +401,16 @@ func TestMCP(t *testing.T) {
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"annotate","arguments":{"ids":[1]}}}
 {"jsonrpc":"2.0","id":6,"method":"resources/list"}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"history","arguments":{"object":12,"type":"-t","all":true}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"origin","arguments":{"id":3,"name":"a.B","line":7}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"origin","arguments":{"id":3,"name":"-t=/etc/passwd"}}}
 `
 	var out bytes.Buffer
 	var ran [][]string
 	mcpLoop(strings.NewReader(in), &out, nil, false, func(_ string, a ...string) string { ran = append(ran, a); return "it" })
-	if len(ran) != 2 || !slices.Equal(ran[0], []string{"show", "-round", "2", "#3", "#-1"}) || !slices.Equal(ran[1], []string{"history", "-all", "-type=-t", "12"}) {
+	if len(ran) != 3 || !slices.Equal(ran[0], []string{"show", "-round", "2", "#3", "#-1"}) || !slices.Equal(ran[1], []string{"history", "-all", "-type=-t", "12"}) || !slices.Equal(ran[2], []string{"origin", "-line=7", "-round=0", "#3", "a.B"}) {
 		t.Error("ran", ran)
 	}
-	if l := strings.Split(strings.TrimSpace(out.String()), "\n"); len(l) != 7 || !strings.Contains(l[2], `"text":"it"`) || strings.Count(out.String(), `"error"`) != 3 {
+	if l := strings.Split(strings.TrimSpace(out.String()), "\n"); len(l) != 9 || !strings.Contains(l[2], `"text":"it"`) || strings.Count(out.String(), `"error"`) != 3 {
 		t.Error(out.String())
 	}
 }

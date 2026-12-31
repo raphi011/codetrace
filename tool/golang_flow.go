@@ -1,0 +1,1798 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io/fs"
+	"maps"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
+)
+
+// goFlow reads from the source of a module where values come from, once rewrite has given numbers to its functions.
+type goFlow struct {
+	*Flow
+	t        *Program
+	p        *packages.Package
+	info     *types.Info
+	file     string
+	at       map[string]int // functions by file and where the body begins
+	segs     map[int][]int  // by function, without those within an expression
+	funcs    map[*types.Func]int
+	vars     map[types.Object]int
+	typs     typeutil.Map
+	class    map[string]int
+	named    []*types.Named // of the module
+	all      []*packages.Package
+	recorded map[*ast.File]string      // with their names. Others aren't recorded
+	tested   map[string]bool           // names that the tests use, whose code isn't recorded
+	whole    bool                      // all of the module was read, so nobody else can change what it has
+	declared map[types.Object]ast.Node // the function that a variable is of
+	boxed    map[types.Object]bool
+	odd      map[types.Object]string // what can't be followed
+	loose    map[types.Object]bool   // package variables that something may change
+	fn       int
+	in       [2]int // the lines of the statement
+	seg      int
+	some     bool
+	head     bool             // it is what a loop does before each round
+	read     map[ast.Expr]*Ex // each once, or its calls would be there twice
+}
+
+const anyClass = 0 // of what a generic function writes: it can be of each class
+
+// flowOf is nil for a module whose code can't be followed.
+func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string, dir, root string) *Flow {
+	g := &goFlow{Flow: &Flow{Types: []FlowType{{}}, Vars: []FlowVar{}, Sites: []FlowSite{}, Calls: []FlowCall{}, Rets: []FlowRet{}, Fns: make([]FlowFn, len(t.Fns))}, t: t, all: pkgs, recorded: recorded, at: map[string]int{}, segs: map[int][]int{},
+		funcs: map[*types.Func]int{}, vars: map[types.Object]int{}, class: map[string]int{"": anyClass}, tested: map[string]bool{}, whole: dir == root,
+		declared: map[types.Object]ast.Node{}, boxed: map[types.Object]bool{}, odd: map[types.Object]string{}, loose: map[types.Object]bool{}, read: map[ast.Expr]*Ex{}}
+	for i, f := range t.Fns {
+		a := t.Segs[f.Seg].A
+		g.at[fmt.Sprint(f.File, a)] = i
+	}
+	for i, s := range t.Segs {
+		g.segs[s.Fn] = append(g.segs[s.Fn], i)
+	}
+	filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, "_test.go") {
+			if f, _ := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution); f != nil {
+				ast.Inspect(f, func(n ast.Node) bool {
+					if id, ok := n.(*ast.Ident); ok {
+						g.tested[id.Name] = true
+					}
+					return true
+				})
+			}
+		}
+		return nil
+	})
+	each := func(do func(f *ast.File)) {
+		for _, p := range pkgs {
+			if p.Module == nil {
+				continue
+			}
+			g.p, g.info = p, p.TypesInfo
+			for _, f := range p.Syntax {
+				g.file = recorded[f]
+				do(f)
+			}
+		}
+	}
+	for _, p := range pkgs {
+		if p.Module == nil {
+			continue
+		}
+		for _, n := range p.Types.Scope().Names() {
+			if x, ok := p.Types.Scope().Lookup(n).(*types.TypeName); ok && !x.IsAlias() {
+				if n, ok := x.Type().(*types.Named); ok {
+					g.named = append(g.named, n)
+				}
+			}
+		}
+	}
+	each(func(f *ast.File) {
+		for _, d := range f.Decls {
+			if d, ok := d.(*ast.FuncDecl); ok && d.Body != nil && g.file != "" {
+				if o, ok := g.info.Defs[d.Name].(*types.Func); ok {
+					if i, ok := g.id(d.Body); ok {
+						g.funcs[o] = i
+					}
+				}
+			}
+		}
+		g.uses(f)
+	})
+	each(func(f *ast.File) {
+		if g.file == "" {
+			g.unseen(f)
+			return
+		}
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Body != nil {
+					g.body(d.Recv, d.Type, d.Body)
+				}
+			case *ast.GenDecl:
+				g.outer(d)
+			}
+		}
+	})
+	return g.Flow
+}
+
+func (g *goFlow) pos(x token.Pos) [2]int {
+	q := g.p.Fset.PositionFor(x, false)
+	return [2]int{q.Line, q.Column}
+}
+func (g *goFlow) span(n ast.Node) [4]int {
+	a, b := g.pos(n.Pos()), g.pos(n.End())
+	return [4]int{a[0], a[1], b[0], b[1]}
+}
+func (g *goFlow) id(b *ast.BlockStmt) (int, bool) {
+	i, ok := g.at[fmt.Sprint(g.file, g.pos(b.Lbrace+1))]
+	return i, ok
+}
+
+// ---- what a variable is
+
+// uses finds which variables more than the function itself can change.
+func (g *goFlow) uses(f *ast.File) {
+	var stack []ast.Node
+	writes := map[types.Object]int{}
+	inner := map[types.Object]bool{}
+	loops := map[types.Object]bool{}
+	fn := func() ast.Node {
+		for i := len(stack) - 1; i >= 0; i-- {
+			switch stack[i].(type) {
+			case *ast.FuncDecl, *ast.FuncLit:
+				return stack[i]
+			}
+		}
+		return nil
+	}
+	write := func(e ast.Expr) {
+		if v := g.held(e); v != nil {
+			writes[v]++
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, n)
+		switch x := n.(type) {
+		case *ast.Ident:
+			if o, ok := g.info.Defs[x].(*types.Var); ok && !o.IsField() {
+				g.declared[o] = fn()
+			} else if o, ok := g.info.Uses[x].(*types.Var); ok && !o.IsField() {
+				if o.Parent() != nil && o.Pkg() != nil && o.Parent() == o.Pkg().Scope() {
+					if !g.reads(stack, o) {
+						g.loose[o] = true
+					}
+				} else if d, ok := g.declared[o]; ok && d != fn() {
+					inner[o] = true
+				}
+			}
+		case *ast.TypeSwitchStmt:
+			for _, c := range x.Body.List {
+				if o := g.info.Implicits[c]; o != nil {
+					g.declared[o] = fn()
+				}
+			}
+		case *ast.AssignStmt:
+			for _, l := range x.Lhs {
+				if id, ok := l.(*ast.Ident); !ok || g.info.Defs[id] == nil {
+					write(l)
+				}
+			}
+		case *ast.IncDecStmt:
+			write(x.X)
+		case *ast.RangeStmt:
+			if x.Tok == token.ASSIGN {
+				write(x.Key)
+				if x.Value != nil {
+					write(x.Value)
+				}
+			}
+		case *ast.ForStmt:
+			if a, ok := x.Init.(*ast.AssignStmt); ok && a.Tok == token.DEFINE {
+				for _, l := range a.Lhs {
+					if id, ok := l.(*ast.Ident); ok && g.info.Defs[id] != nil {
+						loops[g.info.Defs[id]] = true
+					}
+				}
+			}
+			own := map[types.Object]bool{}
+			if a, ok := x.Init.(*ast.AssignStmt); ok {
+				for _, l := range a.Lhs {
+					own[g.held(l)] = true
+				}
+			}
+			switch s := x.Post.(type) { // it runs between the rounds, where no event is
+			case *ast.IncDecStmt:
+				if v := g.held(s.X); v != nil && (!own[v] || !isIdent(s.X)) {
+					g.odd[v] = "the head of a loop changes it, which isn't recorded"
+				}
+			case *ast.AssignStmt:
+				for _, l := range s.Lhs {
+					if v := g.held(l); v != nil && (!own[v] || !isIdent(l)) {
+						g.odd[v] = "the head of a loop changes it, which isn't recorded"
+					}
+				}
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				if v := g.held(x.X); v != nil {
+					g.boxed[v] = true
+				}
+				g.aliased(x.X)
+			}
+		case *ast.SliceExpr:
+			if _, ok := g.info.TypeOf(x.X).Underlying().(*types.Array); ok {
+				if v := g.held(x.X); v != nil {
+					g.odd[v] = "it is an array that a slice shares"
+				}
+			}
+		case *ast.SelectorExpr:
+			if s := g.info.Selections[x]; s != nil && s.Kind() == types.MethodVal {
+				if _, ptr := s.Obj().(*types.Func).Signature().Recv().Type().(*types.Pointer); ptr && !isPointer(s.Recv()) {
+					if v := g.held(x.X); v != nil {
+						g.boxed[v] = true
+					}
+				}
+			}
+		}
+		return true
+	})
+	for v := range inner {
+		if writes[v] > 0 || g.isResult(v) {
+			if g.boxed[v] = true; loops[v] {
+				g.odd[v] = "each round of the loop has its own, and inner functions use it"
+			}
+		}
+	}
+	for v := range g.boxed {
+		if loops[v] {
+			g.odd[v] = "each round of the loop has its own, and more than the loop can change it"
+		}
+	}
+}
+
+func (g *goFlow) isResult(o types.Object) bool {
+	var t *ast.FuncType
+	switch d := g.declared[o].(type) {
+	case *ast.FuncDecl:
+		t = d.Type
+	case *ast.FuncLit:
+		t = d.Type
+	}
+	return t != nil && t.Results != nil && o.Pos() >= t.Results.Pos() && o.Pos() < t.Results.End()
+}
+
+func isIdent(e ast.Expr) bool { _, ok := ast.Unparen(e).(*ast.Ident); return ok }
+
+// held is the variable that has the place e in itself, not behind a pointer.
+func (g *goFlow) held(e ast.Expr) types.Object {
+	for {
+		switch v := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			if o, ok := g.info.ObjectOf(v).(*types.Var); ok && !o.IsField() {
+				return o
+			}
+			return nil
+		case *ast.SelectorExpr:
+			s := g.info.Selections[v]
+			if s == nil { // of a package
+				return g.info.Uses[v.Sel]
+			}
+			if s.Kind() == types.FieldVal && s.Indirect() || isPointer(g.info.TypeOf(v.X)) {
+				return nil
+			}
+			e = v.X
+		case *ast.IndexExpr:
+			if t := g.info.TypeOf(v.X); t == nil {
+				return nil
+			} else if _, ok := t.Underlying().(*types.Array); !ok {
+				return nil
+			}
+			e = v.X
+		default:
+			return nil
+		}
+	}
+}
+
+// aliased notes that a pointer to a field or an element exists.
+func (g *goFlow) aliased(e ast.Expr) {
+	add := func(c int) {
+		if !slices.Contains(g.Alias, c) {
+			g.Alias = append(g.Alias, c)
+		}
+	}
+	switch v := ast.Unparen(e).(type) {
+	case *ast.SelectorExpr:
+		if s := g.info.Selections[v]; s != nil && s.Kind() == types.FieldVal {
+			add(g.fieldClass(s.Obj().(*types.Var)))
+		}
+	case *ast.IndexExpr:
+		if t := g.info.TypeOf(v.X); t != nil {
+			add(g.Types[g.typ(t)].In)
+		}
+	}
+}
+
+// reads tells whether a use of a package variable leaves it as it is, and what is in it too.
+func (g *goFlow) reads(stack []ast.Node, o *types.Var) bool {
+	i := len(stack) - 1
+	if s, ok := stack[i-1].(*ast.SelectorExpr); ok && s.Sel == stack[i] { // pkg.Var
+		i--
+	}
+	t := o.Type()
+	for ; i > 0; i-- {
+		me := stack[i]
+		switch p := stack[i-1].(type) {
+		case *ast.ParenExpr:
+		case *ast.SelectorExpr:
+			s := g.info.Selections[p]
+			if s == nil || s.Kind() != types.FieldVal || s.Indirect() || isPointer(t) {
+				return false
+			}
+			t = s.Type()
+		case *ast.IndexExpr:
+			if p.X != me {
+				return flat(t)
+			}
+			switch x := t.Underlying().(type) {
+			case *types.Map:
+				t = x.Elem()
+			case *types.Slice:
+				t = x.Elem()
+			case *types.Array:
+				t = x.Elem()
+			case *types.Basic:
+				return true
+			default:
+				return false
+			}
+		case *ast.RangeStmt:
+			switch x := t.Underlying().(type) {
+			case *types.Map:
+				return p.X == me && flat(x.Elem()) && flat(x.Key())
+			case *types.Slice:
+				return p.X == me && flat(x.Elem())
+			}
+			return p.X == me && flat(t)
+		case *ast.CallExpr:
+			return slices.Contains(p.Args, ast.Expr(me.(ast.Expr))) && (flat(t) || isBuiltin(g.info, p, "len"))
+		case *ast.AssignStmt:
+			return slices.Contains(p.Rhs, me.(ast.Expr)) && flat(t)
+		case *ast.IncDecStmt, *ast.SliceExpr:
+			return false
+		case *ast.UnaryExpr:
+			return p.Op != token.AND && flat(t)
+		default:
+			return flat(t)
+		}
+	}
+	return false
+}
+
+// flat tells that a value leads to nothing that can be changed.
+func flat(t types.Type) bool {
+	switch x := t.Underlying().(type) {
+	case *types.Basic:
+		return x.Kind() != types.UnsafePointer
+	case *types.Struct:
+		for f := range x.Fields() {
+			if !flat(f.Type()) {
+				return false
+			}
+		}
+		return true
+	case *types.Array:
+		return flat(x.Elem())
+	}
+	return false
+}
+
+// ---- types and classes
+
+func (g *goFlow) classOf(key string) int {
+	c, ok := g.class[key]
+	if !ok {
+		c = len(g.class)
+		g.class[key] = c
+	}
+	return c
+}
+
+func (g *goFlow) fieldClass(v *types.Var) int { return g.classOf(fmt.Sprintf("field %p", v.Origin())) }
+
+// key names a type, the same for all that a generic one stands for, or is empty if it can be any.
+func (g *goFlow) key(t types.Type) string {
+	switch x := types.Unalias(t).(type) {
+	case *types.TypeParam:
+		return ""
+	case *types.Named:
+		return fmt.Sprintf("%p", x.Origin().Obj())
+	case *types.Pointer:
+		if k := g.key(x.Elem()); k != "" {
+			return "*" + k
+		}
+		return ""
+	case *types.Slice:
+		if k := g.key(x.Elem()); k != "" {
+			return "[]" + k
+		}
+		return ""
+	case *types.Map:
+		if a, b := g.key(x.Key()), g.key(x.Elem()); a != "" && b != "" {
+			return "map[" + a + "]" + b
+		}
+		return ""
+	case *types.Basic:
+		return types.Typ[x.Kind()].Name() // byte is uint8
+	default:
+		if g.generic(x, 0) {
+			return ""
+		}
+		return types.TypeString(x, nil)
+	}
+}
+
+// generic tells whether a type that has no name has a type parameter in it.
+func (g *goFlow) generic(t types.Type, deep int) bool {
+	if deep > 20 {
+		return true
+	}
+	switch x := types.Unalias(t).(type) {
+	case *types.TypeParam:
+		return true
+	case *types.Named:
+		for a := range x.TypeArgs().Types() {
+			if g.generic(a, deep+1) {
+				return true
+			}
+		}
+	case *types.Pointer:
+		return g.generic(x.Elem(), deep+1)
+	case *types.Slice:
+		return g.generic(x.Elem(), deep+1)
+	case *types.Array:
+		return g.generic(x.Elem(), deep+1)
+	case *types.Chan:
+		return g.generic(x.Elem(), deep+1)
+	case *types.Map:
+		return g.generic(x.Elem(), deep+1) || g.generic(x.Key(), deep+1)
+	case *types.Struct:
+		for f := range x.Fields() {
+			if g.generic(f.Type(), deep+1) {
+				return true
+			}
+		}
+	case *types.Signature:
+		for _, l := range []*types.Tuple{x.Params(), x.Results()} {
+			for v := range l.Variables() {
+				if g.generic(v.Type(), deep+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (g *goFlow) cell(t types.Type) int {
+	if k := g.key(t); k != "" {
+		return g.classOf("cell " + k)
+	}
+	return anyClass
+}
+
+func (g *goFlow) typ(t types.Type) int {
+	if t == nil {
+		return 0
+	}
+	if i, ok := g.typs.At(t).(int); ok {
+		return i
+	}
+	i := len(g.Types)
+	g.typs.Set(t, i)
+	g.Types = append(g.Types, FlowType{})
+	x := FlowType{Cell: g.cell(t), Refs: !flat(t)}
+	in := func(t types.Type) int {
+		if k := g.key(t); k != "" {
+			return g.classOf("in " + k)
+		}
+		return anyClass
+	}
+	if _, ok := types.Unalias(t).(*types.TypeParam); !ok {
+		switch u := t.Underlying().(type) {
+		case *types.Pointer:
+			x.K, x.El = "ptr", g.typ(u.Elem())
+		case *types.Slice:
+			x.K, x.El, x.In = "list", g.typ(u.Elem()), in(u.Elem())
+		case *types.Map:
+			x.K, x.El, x.In = "map", g.typ(u.Elem()), in(u.Elem())
+		case *types.Struct:
+			x.K = "struct"
+			for f := range u.Fields() {
+				x.F = append(x.F, FlowField{f.Name(), g.fieldClass(f), g.typ(f.Type())})
+			}
+		}
+	}
+	g.Types[i] = x
+	return i
+}
+
+// reach are the classes that who gets a value of a type can write. All of them if it can be anything.
+func (g *goFlow) reach(t types.Type) (cs []int, all bool) {
+	out, seen := map[int]bool{}, map[types.Type]bool{}
+	var walk func(t types.Type, held bool)
+	walk = func(t types.Type, held bool) { // held: it is in a place that can be written
+		if t == nil || all {
+			return
+		}
+		if held {
+			if out[g.cell(t)] = true; g.key(t) == "" {
+				all = true
+			}
+		}
+		k := types.Unalias(t)
+		if n, ok := k.(*types.Named); ok && !g.own(n) && !types.IsInterface(n) { // what the module put into it was noted then
+			return
+		}
+		if seen[k] && !held {
+			return
+		}
+		was := seen[k]
+		seen[k] = true
+		switch u := k.Underlying().(type) {
+		case *types.Pointer:
+			if !was {
+				walk(u.Elem(), true)
+			}
+		case *types.Slice:
+			if !was {
+				out[g.Types[g.typ(k)].In] = true
+				walk(u.Elem(), true)
+			}
+		case *types.Map:
+			if !was {
+				out[g.Types[g.typ(k)].In] = true
+				walk(u.Elem(), true)
+				walk(u.Key(), false)
+			}
+		case *types.Chan:
+			walk(u.Elem(), false)
+		case *types.Array:
+			walk(u.Elem(), held)
+		case *types.Struct:
+			for f := range u.Fields() {
+				if held {
+					if c := g.fieldClass(f); out[c] {
+						continue
+					} else {
+						out[c] = true
+					}
+				} else if was {
+					continue
+				}
+				walk(f.Type(), held)
+			}
+		case *types.Interface:
+			if _, ok := k.(*types.TypeParam); ok || u.Empty() {
+				all = true
+				return
+			}
+			if was {
+				return
+			}
+			for _, n := range g.named {
+				if g.implements(n, u) {
+					walk(types.NewPointer(n), false)
+				}
+			}
+		}
+	}
+	walk(t, false)
+	return slices.Sorted(maps.Keys(out)), all
+}
+
+// own tells whether a type is of the module.
+func (g *goFlow) own(n *types.Named) bool {
+	return slices.ContainsFunc(g.all, func(p *packages.Package) bool { return p.Module != nil && p.Types == n.Obj().Pkg() })
+}
+
+func (g *goFlow) implements(n *types.Named, i *types.Interface) bool {
+	ptr := types.NewPointer(n)
+	if n.TypeParams().Len() == 0 {
+		return types.Implements(ptr, i)
+	}
+	for m := range i.Methods() {
+		if o, _, _ := types.LookupFieldOrMethod(ptr, true, m.Pkg(), m.Name()); o == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ---- code that isn't recorded
+
+// unseen is for a file of the module that isn't recorded, such as a generated one: nobody sees when it writes.
+func (g *goFlow) unseen(f *ast.File) {
+	wild := func(cs ...int) {
+		for _, c := range cs {
+			if !slices.Contains(g.Always, c) {
+				g.Always = append(g.Always, c)
+			}
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		var to []ast.Expr
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			to = x.Lhs
+		case *ast.IncDecStmt:
+			to = []ast.Expr{x.X}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				to = []ast.Expr{x.X}
+			}
+		case *ast.CallExpr:
+			for _, b := range []string{"append", "copy", "clear", "delete"} {
+				if isBuiltin(g.info, x, b) && len(x.Args) > 0 {
+					wild(g.Types[g.typ(g.info.TypeOf(x.Args[0]))].In)
+				}
+			}
+			for _, a := range x.Args {
+				if s, ok := g.info.TypeOf(x.Fun).(*types.Signature); ok && s != nil && !g.mine(x) {
+					if cs, all := g.reach(g.info.TypeOf(a)); all {
+						wild(anyClass)
+					} else {
+						wild(cs...)
+					}
+				}
+			}
+		}
+		for _, e := range to {
+			switch v := ast.Unparen(e).(type) {
+			case *ast.SelectorExpr:
+				if s := g.info.Selections[v]; s != nil && s.Kind() == types.FieldVal {
+					wild(g.fieldClass(s.Obj().(*types.Var)))
+				}
+			case *ast.IndexExpr:
+				if t := g.info.TypeOf(v.X); t != nil {
+					wild(g.Types[g.typ(t)].In)
+				}
+			case *ast.StarExpr:
+				wild(g.Flow.under(g.typ(g.info.TypeOf(v)))...)
+			}
+		}
+		return true
+	})
+}
+
+// ---- what the code does
+
+// body reads one function. Those in it are read where they stand.
+func (g *goFlow) body(recv *ast.FieldList, t *ast.FuncType, b *ast.BlockStmt) {
+	id, ok := g.id(b)
+	if !ok {
+		return
+	}
+	was := *g
+	defer func() { g.fn, g.in, g.seg, g.some, g.head = was.fn, was.in, was.seg, was.some, was.head }()
+	g.fn, g.some, g.head = id, false, false
+	x := FlowFn{Recv: recv != nil, Pos: []int{}, In: []int{}, Out: []int{}}
+	at := 0
+	for _, l := range []*ast.FieldList{recv, t.Params} {
+		if l == nil {
+			continue
+		}
+		for _, f := range l.List {
+			for _, n := range f.Names {
+				if n.Name != "_" {
+					x.Pos, x.In = append(x.Pos, at), append(x.In, g.typ(g.info.TypeOf(n)))
+					g.Vars[g.variable(g.info.Defs[n])].P = len(x.Pos)
+				}
+				at++
+			}
+			if f.Names == nil {
+				at++
+			}
+		}
+	}
+	var named []types.Object
+	if t.Results != nil {
+		for _, f := range t.Results.List {
+			for _, n := range f.Names {
+				if n.Name != "_" {
+					x.Out = append(x.Out, g.typ(g.info.TypeOf(n)))
+					named = append(named, g.info.Defs[n])
+				}
+			}
+			if f.Names == nil {
+				x.Out = append(x.Out, g.typ(g.info.TypeOf(f.Type)))
+			}
+		}
+	}
+	x.Args = at
+	g.Fns[id] = x
+	g.seg = g.t.Fns[id].Seg
+	for _, o := range named {
+		a := g.pos(b.Lbrace)
+		at := [4]int{a[0], a[1], a[0], a[1]}
+		g.site(FlowSite{At: at, V: g.variable(o), From: &Ex{K: exZero, At: at, T: g.typ(o.Type())}, Decl: true})
+	}
+	g.block(b.List, named)
+}
+
+// segAt is the segment that a statement is in.
+func (g *goFlow) segAt(x token.Pos) int {
+	at, best := g.pos(x), -1
+	for _, i := range g.segs[g.fn] {
+		if s := g.t.Segs[i]; !before(at, s.A) && (before(at, s.B) || at == s.A) && !g.part(i) && (best < 0 || !before(s.A, g.t.Segs[best].A)) {
+			best = i
+		}
+	}
+	return max(best, 0)
+}
+
+// part tells whether a segment is a part of an expression.
+func (g *goFlow) part(i int) bool { return g.t.Segs[i].part }
+
+func (g *goFlow) variable(o types.Object) int {
+	if i, ok := g.vars[o]; ok {
+		return i
+	}
+	i := len(g.Vars)
+	g.vars[o] = i
+	v := FlowVar{N: o.Name(), Fn: g.fn, T: g.typ(o.Type()), Box: g.boxed[o], Why: g.odd[o]}
+	switch d := g.declared[o].(type) {
+	case *ast.FuncDecl:
+		if k, ok := g.id(d.Body); d.Body != nil && ok {
+			v.Fn = k
+		}
+	case *ast.FuncLit:
+		if k, ok := g.id(d.Body); ok {
+			v.Fn = k
+		}
+	}
+	g.Vars = append(g.Vars, v)
+	return i
+}
+
+func (g *goFlow) site(s FlowSite) {
+	s.Fn, s.Seg, s.Late = g.fn, g.seg, s.Late || g.head
+	g.Sites = append(g.Sites, s)
+}
+
+func (g *goFlow) block(ss []ast.Stmt, named []types.Object) {
+	for _, s := range ss {
+		g.stmt(s, named)
+	}
+}
+
+func (g *goFlow) lines(a, z token.Pos) { g.in = [2]int{g.pos(a)[0], g.pos(z)[0]} }
+
+func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
+	if s == nil {
+		return
+	}
+	g.seg, g.some = g.segAt(s.Pos()), false
+	g.lines(s.Pos(), s.End())
+	switch v := s.(type) {
+	case *ast.LabeledStmt:
+		if g.stmt(v.Stmt, named); true {
+			return
+		}
+	case *ast.BlockStmt:
+		g.block(v.List, named)
+	case *ast.ExprStmt:
+		g.ex(v.X)
+	case *ast.SendStmt:
+		g.ex(v.Chan)
+		g.ex(v.Value)
+		cs, all := g.reach(g.info.TypeOf(v.Value))
+		g.wild(FlowSite{At: g.span(v), C: cs, All: all, Wild: "it was sent through a channel"})
+	case *ast.DeferStmt:
+		g.call(v.Call, "defer")
+	case *ast.GoStmt:
+		g.call(v.Call, "go")
+	case *ast.ReturnStmt:
+		at := g.span(v)
+		r := FlowRet{Fn: g.fn, Seg: g.seg, At: at, X: []*Ex{}}
+		n := len(g.Fns[g.fn].Out)
+		switch {
+		case len(named) > 0: // a function that runs on the way out can still change them
+			var xs []*Ex
+			for _, e := range v.Results {
+				xs = append(xs, g.ex(e))
+			}
+			for i, o := range named {
+				x := &Ex{K: exVar, At: at, T: g.typ(o.Type()), V: g.variable(o)}
+				if g.boxed[o] {
+					x = g.none(at, "an inner function can change the result on the way out")
+				} else if len(xs) == n {
+					x = xs[i]
+				} else if len(xs) == 1 {
+					x = nth(xs[0], i, g.typ(o.Type()))
+				} else if len(xs) > 0 { // some results have the name _
+					x = g.none(at, "some of the results have no name")
+				}
+				r.X = append(r.X, x)
+			}
+		case len(v.Results) == 1 && n > 1:
+			x := g.ex(v.Results[0])
+			for i := range n {
+				r.X = append(r.X, nth(x, i, g.Fns[g.fn].Out[i]))
+			}
+		default:
+			for _, e := range v.Results {
+				r.X = append(r.X, g.ex(e))
+			}
+		}
+		for len(r.X) < n {
+			r.X = append(r.X, g.none(at, "the result has no name"))
+		}
+		r.X = r.X[:n]
+		g.Rets = append(g.Rets, r)
+	case *ast.AssignStmt:
+		g.assign(v)
+	case *ast.IncDecStmt:
+		one := g.one(v)
+		g.write(v, v.X, &Ex{K: exOp, At: g.span(v), T: g.typ(g.info.TypeOf(v.X)), X: []*Ex{g.ex(v.X), one}}, false)
+	case *ast.DeclStmt:
+		d, ok := v.Decl.(*ast.GenDecl)
+		if !ok || d.Tok != token.VAR {
+			return
+		}
+		for _, sp := range d.Specs {
+			vs := sp.(*ast.ValueSpec)
+			var xs []*Ex
+			for _, e := range vs.Values {
+				xs = append(xs, g.ex(e))
+			}
+			for i, n := range vs.Names {
+				if n.Name == "_" {
+					continue
+				}
+				var x *Ex
+				switch {
+				case len(xs) == len(vs.Names):
+					x = xs[i]
+				case len(xs) == 1:
+					x = nth(xs[0], i, g.typ(g.info.TypeOf(n)))
+				default:
+					x = &Ex{K: exZero, At: g.span(n), T: g.typ(g.info.TypeOf(n))}
+				}
+				g.write(v, n, x, len(xs) > 0)
+			}
+		}
+	case *ast.IfStmt:
+		g.lines(v.Pos(), v.Cond.End())
+		if v.Init != nil {
+			g.simple(v.Init)
+		}
+		g.ex(v.Cond)
+		g.block(v.Body.List, named)
+		if v.Else != nil {
+			g.stmt(v.Else, named)
+		}
+	case *ast.SwitchStmt:
+		g.lines(v.Pos(), v.Body.Lbrace)
+		if v.Init != nil {
+			g.simple(v.Init)
+		}
+		if v.Tag != nil {
+			g.ex(v.Tag)
+		}
+		seg := g.seg
+		for _, c := range v.Body.List {
+			c := c.(*ast.CaseClause)
+			g.seg, g.some = seg, true
+			g.lines(c.Pos(), c.Colon)
+			for _, e := range c.List {
+				g.ex(e)
+			}
+		}
+		for _, c := range v.Body.List {
+			g.block(c.(*ast.CaseClause).Body, named)
+		}
+	case *ast.TypeSwitchStmt:
+		g.lines(v.Pos(), v.Body.Lbrace)
+		if v.Init != nil {
+			g.simple(v.Init)
+		}
+		var x ast.Expr
+		switch a := v.Assign.(type) {
+		case *ast.ExprStmt:
+			x = a.X
+		case *ast.AssignStmt:
+			x = a.Rhs[0]
+		}
+		from := g.ex(ast.Unparen(x).(*ast.TypeAssertExpr).X)
+		for _, c := range v.Body.List {
+			c := c.(*ast.CaseClause)
+			if o := g.info.Implicits[c]; o != nil {
+				g.seg = g.segFrom(c.Colon + 1)
+				x := *from
+				x.T = g.typ(o.Type())
+				g.Sites = append(g.Sites, FlowSite{Fn: g.fn, Seg: g.seg, At: g.start(g.seg), V: g.variable(o), From: &x, Decl: true})
+			}
+			g.block(c.Body, named)
+		}
+	case *ast.SelectStmt:
+		seg := g.seg
+		for _, c := range v.Body.List {
+			c := c.(*ast.CommClause)
+			g.seg, g.some = seg, true
+			g.lines(c.Pos(), c.Colon)
+			at := g.span(c)
+			switch s := c.Comm.(type) {
+			case *ast.SendStmt:
+				g.ex(s.Chan)
+				g.ex(s.Value)
+				cs, all := g.reach(g.info.TypeOf(s.Value))
+				g.seg = g.segFrom(c.Colon + 1)
+				g.wild(FlowSite{At: g.start(g.seg), C: cs, All: all, Wild: "it was sent through a channel"})
+			case *ast.ExprStmt:
+				g.ex(s.X)
+			case *ast.AssignStmt:
+				g.ex(s.Rhs[0])
+				g.seg = g.segFrom(c.Colon + 1)
+				for _, l := range s.Lhs {
+					g.write(s, l, g.none(at, "it came through a channel"), false)
+				}
+			}
+		}
+		for _, c := range v.Body.List {
+			g.block(c.(*ast.CommClause).Body, named)
+		}
+	case *ast.ForStmt:
+		g.loop(v, named)
+	case *ast.RangeStmt:
+		g.ranges(v, named)
+	}
+}
+
+// segFrom is the segment that starts at a place, and start is that place.
+func (g *goFlow) segFrom(x token.Pos) int {
+	at := g.pos(x)
+	for _, i := range g.segs[g.fn] {
+		if g.t.Segs[i].A == at {
+			return i
+		}
+	}
+	return g.seg
+}
+func (g *goFlow) start(seg int) [4]int {
+	a := g.t.Segs[seg].A
+	return [4]int{a[0], a[1], a[0], a[1]}
+}
+
+// simple is a statement in the head of another one.
+func (g *goFlow) simple(s ast.Stmt) {
+	in := g.in
+	seg := g.seg
+	g.stmt(s, nil)
+	g.in, g.seg = in, seg
+}
+
+func (g *goFlow) assign(v *ast.AssignStmt) {
+	if v.Tok != token.ASSIGN && v.Tok != token.DEFINE {
+		x := g.ex(v.Lhs[0])
+		g.write(v, v.Lhs[0], &Ex{K: exOp, At: g.span(v), T: x.T, X: []*Ex{x, g.ex(v.Rhs[0])}}, true)
+		return
+	}
+	var xs []*Ex
+	for _, e := range v.Rhs {
+		xs = append(xs, g.ex(e))
+	}
+	for i, l := range v.Lhs {
+		x := xs[0]
+		if len(xs) == len(v.Lhs) {
+			x = xs[i]
+		} else {
+			x = nth(x, i, g.typ(g.info.TypeOf(l)))
+		}
+		g.write(v, l, x, true)
+	}
+}
+
+// nth is one of several that an expression has. The second of v, ok := m[k] only tells whether there was one.
+func nth(x *Ex, i, t int) *Ex {
+	y := *x
+	switch {
+	case x.K == exCall:
+		y.R, y.T = i, t
+	case i > 0 && x.K != exNone && x.K != exLib:
+		return &Ex{K: exOp, At: x.At, T: t, X: []*Ex{x}}
+	}
+	return &y
+}
+
+// pureName is what rewrite logs a place as, or nothing.
+func pureName(e ast.Expr) string {
+	switch v := e.(type) {
+	case *ast.Ident:
+		if v.Name != "_" {
+			return v.Name
+		}
+	case *ast.SelectorExpr:
+		if x := pureName(v.X); x != "" {
+			return x + "." + v.Sel.Name
+		}
+	}
+	return ""
+}
+
+// write is an assignment of x to e in statement s.
+func (g *goFlow) write(s ast.Node, e ast.Expr, x *Ex, logged bool) {
+	if id, ok := ast.Unparen(e).(*ast.Ident); ok && id.Name == "_" {
+		return
+	}
+	w := FlowSite{At: g.span(s), V: -1, From: x}
+	t := g.info.TypeOf(e)
+	if _, inc := s.(*ast.IncDecStmt); logged || inc {
+		if _, fn := t.Underlying().(*types.Signature); !fn {
+			if w.Name = pureName(e); w.Name != "" {
+				w.Line = w.At[0]
+			}
+		}
+	}
+	g.place(&w, e)
+	g.site(w)
+}
+
+// place says what a site writes.
+func (g *goFlow) place(w *FlowSite, e ast.Expr) {
+	e = ast.Unparen(e)
+	if id, ok := e.(*ast.Ident); ok {
+		o := g.info.ObjectOf(id)
+		if o.Parent() == o.Pkg().Scope() {
+			w.Wild, w.To = "a package variable holds it", nil
+			w.Keeps, w.All = g.reach(o.Type())
+			w.C, w.Keeps = w.Keeps, nil
+			return
+		}
+		w.V, w.Decl = g.variable(o), g.info.Defs[id] != nil
+		if g.boxed[o] {
+			w.C = []int{g.cell(o.Type())}
+		}
+		return
+	}
+	// An element of an array is a part of what holds the array, and which one isn't followed.
+	for x := e; ; {
+		switch v := ast.Unparen(x).(type) {
+		case *ast.SelectorExpr:
+			if s := g.info.Selections[v]; s != nil && !s.Indirect() && !isPointer(g.info.TypeOf(v.X)) {
+				x = v.X
+				continue
+			}
+		case *ast.IndexExpr:
+			if _, ok := g.info.TypeOf(v.X).Underlying().(*types.Array); ok {
+				w.From = &Ex{K: exOp, At: w.At, T: g.typ(g.info.TypeOf(v.X)), X: []*Ex{g.ex(v.X), g.ex(v.Index), w.From}}
+				w.Name, w.Line = "", 0
+				g.place(w, v.X)
+				return
+			}
+		}
+		break
+	}
+	w.To = g.ex(e)
+	if o := g.held(e); o != nil {
+		if o.Pkg() != nil && o.Parent() == o.Pkg().Scope() {
+			w.Wild = "a package variable holds it"
+			w.C, w.All = g.reach(g.info.TypeOf(e))
+			return
+		}
+		if w.V = g.variable(o); !g.boxed[o] {
+			return
+		}
+		w.V = -1
+	}
+	switch v := e.(type) {
+	case *ast.SelectorExpr:
+		if s := g.info.Selections[v]; s != nil {
+			w.C = []int{g.fieldClass(s.Obj().(*types.Var))}
+		}
+	case *ast.IndexExpr:
+		w.C = []int{g.Types[g.typ(g.info.TypeOf(v.X))].In}
+	case *ast.StarExpr:
+		w.C = []int{g.cell(g.info.TypeOf(v))}
+	}
+	w.All = w.C == nil || slices.Contains(w.C, anyClass)
+	keeps, all := g.reach(g.info.TypeOf(e))
+	if w.Keeps = keeps; all {
+		w.Keeps = []int{anyClass}
+	}
+}
+
+func (g *goFlow) wild(s FlowSite) {
+	if len(s.C) > 0 || s.All || s.Runs {
+		s.V = -1
+		g.site(s)
+	}
+}
+
+func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
+	g.lines(v.Pos(), v.Body.Lbrace)
+	seg, body := g.seg, g.segFrom(v.Body.Lbrace+1)
+	k := 1 + slices.IndexFunc(g.t.Loops, func(l Loop) bool { return l.Seg == body })
+	var first *ast.AssignStmt
+	from := map[types.Object]*Ex{}
+	if v.Init != nil {
+		if a, ok := v.Init.(*ast.AssignStmt); ok && (a.Tok == token.DEFINE || a.Tok == token.ASSIGN) {
+			first = a
+			var xs []*Ex
+			for _, e := range a.Rhs {
+				xs = append(xs, g.ex(e))
+			}
+			for i, l := range a.Lhs {
+				if o := g.held(l); o != nil && isIdent(l) {
+					if x := xs[0]; len(xs) == len(a.Lhs) {
+						from[o] = xs[i]
+					} else {
+						from[o] = nth(x, i, g.typ(o.Type()))
+					}
+				} else if !isIdent(l) {
+					g.write(a, l, xs[min(i, len(xs)-1)], false)
+				}
+			}
+		} else {
+			g.simple(v.Init)
+		}
+	}
+	g.seg, g.some, g.head = seg, true, true
+	if v.Cond != nil {
+		g.ex(v.Cond)
+	}
+	next := map[types.Object]*Ex{}
+	switch s := v.Post.(type) {
+	case *ast.IncDecStmt:
+		x := &Ex{K: exOp, At: g.span(s), T: g.typ(g.info.TypeOf(s.X)), X: []*Ex{g.ex(s.X), g.one(s)}}
+		if o := g.held(s.X); o != nil && isIdent(s.X) {
+			next[o] = x
+		} else {
+			g.seg = body
+			g.write(s, s.X, x, false)
+		}
+	case *ast.AssignStmt:
+		var xs []*Ex
+		for _, e := range s.Rhs {
+			xs = append(xs, g.ex(e))
+		}
+		for i, l := range s.Lhs {
+			x := xs[min(i, len(xs)-1)]
+			if len(xs) < len(s.Lhs) {
+				x = nth(xs[0], i, g.typ(g.info.TypeOf(l)))
+			} else if s.Tok != token.ASSIGN {
+				x = &Ex{K: exOp, At: g.span(s), T: x.T, X: []*Ex{g.ex(l), x}}
+			}
+			if o := g.held(l); o != nil && isIdent(l) {
+				next[o] = x
+			} else if !isIdent(l) {
+				g.seg = body
+				g.write(s, l, x, false)
+			}
+		}
+	case nil:
+	default:
+		g.simple(s)
+	}
+	g.seg, g.head = seg, false
+	if first != nil {
+		for i, l := range first.Lhs {
+			o := g.held(l)
+			if o == nil || !isIdent(l) || slices.IndexFunc(first.Lhs[:i], func(e ast.Expr) bool { return g.held(e) == o }) >= 0 {
+				continue
+			}
+			w := FlowSite{At: g.span(first), V: g.variable(o), From: from[o], Next: next[o], Loop: k, Decl: first.Tok == token.DEFINE}
+			if w.Next == nil {
+				w.Next = &Ex{K: exVar, At: g.span(l), T: g.typ(o.Type()), V: w.V}
+			}
+			if _, fn := o.Type().Underlying().(*types.Signature); !fn {
+				w.Line, w.Name = w.At[0], pureName(l)
+			} else {
+				g.Vars[w.V].Why = "it is a function that the head of a loop changes"
+			}
+			if first.Tok == token.ASSIGN && g.Vars[w.V].Why == "" { // it outlives the loop, whose last step no event tells
+				g.Vars[w.V].Why = "the head of a loop changes it, which isn't recorded"
+			}
+			g.site(w)
+		}
+	}
+	g.block(v.Body.List, named)
+}
+
+func (g *goFlow) ranges(v *ast.RangeStmt, named []types.Object) {
+	g.lines(v.Pos(), v.X.End())
+	x := g.ex(v.X)
+	k := 1 + slices.IndexFunc(g.t.Loops, func(l Loop) bool { return l.Seg == g.segFrom(v.Body.Lbrace+1) })
+	at := g.span(v.X)
+	key, val := &Ex{K: exRound, At: at}, g.none(at, "a function gave it to the loop")
+	switch t := g.info.TypeOf(v.X).Underlying().(type) {
+	case *types.Slice:
+		val = &Ex{K: exElem, At: at, T: g.typ(t.Elem()), X: []*Ex{x, {K: exRound, At: at}}}
+	case *types.Array:
+		val = &Ex{K: exOp, At: at, T: g.typ(t.Elem()), X: []*Ex{x}}
+	case *types.Pointer:
+		val = g.none(at, "it is an element of an array")
+	case *types.Map:
+		key = g.none(at, "which entry of a map a round gets isn't followed")
+		val = key
+	case *types.Basic:
+		if t.Info()&types.IsString != 0 {
+			val = &Ex{K: exOp, At: at, T: g.typ(types.Typ[types.Int32]), X: []*Ex{x}}
+		}
+	case *types.Chan:
+		key = g.none(at, "it came through a channel")
+	default:
+		key = val
+		g.wild(FlowSite{At: at, Runs: true, Late: true, Wild: "a function gave the rounds of a loop"})
+	}
+	head := g.span(v)
+	head[2], head[3] = at[2], at[3]
+	seg := g.seg
+	for i, e := range []ast.Expr{v.Key, v.Value} {
+		if e == nil {
+			continue
+		}
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok && id.Name == "_" {
+			continue
+		}
+		from := []*Ex{key, val}[i]
+		w := FlowSite{At: head, V: -1, From: from, Next: from, Loop: k}
+		if g.place(&w, e); w.To == nil && w.V >= 0 {
+			if t := g.info.TypeOf(e); t != nil {
+				if _, fn := t.Underlying().(*types.Signature); !fn {
+					w.Line, w.Name = head[0], pureName(e)
+				}
+			}
+		} else {
+			w.Loop, w.Next = 0, nil
+		}
+		g.seg = seg
+		if w.Loop == 0 {
+			g.seg = g.segFrom(v.Body.Lbrace + 1)
+		}
+		g.site(w)
+	}
+	g.block(v.Body.List, named)
+}
+
+// outer reads what is declared outside of functions.
+func (g *goFlow) outer(d *ast.GenDecl) {
+	ast.Inspect(d, func(n ast.Node) bool {
+		if l, ok := n.(*ast.FuncLit); ok {
+			g.body(nil, l.Type, l.Body)
+			return false
+		}
+		return true
+	})
+}
+
+// fixed says what a package variable has, if nothing ever changes it.
+func (g *goFlow) fixed(o *types.Var) (x *Ex, file, why string) {
+	why = "a package variable, which other code can change"
+	if g.loose[o] || g.tested[o.Name()] || o.Exported() && !g.whole {
+		return nil, "", why
+	}
+	for _, p := range g.all {
+		if p.Types != o.Pkg() {
+			continue
+		}
+		for _, f := range p.Syntax {
+			for _, d := range f.Decls {
+				d, ok := d.(*ast.GenDecl)
+				if !ok || d.Tok != token.VAR {
+					continue
+				}
+				for _, s := range d.Specs {
+					s := s.(*ast.ValueSpec)
+					for i, n := range s.Names {
+						if p.TypesInfo.Defs[n] != o {
+							continue
+						}
+						if g.recorded[f] == "" || len(s.Values) != len(s.Names) && len(s.Values) > 0 {
+							return nil, "", "a package variable whose value isn't followed"
+						}
+						was := *g
+						g.p, g.info, g.file, g.fn = p, p.TypesInfo, g.recorded[f], -1
+						if x = (&Ex{K: exZero, At: g.span(n), T: g.typ(o.Type())}); len(s.Values) > 0 {
+							x = g.constant(s.Values[i])
+						}
+						g.p, g.info, g.file, g.fn = was.p, was.info, was.file, was.fn
+						return x, g.recorded[f], ""
+					}
+				}
+			}
+		}
+	}
+	return nil, "", why
+}
+
+// constant is an expression outside of functions. Calls there run before the test.
+func (g *goFlow) constant(e ast.Expr) *Ex {
+	at := g.span(e)
+	calls := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok && !g.info.Types[c.Fun].IsType() {
+			calls = true
+		}
+		if _, ok := n.(*ast.FuncLit); ok {
+			calls = true
+		}
+		return !calls
+	})
+	if calls {
+		return g.none(at, "it was worked out before the test")
+	}
+	return g.ex(e)
+}
+
+// ---- expressions
+
+func (g *goFlow) none(at [4]int, why string) *Ex { return &Ex{K: exNone, At: at, N: why} }
+
+func (g *goFlow) ex(e ast.Expr) *Ex {
+	if x := g.read[e]; x != nil {
+		return x
+	}
+	x := g.expr(e)
+	g.read[e] = x
+	if x.At == [4]int{} {
+		x.At = g.span(e)
+	}
+	if x.T == 0 {
+		x.T = g.typ(g.info.TypeOf(e))
+	}
+	return x
+}
+
+// one is what ++ adds. It has no text of its own.
+func (g *goFlow) one(s *ast.IncDecStmt) *Ex {
+	at := g.pos(s.TokPos)
+	return &Ex{K: exLit, At: [4]int{at[0], at[1], at[0], at[1]}, N: "1"}
+}
+
+func (g *goFlow) exs(es ...ast.Expr) (xs []*Ex) {
+	for _, e := range es {
+		if e != nil {
+			xs = append(xs, g.ex(e))
+		}
+	}
+	return
+}
+
+func (g *goFlow) expr(e ast.Expr) *Ex {
+	at := g.span(e)
+	if tv := g.info.Types[e]; tv.Value != nil {
+		x := &Ex{K: exLit}
+		if v := tv.Value.ExactString(); tv.Value.Kind() == constant.Float {
+			x.N = tv.Value.String()
+		} else if l, lit := ast.Unparen(e).(*ast.BasicLit); !lit || l.Value != v {
+			x.N = v
+		}
+		return x
+	} else if tv.IsNil() {
+		return &Ex{K: exLit}
+	}
+	switch v := e.(type) {
+	case *ast.ParenExpr:
+		return g.ex(v.X)
+	case *ast.Ident:
+		return g.name(v, v)
+	case *ast.FuncLit:
+		id, ok := g.id(v.Body)
+		if !ok {
+			return g.none(at, "it is a function that isn't recorded")
+		}
+		g.body(nil, v.Type, v.Body)
+		return &Ex{K: exFunc, V: id}
+	case *ast.CompositeLit:
+		return g.made(v, false)
+	case *ast.SelectorExpr:
+		s := g.info.Selections[v]
+		if s == nil {
+			return g.name(v.Sel, v)
+		}
+		if s.Kind() != types.FieldVal {
+			g.ex(v.X)
+			return g.none(at, "it is a method")
+		}
+		return g.fields(v, s.Index())
+	case *ast.IndexExpr:
+		t := g.info.TypeOf(v.X)
+		if t == nil || g.info.Types[v.Index].IsType() {
+			return g.none(at, "it is a function")
+		}
+		x, i := g.ex(v.X), g.ex(v.Index)
+		if m, ok := t.Underlying().(*types.Map); ok && types.IsInterface(m.Key()) { // 1 and int64(1) look the same
+			i = g.none(i.At, "its key can have any type")
+		}
+		switch t.Underlying().(type) {
+		case *types.Slice, *types.Map:
+			return &Ex{K: exElem, X: []*Ex{x, i}}
+		case *types.Pointer:
+			return g.none(at, "it is an element of an array")
+		case *types.Signature:
+			return g.none(at, "it is a function")
+		case *types.Basic:
+			return &Ex{K: exOp, X: []*Ex{x, i}}
+		default:
+			return g.none(at, "it is an element of an array")
+		}
+	case *ast.IndexListExpr:
+		return g.none(at, "it is a function")
+	case *ast.SliceExpr:
+		xs := g.exs(v.X)
+		for _, i := range []ast.Expr{v.Low, v.High, v.Max} {
+			if i != nil {
+				xs = append(xs, g.ex(i))
+			}
+		}
+		return &Ex{K: exOp, X: xs}
+	case *ast.StarExpr:
+		return &Ex{K: exStar, X: g.exs(v.X)}
+	case *ast.UnaryExpr:
+		switch v.Op {
+		case token.AND:
+			if l, ok := ast.Unparen(v.X).(*ast.CompositeLit); ok {
+				x := g.made(l, true)
+				x.At, x.T = at, g.typ(g.info.TypeOf(v))
+				return x
+			}
+			return &Ex{K: exAddr, X: g.exs(v.X)}
+		case token.ARROW:
+			g.ex(v.X)
+			return g.none(at, "it came through a channel")
+		}
+		return &Ex{K: exOp, X: g.exs(v.X)}
+	case *ast.BinaryExpr:
+		if v.Op == token.LAND || v.Op == token.LOR {
+			x, was := g.ex(v.X), g.some
+			g.some = true
+			y := g.ex(v.Y)
+			g.some = was
+			return &Ex{K: exSome, X: []*Ex{x, y}}
+		}
+		return &Ex{K: exOp, X: g.exs(v.X, v.Y)}
+	case *ast.TypeAssertExpr:
+		x := *g.ex(v.X)
+		x.T = g.typ(g.info.TypeOf(v.Type))
+		if isTuple(g.info.TypeOf(v)) { // v, ok := x.(T)
+			return &Ex{K: exCast, T: x.T, X: []*Ex{&x}}
+		}
+		return &x
+	case *ast.CallExpr:
+		return g.call(v, "")
+	}
+	return g.none(at, "codetrace doesn't follow such an expression")
+}
+
+func (g *goFlow) name(id *ast.Ident, e ast.Expr) *Ex {
+	at := g.span(e)
+	switch o := g.info.ObjectOf(id).(type) {
+	case *types.Var:
+		if o.Pkg() == nil || o.Parent() != o.Pkg().Scope() {
+			return &Ex{K: exVar, V: g.variable(o)}
+		}
+		if !slices.ContainsFunc(g.all, func(p *packages.Package) bool { return p.Types == o.Pkg() && p.Module != nil }) {
+			return &Ex{K: exLib, N: o.Pkg().Name() + "." + o.Name()}
+		}
+		if _, ok := g.vars[o]; !ok {
+			i := g.variable(o)
+			g.Vars[i].Fn = -1
+			x, file, why := g.fixed(o)
+			v := &g.Vars[i]
+			v.Fixed, v.File, v.Why = x, file, why
+		}
+		return &Ex{K: exVar, V: g.vars[o]}
+	case *types.Func:
+		return g.none(at, "it is a function")
+	}
+	return g.none(at, "codetrace doesn't follow such a name")
+}
+
+// fields is a field, with the embedded ones on the way to it.
+func (g *goFlow) fields(v *ast.SelectorExpr, index []int) *Ex {
+	x, at := g.ex(v.X), g.span(v)
+	t := g.info.TypeOf(v.X)
+	for _, i := range index {
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		s, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return g.none(at, "codetrace doesn't follow such a field")
+		}
+		f := s.Field(i)
+		t = f.Type()
+		x = &Ex{K: exField, At: at, T: g.typ(t), N: f.Name(), X: []*Ex{x}}
+	}
+	return x
+}
+
+func namedOf(t types.Type) *types.Named {
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, _ := types.Unalias(t).(*types.Named)
+	return n
+}
+
+func (g *goFlow) made(v *ast.CompositeLit, ptr bool) *Ex {
+	x := &Ex{K: exMake, At: g.span(v), T: g.typ(g.info.TypeOf(v)), P: ptr, X: []*Ex{}, Ks: []string{}}
+	t := g.info.TypeOf(v).Underlying()
+	if p, ok := t.(*types.Pointer); ok { // {…} in a list of pointers
+		t, x.P = p.Elem().Underlying(), true
+	}
+	at := 0
+	for i, e := range v.Elts {
+		k := ""
+		kv, ok := e.(*ast.KeyValueExpr)
+		if ok {
+			e = kv.Value
+		}
+		switch u := t.(type) {
+		case *types.Struct:
+			if k = u.Field(min(i, u.NumFields()-1)).Name(); ok {
+				k = kv.Key.(*ast.Ident).Name
+			}
+		case *types.Map:
+			if g.ex(kv.Key); g.info.Types[kv.Key].Value != nil {
+				k = g.info.Types[kv.Key].Value.ExactString()
+			}
+			x.P = true
+		default:
+			if ok {
+				n, _ := constant.Int64Val(g.info.Types[kv.Key].Value)
+				at = int(n)
+			}
+			k = strconv.Itoa(at)
+			if at++; true {
+				_, slice := t.(*types.Slice)
+				x.P = x.P || slice
+			}
+		}
+		x.X, x.Ks = append(x.X, g.ex(e)), append(x.Ks, k)
+	}
+	if n := namedOf(g.info.TypeOf(v)); n != nil && !g.own(n) && len(v.Elts) > 0 && g.fn >= 0 {
+		for _, e := range v.Elts {
+			if kv, ok := e.(*ast.KeyValueExpr); ok {
+				e = kv.Value
+			}
+			cs, all := g.reach(g.info.TypeOf(e))
+			g.wild(FlowSite{At: g.span(v), C: cs, All: all, Wild: "it was put into a " + n.Obj().Name() + ", which is a library's"})
+		}
+	}
+	if _, ok := t.(*types.Array); ok { // which of its elements is read isn't followed
+		return &Ex{K: exOp, At: x.At, T: x.T, X: x.X}
+	}
+	x.N = strconv.Itoa(at)
+	return x
+}
+
+// fills are those among them that write into a list they are given.
+var fills = regexp.MustCompile(`\.(Append\w*|EncodeRune|Expand\w*)$|\.Reader\.`)
+
+// changesNothing has the functions of the standard library that change nothing of what they get.
+var changesNothing = regexp.MustCompile(`^(fmt\.(Print|Sprint|Fprint|Errorf)|errors\.(New|Is|Join|Unwrap)|bytes\.(Equal|Compare|Contains|Count|HasPrefix|HasSuffix|Index|LastIndex)|reflect\.(TypeOf|Type\.|Value\.(Type|Kind|Len|NumField|IsNil|IsValid|IsZero|String|Int|Uint|Float|Bool)$)|(strings|strconv|math|math/bits|unicode|unicode/utf8|time|path|path/filepath|regexp|cmp|context|testing|log|log/slog|sync)\.|encoding/json\.Marshal|reflect\.DeepEqual|(slices|maps)\.(Contains|Index|Equal|Compare|Max|Min|IsSorted|BinarySearch|Clone|Keys|Values|Concat|Collect))`)
+
+// mine tells whether a call is of a function that is recorded.
+func (g *goFlow) mine(c *ast.CallExpr) bool {
+	f := typeutil.StaticCallee(g.info, c)
+	if f == nil {
+		return false
+	}
+	_, ok := g.funcs[f.Origin()]
+	return ok
+}
+
+func (g *goFlow) call(c *ast.CallExpr, how string) *Ex {
+	at := g.span(c)
+	if g.info.Types[c.Fun].IsType() {
+		x := g.ex(c.Args[0])
+		return g.converted(x, g.info.TypeOf(c.Args[0]), g.info.TypeOf(c), at)
+	}
+	fun := ast.Unparen(c.Fun)
+	if id, ok := fun.(*ast.Ident); ok {
+		if b, ok := g.info.Uses[id].(*types.Builtin); ok {
+			return g.builtin(b.Name(), c)
+		}
+	}
+	if g.head && how == "" {
+		how = "head"
+	}
+	k := FlowCall{Fn: g.fn, Seg: g.seg, At: at, In: g.in, To: -1, Some: g.some, How: how, X: []*Ex{}, Whose: types.ExprString(c.Fun)}
+	if len(k.Whose) > 80 || strings.Contains(k.Whose, "\n") {
+		k.Whose = "a function"
+	}
+	lib, f := "", typeutil.Callee(g.info, c)
+	var recv types.Type
+	if s, ok := fun.(*ast.SelectorExpr); ok {
+		if sel := g.info.Selections[s]; sel != nil && sel.Kind() == types.MethodVal {
+			m := sel.Obj().(*types.Func)
+			x := g.fields(s, sel.Index()[:len(sel.Index())-1])
+			t := m.Signature().Recv().Type()
+			if recv = t; isPointer(t) && x.T > 0 && g.Types[x.T].K != "ptr" {
+				x = &Ex{K: exAddr, At: x.At, T: g.typ(t), X: []*Ex{x}}
+			} else if !isPointer(t) && g.Types[x.T].K == "ptr" && !types.IsInterface(t) {
+				x = &Ex{K: exStar, At: x.At, T: g.typ(t), X: []*Ex{x}}
+			}
+			k.X, k.Recv = append(k.X, x), true
+		} else if sel != nil {
+			k.Fun = g.ex(s)
+		}
+	} else if l, ok := fun.(*ast.FuncLit); ok {
+		if g.ex(l); true {
+			k.To, _ = g.id(l.Body)
+		}
+	} else if _, ok := f.(*types.Func); !ok {
+		k.Fun = g.ex(fun)
+	}
+	switch f := f.(type) {
+	case *types.Func:
+		if i, ok := g.funcs[f.Origin()]; ok {
+			k.To = i
+		} else if recv != nil && types.IsInterface(recv) {
+			k.Name = f.Name()
+		} else if lib = f.Name(); f.Pkg() != nil {
+			lib = f.Pkg().Path() + "." + named(f)
+		}
+		if k.Recv == false && f.Signature().Recv() != nil { // T.Method(x)
+			k.Recv = true
+		}
+	}
+	sig, _ := g.info.TypeOf(c.Fun).Underlying().(*types.Signature)
+	args := g.exs(c.Args...)
+	if n := len(args); n == 1 && sig != nil && args[0].K == exCall && sig.Params().Len()+b2i(sig.Variadic()) > 1 && isTuple(g.info.TypeOf(c.Args[0])) { // f(g())
+		t := g.info.TypeOf(c.Args[0]).(*types.Tuple)
+		x := args[0]
+		args = nil
+		for i := range t.Len() {
+			args = append(args, nth(x, i, g.typ(t.At(i).Type())))
+		}
+	}
+	if sig != nil && sig.Variadic() && !c.Ellipsis.IsValid() {
+		if m := sig.Params().Len() - 1; m <= len(args) {
+			l := &Ex{K: exMake, At: at, T: g.typ(sig.Params().At(m).Type()), P: true, X: []*Ex{}, Ks: []string{}}
+			for i, x := range args[m:] {
+				l.X, l.Ks = append(l.X, x), append(l.Ks, strconv.Itoa(i))
+			}
+			l.N = strconv.Itoa(len(l.X))
+			if len(l.X) == 0 {
+				l = &Ex{K: exZero, At: at, T: l.T}
+			}
+			args = append(args[:m:m], l)
+		}
+	}
+	k.X = append(k.X, args...)
+	if lib != "" {
+		k.To = -2
+	}
+	n := len(g.Calls)
+	g.Calls = append(g.Calls, k)
+	if k.To < 0 && !(lib != "" && changesNothing.MatchString(lib) && !fills.MatchString(lib)) {
+		g.given(c, k, n)
+	}
+	if lib != "" {
+		return &Ex{K: exLib, At: at, N: path.Base(lib)}
+	}
+	return &Ex{K: exCall, At: at, V: n, T: g.typ(g.info.TypeOf(c))}
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+func isTuple(t types.Type) bool { _, ok := t.(*types.Tuple); return ok }
+
+// given says what a function can change that isn't recorded, or may not be.
+func (g *goFlow) given(c *ast.CallExpr, k FlowCall, n int) {
+	why := k.Whose + " got it, and what that does isn't recorded"
+	call := n + 1
+	g.wild(FlowSite{At: k.At, Call: call, Runs: true, Wild: why})
+	ts := []types.Type{}
+	if s, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && k.Recv && len(k.X) > len(c.Args) {
+		ts = append(ts, g.info.TypeOf(s.X))
+	}
+	for _, a := range c.Args {
+		ts = append(ts, g.info.TypeOf(a))
+	}
+	for i, t := range ts {
+		if t == nil {
+			continue
+		}
+		cs, all := g.reach(t)
+		if tu, ok := t.(*types.Tuple); ok {
+			for v := range tu.Variables() {
+				c, a := g.reach(v.Type())
+				cs, all = append(cs, c...), all || a
+			}
+		}
+		if i == 0 && len(ts) > len(c.Args) && !isPointer(t) { // x.M() with a pointer to x
+			c, a := g.reach(types.NewPointer(t))
+			cs, all = append(cs, c...), all || a
+		}
+		w := FlowSite{At: k.At, C: cs, All: all, Wild: why, Call: call}
+		if p, ok := t.Underlying().(*types.Pointer); ok && flat(p.Elem()) && i < len(k.X) && !all && len(ts) == len(k.X) {
+			w.To = &Ex{K: exStar, At: k.X[i].At, T: g.typ(p.Elem()), X: []*Ex{k.X[i]}}
+		}
+		if len(cs) > 0 || all {
+			g.wild(w)
+		}
+	}
+}
+
+// converted is a conversion. It keeps the value unless it makes another one of it.
+func (g *goFlow) converted(x *Ex, from, to types.Type, at [4]int) *Ex {
+	a, b := from.Underlying(), to.Underlying()
+	_, basic := b.(*types.Basic)
+	if types.Identical(from, to) || types.Identical(a, b) && !basic || types.IsInterface(to) { // another basic type may show the value in another way
+		y := *x
+		y.T = g.typ(to)
+		if y.K != exLit {
+			y.At = at
+		}
+		return &y
+	}
+	return &Ex{K: exOp, At: at, T: g.typ(to), X: []*Ex{x}}
+}
+
+func (g *goFlow) builtin(name string, c *ast.CallExpr) *Ex {
+	at := g.span(c)
+	switch name {
+	case "append":
+		x := &Ex{K: exAppend, At: at, X: g.exs(c.Args...)}
+		if c.Ellipsis.IsValid() {
+			x.N = "..."
+		}
+		t := g.Types[g.typ(g.info.TypeOf(c))]
+		g.wild(FlowSite{At: at, C: []int{t.In}, All: t.In == anyClass, Wild: "append"})
+		return x
+	case "new":
+		if tv := g.info.Types[c.Args[0]]; tv.IsType() {
+			return &Ex{K: exMake, P: true, X: []*Ex{}, Ks: []string{}}
+		}
+		return &Ex{K: exMake, P: true, X: g.exs(c.Args[0]), Ks: []string{""}}
+	case "make":
+		g.exs(c.Args[1:]...)
+		x := &Ex{K: exMake, P: true, X: []*Ex{}, Ks: []string{}, N: "?"} // N is how long a list is
+		if len(c.Args) > 1 {
+			if v := g.info.Types[c.Args[1]].Value; v != nil {
+				x.N = v.ExactString()
+			}
+		}
+		return x
+	case "copy", "clear", "delete":
+		xs := g.exs(c.Args...)
+		t := g.Types[g.typ(g.info.TypeOf(c.Args[0]))]
+		g.site(FlowSite{At: at, V: -1, C: []int{t.In}, All: t.In == anyClass, To: &Ex{K: exElem, At: xs[0].At, X: []*Ex{xs[0], g.none(at, "any")}}, From: g.none(at, name+" changed it")})
+		return &Ex{K: exOp, X: xs}
+	case "recover":
+		return g.none(at, "it is what a panic had")
+	case "len", "cap", "min", "max", "real", "imag", "complex":
+		return &Ex{K: exOp, X: g.exs(c.Args...)}
+	}
+	g.exs(c.Args...)
+	return g.none(at, "codetrace doesn't follow "+name)
+}

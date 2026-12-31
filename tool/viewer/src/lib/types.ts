@@ -73,4 +73,13 @@ export interface Trace {
   /** Calls that took the path of an earlier one, and functions that the notes hide. */ same: number[]; hides: number[];
   said: Verdict;
   /** Missing if the recording can't tell objects apart. `more` were only seen inside others and never seen to change, `over` aren't in the list only because it is full. `full` had a number when the recorder gave no more, and nobody counts those that came later. */ objects?: { list: Thing[]; more?: number; over?: number; full?: number };
+  origin: Origins;
+}
+/** Where values came from, see ../../../origin_page.go. */
+export interface Origins { /** Why there is nothing to show. */ why?: string; steps: Origin[]; /** The step of a value, see at in origins.ts. A path into the value can follow. */ of: Record<string, number>; /** There was no room for all. */ cut?: boolean }
+export interface Origin {
+  /** in, out or var for a recorded value. The way ends with source, zero, made, outside or unknown. */ k: string;
+  /** The call, or -1, and then the file. */ c: number; file?: string; /** line */ l?: number; /** an event of its round */ q?: number; /** round */ r?: number;
+  /** name */ n: string; /** value */ v: string; /** by which expression */ h: string; /** why, or what to know */ w: string; /** It leads to more, which isn't followed. */ d?: boolean;
+  /** The steps that it comes from. */ s?: number[]; /** Steps with the same value, which proves nothing. */ m?: number[];
 }

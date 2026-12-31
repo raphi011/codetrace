@@ -46,6 +46,7 @@ var scenarios = []struct {
 	{"timeout", []string{"late", "calls", "no"}, ""},
 	{"failed test", []string{"test"}, ""},
 	{"objects", []string{"same", "other", "between"}, "objects"},
+	{"origins", []string{"comes"}, "flow"},
 	{"speed", []string{"fast", "calls", "recorded"}, ""},
 }
 
@@ -59,10 +60,10 @@ type want struct {
 
 // kitRun is a recording that some scenarios share.
 type kitRun struct {
-	opts    string
-	wants   []want
-	objects bool   // it tells them apart
-	speed   string // how long it took, if a comment asks for that
+	opts  string
+	wants []want
+	gives []string // which of what an adapter can leave out
+	speed string   // how long it took, if a comment asks for that
 }
 
 // outcome is how a scenario went.
@@ -122,7 +123,7 @@ func conform(lang, dir, raw string) (out []outcome, notes []string, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	tells := false
+	gives := map[string]bool{}
 	wrong, asked := map[string][]string{}, map[string]map[string]bool{}
 	for i, r := range runs {
 		at := raw
@@ -130,7 +131,9 @@ func conform(lang, dir, raw string) (out []outcome, notes []string, err error) {
 			at = filepath.Join(raw, strconv.Itoa(i+1))
 		}
 		bad, checked, err := r.check(a.name(), dir, at)
-		tells = tells || r.objects
+		for _, g := range r.gives {
+			gives[g] = true
+		}
 		all := bad[want{}]
 		if r.speed != "" {
 			notes = append(notes, "record: "+r.opts+": "+r.speed)
@@ -157,9 +160,9 @@ func conform(lang, dir, raw string) (out []outcome, notes []string, err error) {
 	}
 	for _, s := range scenarios {
 		o := outcome{s.name, without[s.name], wrong[s.name]}
-		if s.ifOne == "objects" && asked[s.name] == nil && o.without == "" {
-			if tells {
-				notes = append(notes, "the adapter says that it tells "+s.name+" apart, but no comment has that scenario")
+		if s.ifOne != "" && asked[s.name] == nil && o.without == "" {
+			if gives[s.ifOne] {
+				notes = append(notes, "the adapter gives "+s.ifOne+", but no comment has the scenario "+s.name)
 			}
 			continue
 		}
@@ -250,7 +253,7 @@ func kitComments(l Language, dir string) (runs []*kitRun, without map[string]str
 						if v := kitValue.FindStringSubmatch(x); v != nil {
 							w.kind, w.is = v[1], v[2]
 						}
-						if !slices.Contains([]string{"yes", "no", "unknown", "each", "left", "task", "waits", "late", "throws", "rounds", "calls", "recorded", "under", "makes", "returns", "secret", "test", "fast", "same", "other", "sets", "between"}, w.kind) {
+						if !slices.Contains([]string{"yes", "no", "unknown", "each", "left", "task", "waits", "late", "throws", "rounds", "calls", "recorded", "under", "makes", "returns", "secret", "test", "fast", "same", "other", "sets", "between", "comes"}, w.kind) {
 							if w.is == "" {
 								return nil, nil, fail(fmt.Errorf("want: %s isn't known", x))
 							}
@@ -324,7 +327,12 @@ func (r *kitRun) check(lang, dir, raw string) (map[want]string, bool, error) {
 			bad[w] = s
 		}
 	}
-	r.objects = t.Objects != nil
+	if t.Objects != nil {
+		r.gives = append(r.gives, "objects")
+	}
+	if t.Flow != nil {
+		r.gives = append(r.gives, "flow")
+	}
 	if t.odd != nil {
 		bad[want{}] = "the recording contradicts itself: " + strings.Join(few(t.odd), "; ")
 	} else if m := t.Check.Mismatches; len(m) > 0 {
@@ -387,6 +395,24 @@ func (t *Trace) lacks(w want) string {
 			had = one
 		}
 		return got(strings.Join(had, ","))
+	case "comes":
+		name, want, _ := strings.Cut(w.is, ": ")
+		if t.Flow == nil {
+			return "the adapter gives no flow, so nothing tells where a value came from"
+		}
+		o := t.origins()
+		var all []string
+		for i, n := range t.Nodes {
+			if t.Fns[n.Fn].File == w.file {
+				for _, s := range t.spots(i, name, w.line) {
+					all = append(all, strings.Join(o.ends(o.ask(s)), ", "))
+				}
+			}
+		}
+		if slices.Contains(all, want) {
+			return ""
+		}
+		return fmt.Sprintf("want %s to come from %s, but it comes from %s", name, want, strings.Join(append(few(slices.Compact(all)), "nothing else"), "; "))
 	case "value":
 		var all []string
 		for _, n := range t.Nodes {

@@ -1,3 +1,4 @@
+import { at as origin } from './origins';
 import type { Model } from './model';
 import type { Show } from './types';
 import { brief, cut, isError, tidy } from './values';
@@ -33,7 +34,7 @@ export function edge(of: Of, show: Show[], spans: Span[], j: number, up: boolean
 export const joined = (show: Show[], spans: Span[]) => spans.map((s, j) => j > 0 && show[j - 1].call === show[j].call && show[j - 1].in === show[j].in && spans[j - 1][1] + 1 === s[0]);
 
 /** `out` is a line around the call, which the recording says nothing about. `note` starts a run of them. */
-export interface Line { L: number; on: boolean; ran: boolean; out: boolean; note: boolean; indent: number; /** What to say where lines begin that didn't run. */ first: string; vals: { n: string; t: string; full: string; bad: boolean }[] }
+export interface Line { L: number; on: boolean; ran: boolean; out: boolean; note: boolean; indent: number; /** What to say where lines begin that didn't run. */ first: string; vals: { n: string; t: string; full: string; bad: boolean; at?: string }[] }
 /** The lines of a step's snippets. */
 export function snippets(of: Of, show: Show[], spans: Span[], gone: (w: Show) => boolean[]): Line[][] {
   const next = joined(show, spans);
@@ -46,14 +47,14 @@ export function snippets(of: Of, show: Show[], spans: Span[], gone: (w: Show) =>
     return Array.from({ length: to - from + 1 }, (_, d) => from + d).map((L) => {
       const indent = Math.max(0, M.indent(f.file, L) - bases[j]);
       if (L < f.line || L > f.end) return { L, on: false, ran: true, out: true, note: L === from || L === f.end + 1, first: '', indent, vals: [] };
-      const on = !!w.mark?.includes(L), off = gap(L), o: Record<string, string> = {};
-      if (on) for (const v of n.vals) if (v.line === L) v.n.forEach((name, q) => { o[name] = v.v[q]; });
-      const said = Object.entries(o);
+      const on = !!w.mark?.includes(L), off = gap(L), o: Record<string, [string, string]> = {};
+      if (on) n.vals.forEach((v, x) => { if (v.line === L) v.n.forEach((name, q) => { o[name] = [v.v[q], origin.set(w.call, x, q)]; }); });
+      const said = Object.entries(o).map(([name, [v, at]]): [string, string, string] => [name, v, at]);
       // A line that sets nothing can still have called something: what came back stands for it.
       const back = on && !said.length ? M.kids[w.call].filter((k) => M.T.nodes[k].line === L && !gone(w)[k] && !M.T.nodes[k].go).at(-1) : undefined;
-      if (back !== undefined) said.push(...M.T.nodes[back].out.map((v): [string, string] => ['→', v]));
+      if (back !== undefined) said.push(...M.T.nodes[back].out.map((v, q): [string, string, string] => ['→', v, origin.gave(back, q)]));
       // Only the words that help beside a line: a press shows all of it.
-      const vals = said.map(([name, v]) => ({ n: name, t: isError(v) ? cut(tidy(v), 60) : brief(tidy(v)), full: v, bad: isError(v) })).filter((x) => x.t);
+      const vals = said.map(([name, v, at]) => ({ n: name, t: isError(v) ? cut(tidy(v), 60) : brief(tidy(v)), full: v, bad: isError(v), at })).filter((x) => x.t);
       return { L, on, ran: !off, out: false, note: false, first: L === from || L === f.line || gap(L - 1) !== off ? off : '', indent, vals };
     });
   });

@@ -1,3 +1,4 @@
+import { at as origin } from './origins';
 import type { Model } from './model';
 import type { Panel } from './viewer.svelte';
 
@@ -24,6 +25,7 @@ export function sayPanel(M: Model, p: Panel): string {
   if ('text' in p) return '';
   if ('value' in p) {
     const n = p.call === undefined ? undefined : M.T.nodes[p.call]; if (!n) return '';
+    const at = /^\d+\.(?:([io])(\d+)|v(\d+)\.(\d+))$/.exec(p.at || ''); if (at) return `value.${p.call}.${at[1] ? { i: 'in', o: 'out' }[at[1]] : at[3]}.${at[2] ?? at[4]}`;
     for (const [k, v] of n.vals.entries()) { const j = v.n.findIndex((x, q) => x === p.name && v.v[q] === p.value); if (j >= 0) return `value.${p.call}.${k}.${j}`; }
     const j = n.out.indexOf(p.value); return j < 0 ? '' : `value.${p.call}.out.${j}`;
   }
@@ -39,8 +41,9 @@ export function readPanel(M: Model, s: string): Panel | null {
   if (kind === 'file') { const file = mark(M).files[count(a, Infinity)], line = file ? count(b, M.raw(file).length + 1) : -1; return line < 1 ? null : { file, line }; }
   if (kind === 'value') {
     const call = count(a, T.nodes.length), n = T.nodes[call]; if (!n) return null;
-    if (b === 'out') { const v = n.out[count(c, n.out.length)]; return v === undefined ? null : { name: RETURNED, value: v, call }; }
-    const v = n.vals[count(b, n.vals.length)], j = count(c, v?.v.length ?? 0); return j < 0 ? null : { name: v.n[j], value: v.v[j], call };
+    if (b === 'out') { const j = count(c, n.out.length); return j < 0 ? null : { name: RETURNED, value: n.out[j], call, at: origin.gave(call, j) }; }
+    if (b === 'in') { const j = count(c, n.in.length); return j < 0 ? null : { name: M.fn(call).params[j], value: n.in[j], call, at: origin.given(call, j) }; }
+    const v = n.vals[count(b, n.vals.length)], j = count(c, v?.v.length ?? 0); return j < 0 ? null : { name: v.n[j], value: v.v[j], call, at: origin.set(call, +b, j) };
   }
   return null;
 }

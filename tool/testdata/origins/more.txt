@@ -1,0 +1,71 @@
+Bumpy: last+3/3 <- i+2/3 <- (i+4/2 <- (i+2/2 <- (i+4/1 <- (i+2/1 <- '0', '1'), '1'), '1'), '1')
+Jump: x+4 <- (x+4 <- (x+1 <- in(a) <- outside, '2'), '2')
+Promoted: o.N+2 <- in(b) <- outside
+PromotedPtr: q.N+3 <- in(b) <- outside
+Value: p.N+1 <- in(a) <- outside
+Methods: q.N+2 <- out(origins.Box.With) <- b.N+1 <- in(n) <- in(b) <- outside, '100', b.N+1 <- in(n) <- (in(a) <- outside, '1')
+Tally: m[w]+3/3 <- (m[w]+3/1 <- (zero, '1'), '1')
+Deleted: unknown: an element of it was changed at @, and nothing tells which
+Cleared: unknown: an element of it was changed at @, and nothing tells which
+Copied: unknown: an element of it was changed at @, and nothing tells which
+Errs: n+3 <- out(origins.parse) <- n+1 <- outside strconv.Atoi: that isn't recorded, so nothing tells how it made this
+Errs: err+3 <- out(origins.parse) <- 'nil'
+SameLine: unknown: @ assigns x more than once
+Sort: unknown: slices.SortFunc got it, and what that does isn't recorded, at @, so it can have changed [0].N
+SortKeys: unknown: sort.Strings got it, and what that does isn't recorded, at @, so it can have changed [0]
+Recovered: unknown: .N can have changed at @, but that call was left early, x+2 <- out(origins.panics) <- unknown: a deferred function caught a failure, and nothing tells what set the result
+Nested: o.List[i].N+4/2 <- (o.List[1].N+2 <- in(b) <- outside, '10')
+NestedPtr: p.N+3/1 <- (in(a) <- outside, in(b) <- outside)
+RangeCopy: in(a) <- outside
+Iface: p.N+3 <- in(b) <- outside
+Switch: x+2 <- in(v) <- outside
+Switch: outside v.N
+Stores: s.Get("a").N+4 <- (in(a) <- outside, '1')
+Loopy: i+2/2 <- (i+2/1 <- '0', '1')
+Walk: n+3/2 <- (n+3/1 <- (n+1 <- '0', outside b.N), outside b.Next.N)
+Walk: n+3/2 <- (n+3/1 <- (n+1 <- '0', outside b.N), outside b.Next.N)
+Method: unknown: others may have the same place in memory, and one of them was changed meanwhile: @
+DeferArg: in(b) <- outside
+DeferLoop: unknown: others may have the same place in memory, and one of them was changed meanwhile: @
+Redeclared: x+2 <- y+1 <- '1', '10', z+2 <- x+1 <- in(a) <- outside
+Compound: x+3 <- x+2 <- (x+1 <- in(a) <- outside, in(b) <- outside)
+Interleaved: p.N+5 <- (y+4 <- p.N+3 <- (x+2 <- in(a) <- outside, '1'), x+2)
+Recur: b.N+1 <- in(n) <- (in(n) <- (in(n) <- outside, '1'), '1')
+Local: x+1 <- in(n) <- outside
+SwapFields: p.A+2 <- in(b) <- outside
+AddrField: *q+3 <- in(b) <- outside
+Cond: x+5 <- z+4 <- (y+2 <- in(b) <- outside, '1')
+Min: in(a) <- outside, in(b) <- outside
+LenOf: in(s) <- outside
+Late: out(origins.Late.func1) <- out(origins.Late.func1) <- out(origins.Late.func1) <- x+4 <- (x+4 <- (x+2 <- in(a) <- outside, '1'), '1')
+Appended: in(b) <- outside
+Break: found+4/2 <- i+2/2 <- '1'
+Two: x+2 <- in(a) <- outside
+Two: p.A+3 <- in(b) <- outside
+Assert: n+1 <- in(v) <- outside, '1'
+Assert: n+1 <- zero
+AssertCall: in(a) <- in(a) <- outside
+AssertCall: ok+1 <- out(origins.get) <- in(a) <- in(a) <- outside
+Again: x+3 <- out(origins.add) <- (in(a) <- x+2 <- out(origins.add) <- (in(a) <- x+1 <- in(a) <- outside, in(b) <- in(b) <- outside), in(b) <- in(b))
+Counted: m["n"]+3/2 <- out(origins.add) <- (in(a) <- m["n"]+3/1 <- out(origins.add) <- (in(a) <- zero, in(b) <- '2'), in(b) <- '2')
+Wrapped: outside d.Do
+Kept: unknown: k.Keep got it, and what that does isn't recorded, at @, so it can have changed .N
+Many: unknown: origins.put can change .N, and not all of its calls are recorded
+SignUp: a+1 <- (in(name) <- outside, in(word) <- outside)
+Literal: out(origins.Literal.func1) <- in(y) <- in(b) <- outside
+OneLiner: unknown: @ assigns x more than once
+Inner: x+1 <- in(a) <- outside
+Outer2: x+0 <- in(b) <- outside
+PtrPtr: in(b) <- outside
+Struct: p.B+3 <- in(b) <- outside, p+1 <- in(a) <- outside
+Hold: b+1 <- made
+Hold: 'func'
+Use: unknown: others may have the same place in memory, and one of them was changed meanwhile: @
+Seen: unknown: what this points to can't be followed: sort.Sort got it, and what that does isn't recorded, at @, so it can have changed [0]
+Keys: m[16]+2 <- in(b) <- outside
+Runes: m[97]+2 <- in(b) <- outside
+Any: unknown: nothing tells which element it is
+Same2: unknown: ["x"] changed at @ and at @, and nothing tells which was the last
+Filled: unknown: strconv.AppendInt got it, and what that does isn't recorded, at @, so it can have changed [0]
+Heads: n+5/3 <- (n+5/2 <- (n+5/1 <- (n+2 <- '0', '1'), '1'), '1')
+HeadCount: last+3/2 <- i+2/2 <- (i+2/1 <- in(n) <- outside, '1')

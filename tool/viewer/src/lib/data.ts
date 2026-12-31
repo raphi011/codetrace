@@ -20,6 +20,7 @@ async function read(): Promise<Trace | Review | null> {
   const { values } = d, put = (l: unknown) => ((l as number[] | null) || []).map((k) => values[k]);
   const runs = d.runs.map((r) => {
     for (const n of r.nodes) { n.in = put(n.in); n.out = put(n.out); n.post = put(n.post); n.vals = ((n.vals as { v: unknown }[] | null) || []).map((x) => { x.v = put(x.v); return x; }); }
+    for (const x of r.origin.steps as unknown as Record<string, unknown>[]) for (const k of ['n', 'v', 'h', 'w']) x[k] = values[x[k] as number];
     return { ...r, ...d.codes[r.code] } as unknown as Trace;
   });
   if (!d.review) return runs[0];

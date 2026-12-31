@@ -9,6 +9,7 @@
   import { enlarge } from '../lib/enlarge.svelte';
   import { nav } from '../lib/history.svelte';
   import { objectTitle } from '../lib/objects';
+  import { at } from '../lib/origins';
   import { diff, dull, isError, tidy } from '../lib/values';
   import { viewer } from '../lib/viewer.svelte';
   import { failedAt } from '../lib/words';
@@ -19,6 +20,7 @@
   import Foreign from './Foreign.svelte';
   import ObjectHistory from './ObjectHistory.svelte';
   import ObjectsHere from './ObjectsHere.svelte';
+  import Origin from './Origin.svelte';
   import OpenIn from './OpenIn.svelte';
   import Source from './Source.svelte';
   import Value from './Value.svelte';
@@ -29,7 +31,7 @@
 
   const now = $derived.by(() => {
     if (p) return null;
-    const n = M.T.nodes[a], f = M.fn(a), given = n.in.map((v, j): [string, string] => [f.params[j], v]).filter((x) => !dull(tidy(x[1])));
+    const n = M.T.nodes[a], f = M.fn(a), given = n.in.map((v, j): [string, string, string] => [f.params[j], v, at.given(a, j)]).filter((x) => !dull(tidy(x[1])));
     const recv = f.recv ? given.filter((x) => x[0] === f.params[0]) : [];
     return { n, recv, args: given.filter((x) => !recv.includes(x)), changed: n.in.flatMap((v, j) => (n.post[j] === undefined ? [] : diff(tidy(v), tidy(n.post[j]), f.params[j]))) };
   });
@@ -51,10 +53,10 @@
   const button = 'h-8 rounded-md border px-3 text-[13px] font-medium hover:bg-surface';
 </script>
 
-{#snippet group(title: string, items: [string, string][], id: string, bad = false)}
+{#snippet group(title: string, items: [string, string, string?][], id: string, bad = false)}
   <section class="border-b px-4 py-3.5 last:border-0">
     <h3 class="text-[13px] font-semibold {bad ? 'text-bad' : 'text-mut'}">{title}</h3>
-    {#each items as [n, v], j (id + a + ':' + j)}<div class="mt-2"><Value name={n} value={v} id="{id}{j}" /></div>{/each}
+    {#each items as [n, v, at], j (id + a + ':' + j)}<div class="mt-2"><Value name={n} value={v} {at} id="{id}{j}" /></div>{/each}
   </section>
 {/snippet}
 
@@ -89,7 +91,7 @@
     <div bind:this={box} class="min-h-0 flex-1 overflow-y-auto">
       {#if now}
         {const n = $derived(now.n)}
-        {#if n.panic}{@render group(failedAt(M, a), n.threw ? [['', n.threw]] : [], 'out', true)}{:else}{@render group(n.out.length ? 'Returned' : 'Returned nothing', n.out.map((v, j) => [result(j), v]), 'out', M.failed(a))}{/if}
+        {#if n.panic}{@render group(failedAt(M, a), n.threw ? [['', n.threw]] : [], 'out', true)}{:else}{@render group(n.out.length ? 'Returned' : 'Returned nothing', n.out.map((v, j) => [result(j), v, at.gave(a, j)]), 'out', M.failed(a))}{/if}
         {@render group(now.args.length ? 'Given' : 'Given nothing that was recorded', now.args, 'in')}
         {#if now.changed.length}
           <section class="border-b px-4 py-3.5 last:border-0">
@@ -128,7 +130,7 @@
         <p class="border-b px-4 py-3 font-mono text-[13px] leading-normal wrap-anywhere">{p.sig}</p>
         <p class="px-4 py-3.5 leading-relaxed">This lives outside your module, so it isn't in the trace.{#if p.url.startsWith('https://')}<br><a class="inline-flex items-center gap-1.5 font-medium text-accent hover:underline" href={p.url} target="_blank" rel="noopener noreferrer">Read the docs on {new URL(p.url).host.replace(/^www\./, '')}<ExternalLink size={13} aria-hidden="true" /></a>{/if}</p>
       {:else if p && 'value' in p}
-        {#key p}<div class="px-4 py-3.5"><Value value={p.value} label={p.name} call={p.call} id="full" raw /></div>{/key}
+        {#key p}<div class="px-4 py-3.5"><Value value={p.value} label={p.name} call={p.call} id="full" raw /></div>{#if p.at && p.call !== undefined}<Origin at={p.at} name={p.name} call={p.call} />{/if}{/key}
       {:else if p && 'text' in p}
         <pre class="px-4 py-3.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{p.text}</pre>
       {/if}

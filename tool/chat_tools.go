@@ -55,6 +55,8 @@ type toolArgs struct {
 	Object              int
 	Type                string
 	Function            string
+	ID, Line            int
+	Name                string
 }
 
 const maxTool = 40000 // characters of one result
@@ -72,6 +74,9 @@ func mcpLoop(in io.Reader, out io.Writer, files *folder, review bool, run func(s
 			obj{"ids": obj{"type": "array", "items": obj{"type": "integer"}, "description": "IDs from outline"}, "round": is("integer", "For long loops: the round to show")}),
 		tool("behaviour", "What one function did over all its calls in this recording: the ways through it with example arguments and results, errors, the same arguments with other results, callers and callees. It is what was seen, not a specification.", []string{"function"},
 			obj{"function": is("string", "Name as in outline, such as Service.Create, or a place such as orders/orders.go:40")}),
+		tool("origin", "Where a recorded value came from: the assignments, results and arguments that it was made of, back to the literals and to what came from outside. It says unknown, and why, where nothing proves the next step.", []string{"id", "name"},
+			obj{"id": is("integer", "ID of the call, from outline"), "name": is("string", "The value as show names it, such as total, order.Total or items[0].Qty, or return, or return.1 for the second result"),
+				"line": is("integer", "The value that the name got on this line. Without it, the last one"), "round": is("integer", "In this round of the loop around the line")}),
 	}
 	tools = append(tools, tool("history", "The state of objects over time. Without an ID: the objects whose fields were seen to change. With one, as in Order #3: where it was first seen, each change with the line that made it or the two places it was between, and where it was passed.", []string{},
 		obj{"object": is("integer", "ID of an object: the number behind its type, which show and this list have"), "type": is("string", "Only list objects of this type, such as Order"), "all": is("boolean", "Also objects without a change, and where one was only a part of what was passed")}))
@@ -163,6 +168,12 @@ func mcpLoop(in io.Reader, out io.Writer, files *folder, review bool, run func(s
 				if s = "Give the name of a function from outline."; a.Function != "" && !strings.HasPrefix(a.Function, "-") {
 					s = run(of, "behaviour", a.Function)
 				}
+			case "origin":
+				if strings.HasPrefix(a.Name, "-") {
+					err = errors.New("a value's name can't begin with -")
+					break
+				}
+				s = run(of, "origin", fmt.Sprintf("-line=%d", a.Line), fmt.Sprintf("-round=%d", a.Round), fmt.Sprintf("#%d", a.ID), a.Name)
 			case "list":
 				s, err = files.list(a.Path)
 			case "read":

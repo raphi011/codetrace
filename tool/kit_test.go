@@ -149,8 +149,12 @@ func (b broken) begin(r Request) (session, error) {
 
 // It has no coverage: each mistake would differ from that, and the comments have to find it without.
 func (p play) finish(bool) (*Program, *Coverage, error) {
-	x := &Program{}
-	return x, nil, json.Unmarshal(p.program, x)
+	l := &kitLog{Program: &Program{}}
+	err := json.Unmarshal(p.program, l.Program)
+	if err == nil && p.mistake != nil {
+		p.mistake(l)
+	}
+	return l.Program, nil, err
 }
 
 func (p play) test(record bool) (said, error) {
@@ -334,6 +338,13 @@ func TestKitFindsMistakes(t *testing.T) {
 		"failed test": func(l *kitLog) {
 			if !l.said.Late {
 				l.said.Test = "passed"
+			}
+		},
+		"origins": func(l *kitLog) { // the arguments of a call are the wrong way round
+			for _, c := range l.Flow.Calls {
+				if c.To >= 0 && l.Fns[c.To].Name == "less" {
+					slices.Reverse(c.X)
+				}
 			}
 		},
 		"speed": func(l *kitLog) { // beyond what the test allows below

@@ -21,7 +21,7 @@ func TestHistoryPage(t *testing.T) {
 			has(t, said, fmt.Sprintf("Set by line %d of objects.rounds, as o.Total | code o.Total = %d\n    Total: %d -> %d\n", shopLine(t, "o.Total += 10*i"), total, was, total))
 		}
 	}
-	has(t, said, "== Order #1\nFirst seen at line", "Passed to objects.check, as o | head", "objects.check has o:Order #1")
+	has(t, said, "== Order #1\nFirst seen at line", "Passed to objects.check, as o | head", "objects.check has o:Order #1", "\n1.i0 is Order #1\n")
 	if strings.Contains(said, "an address of another") {
 		t.Errorf("a number alone doesn't say which object it is:\n%s", said)
 	}
