@@ -30,7 +30,7 @@ A few words mean the same everywhere. A **recording** is what one test did. A **
 | `record -run TestName` | runs the test twice, once for the language's own coverage and once recorded, and compares them |
 | `view` | writes and opens the page |
 | `outline`, `show ID` | the recording as text, for an agent or the terminal |
-| `origin ID NAME` | where a value came from, back to its inputs |
+| `origin ID NAME` | where a value came from, back to its inputs (experimental) |
 | `history`, `history ID` | the objects that changed, and what happened to one of them |
 | `annotate FILE` | checks notes against the recording and adds the valid ones |
 | `notes` | lists the notes, `annotate -drop ID` removes one |
@@ -53,7 +53,7 @@ The icon beside the title says how the recording was checked: grey when nothing 
 
 The page and `outline` name the commit that was checked out, and say when the traced directory had uncommitted changes, because then the commit alone isn't what ran.
 
-**Where did this value come from?** Press a value in **Values** or beside a line, and the panel shows the way back: which assignment, which call's result, which argument of which caller, down to a literal or to what came from outside, such as the test. Each step leads to its line, in the round of its loop. Where several went into a value, as in a sum, all are shown. `codetrace origin 12 order.Total` tells the same in the terminal, and `-line` and `-round` pick one of several values.
+**Where did this value come from?** Press a value in **Values** or beside a line, and the panel shows the way back: which assignment, which call's result, which argument of which caller, down to a literal or to what came from outside, such as the test. Each step leads to its line, in the round of its loop. Where several went into a value, as in a sum, all are shown. `codetrace origin 4 order.Total` tells the same in the terminal, and `-line` and `-round` pick one of several values. This is experimental: it is worked out from the recording and the source and can still be wrong, so check the lines it names.
 
 It is worked out from the source and the calls that were recorded, never from values that look alike. Where that isn't enough, it says "unknown" and why: a write through a pointer that could have been to another place, a call that was only counted, code that isn't recorded and could have changed it, another goroutine, a channel, an element of an array. A place with an equal value is then at most named as "same value, not proven". The conditions that led to a line aren't part of the way. This is only there for Go so far, and for recordings made since it exists.
 

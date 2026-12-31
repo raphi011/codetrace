@@ -22,7 +22,7 @@ type pageStep struct {
 	Q     int    `json:"q,omitempty"` // an event of the round that it was in
 	Name  int    `json:"n"`
 	Value int    `json:"v"`
-	Round int    `json:"r,omitempty"`
+	Round int    `json:"r,omitempty"` // of the loop around it, in the current round of the one around that
 	How   int    `json:"h"`
 	Why   int    `json:"w"`
 	Whole bool   `json:"d,omitempty"`
@@ -36,7 +36,14 @@ const (
 	originParts = 24        // of a value that a reader can ask for in the page
 )
 
-func (t *Trace) pageOrigin(p *pool) *pageOrigin {
+func (t *Trace) pageOrigin(p *pool) (out *pageOrigin) {
+	if err := tried(func() { out = t.wayBack(p) }); err != nil {
+		return &pageOrigin{Steps: []pageStep{}, Of: map[string]int{}, Why: originFailed}
+	}
+	return
+}
+
+func (t *Trace) wayBack(p *pool) *pageOrigin {
 	out := &pageOrigin{Steps: []pageStep{}, Of: map[string]int{}}
 	if t.Flow == nil {
 		out.Why = t.noFlow()
@@ -70,8 +77,13 @@ func (t *Trace) pageOrigin(p *pool) *pageOrigin {
 			out.Cut = true
 			return false
 		}
-		out.Of[key] = o.ask(s)
-		return true
+		n := len(o.steps)
+		if i := o.ask(s); o.work < originWait {
+			out.Of[key] = i
+			return true
+		}
+		o.steps, out.Cut = o.steps[:n], true // it isn't the whole answer
+		return false
 	}
 	each(func(key string, s valueSpot, _ string) bool { return ask(key, s) })
 	each(func(key string, s valueSpot, v string) bool {
@@ -83,15 +95,13 @@ func (t *Trace) pageOrigin(p *pool) *pageOrigin {
 		return true
 	})
 	num := func(s string) int { return p.numbers([]string{s})[0] }
-	for i, x := range o.steps {
-		s := pageStep{Kind: x.Kind, Call: x.Call, Line: x.Line, Name: num(x.Name), Value: num(x.Value), Round: x.Round, How: num(x.How), Why: num(x.Why), Whole: x.Whole, From: x.From, Maybe: x.Maybe}
+	for _, x := range o.steps {
+		s := pageStep{Kind: x.Kind, Call: x.Call, Line: x.Line, Name: num(x.Name), Value: num(x.Value), Q: x.q, How: num(x.How), Why: num(x.Why), Whole: x.Whole, From: x.From, Maybe: x.Maybe}
 		if x.Call < 0 {
 			s.File = x.File
 		}
-		if k := o.of[i]; k.kind == 'v' {
-			s.Q = t.Nodes[k.node].Vals[k.a].Q
-		} else if k.kind == 'u' {
-			s.Q = k.b
+		if x.Round > 0 {
+			s.Round = o.roundHere(x.Call, x.Line, x.q)
 		}
 		out.Steps = append(out.Steps, s)
 	}

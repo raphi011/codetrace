@@ -1,11 +1,18 @@
 Bumpy: last+3/3 <- i+2/3 <- (i+4/2 <- (i+2/2 <- (i+4/1 <- (i+2/1 <- '0', '1'), '1'), '1'), '1')
+Embedded: x+1 <- outside a file, by go:embed: that isn't recorded, so nothing tells how it made this
+Cast: q+4 <- v+2 <- p+1 <- in(a) <- outside
+CastNot: n+2 <- zero
+Skipped: out(origins.tells) <- in(v) <- (in(c) <- outside, unknown: said didn't run, or isn't recorded)
+Letters: n+3/5 <- i+2/5 <- '"héllo"'
+Middle: in(b) <- outside
+Held: out(origins.Box.Got) <- in(b.N) <- v.N+1 <- in(a) <- outside
 Jump: x+4 <- (x+4 <- (x+1 <- in(a) <- outside, '2'), '2')
 Promoted: o.N+2 <- in(b) <- outside
 PromotedPtr: q.N+3 <- in(b) <- outside
 Value: p.N+1 <- in(a) <- outside
 Methods: q.N+2 <- out(origins.Box.With) <- b.N+1 <- in(n) <- in(b) <- outside, '100', b.N+1 <- in(n) <- (in(a) <- outside, '1')
 Tally: m[w]+3/3 <- (m[w]+3/1 <- (zero, '1'), '1')
-Deleted: unknown: an element of it was changed at @, and nothing tells which
+Deleted: delete(m, "x")+2 <- zero
 Cleared: unknown: an element of it was changed at @, and nothing tells which
 Copied: unknown: an element of it was changed at @, and nothing tells which
 Errs: n+3 <- out(origins.parse) <- n+1 <- outside strconv.Atoi: that isn't recorded, so nothing tells how it made this
@@ -19,14 +26,14 @@ NestedPtr: p.N+3/1 <- (in(a) <- outside, in(b) <- outside)
 RangeCopy: in(a) <- outside
 Iface: p.N+3 <- in(b) <- outside
 Switch: x+2 <- in(v) <- outside
-Switch: outside v.N
+Switch: unknown: .N came from outside, but recorded code can have put it there before: origins.Cast at @. What happened in between isn't recorded
 Stores: s.Get("a").N+4 <- (in(a) <- outside, '1')
 Loopy: i+2/2 <- (i+2/1 <- '0', '1')
-Walk: n+3/2 <- (n+3/1 <- (n+1 <- '0', outside b.N), outside b.Next.N)
-Walk: n+3/2 <- (n+3/1 <- (n+1 <- '0', outside b.N), outside b.Next.N)
-Method: unknown: others may have the same place in memory, and one of them was changed meanwhile: @
+Walk: n+3/2 <- (n+3/1 <- (n+1 <- '0', unknown: .N came from outside, but recorded code can have put it there before: origins.Stores at @, origins.Stores at @, origins.Stores at @ and 1 more. What happened in between isn't recorded), unknown: .N came from outside, but recorded code can have put it there before: origins.Stores at @, origins.Stores at @, origins.Stores at @ and 1 more. What happened in between isn't recorded)
+Walk: n+3/2 <- (n+3/1 <- (n+1 <- '0', unknown: .N came from outside, but recorded code can have put it there before: origins.Stores at @, origins.Stores at @, origins.Stores at @ and 1 more. What happened in between isn't recorded), unknown: .N came from outside, but recorded code can have put it there before: origins.Stores at @, origins.Stores at @, origins.Stores at @ and 1 more. What happened in between isn't recorded)
+Method: b.N+1 <- in(n) <- in(b) <- outside
 DeferArg: in(b) <- outside
-DeferLoop: unknown: others may have the same place in memory, and one of them was changed meanwhile: @
+DeferLoop: b.N+1 <- in(n) <- i+1/1 <- '0'
 Redeclared: x+2 <- y+1 <- '1', '10', z+2 <- x+1 <- in(a) <- outside
 Compound: x+3 <- x+2 <- (x+1 <- in(a) <- outside, in(b) <- outside)
 Interleaved: p.N+5 <- (y+4 <- p.N+3 <- (x+2 <- in(a) <- outside, '1'), x+2)
@@ -49,7 +56,7 @@ AssertCall: ok+1 <- out(origins.get) <- in(a) <- in(a) <- outside
 Again: x+3 <- out(origins.add) <- (in(a) <- x+2 <- out(origins.add) <- (in(a) <- x+1 <- in(a) <- outside, in(b) <- in(b) <- outside), in(b) <- in(b))
 Counted: m["n"]+3/2 <- out(origins.add) <- (in(a) <- m["n"]+3/1 <- out(origins.add) <- (in(a) <- zero, in(b) <- '2'), in(b) <- '2')
 Wrapped: outside d.Do
-Kept: unknown: k.Keep got it, and what that does isn't recorded, at @, so it can have changed .N
+Kept: unknown: k.Poke got it, and what that does isn't recorded at @, and it can have changed .N
 Many: unknown: origins.put can change .N, and not all of its calls are recorded
 SignUp: a+1 <- (in(name) <- outside, in(word) <- outside)
 Literal: out(origins.Literal.func1) <- in(y) <- in(b) <- outside

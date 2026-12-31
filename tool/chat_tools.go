@@ -74,7 +74,7 @@ func mcpLoop(in io.Reader, out io.Writer, files *folder, review bool, run func(s
 			obj{"ids": obj{"type": "array", "items": obj{"type": "integer"}, "description": "IDs from outline"}, "round": is("integer", "For long loops: the round to show")}),
 		tool("behaviour", "What one function did over all its calls in this recording: the ways through it with example arguments and results, errors, the same arguments with other results, callers and callees. It is what was seen, not a specification.", []string{"function"},
 			obj{"function": is("string", "Name as in outline, such as Service.Create, or a place such as orders/orders.go:40")}),
-		tool("origin", "Where a recorded value came from: the assignments, results and arguments that it was made of, back to the literals and to what came from outside. It says unknown, and why, where nothing proves the next step.", []string{"id", "name"},
+		tool("origin", "Experimental. Where a recorded value came from: the assignments, results and arguments that it was made of, back to the literals and to what came from outside. It says unknown, and why, where nothing proves the next step. It is worked out from the recording and the source and can still be wrong: check the lines it names with show before you rely on it.", []string{"id", "name"},
 			obj{"id": is("integer", "ID of the call, from outline"), "name": is("string", "The value as show names it, such as total, order.Total or items[0].Qty, or return, or return.1 for the second result"),
 				"line": is("integer", "The value that the name got on this line. Without it, the last one"), "round": is("integer", "In this round of the loop around the line")}),
 	}

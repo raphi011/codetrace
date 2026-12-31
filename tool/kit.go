@@ -400,14 +400,18 @@ func (t *Trace) lacks(w want) string {
 		if t.Flow == nil {
 			return "the adapter gives no flow, so nothing tells where a value came from"
 		}
-		o := t.origins()
 		var all []string
-		for i, n := range t.Nodes {
-			if t.Fns[n.Fn].File == w.file {
-				for _, s := range t.spots(i, name, w.line) {
-					all = append(all, strings.Join(o.ends(o.ask(s)), ", "))
+		if err := tried(func() {
+			o := t.origins()
+			for i, n := range t.Nodes {
+				if t.Fns[n.Fn].File == w.file {
+					for _, s := range t.spots(i, name, w.line) {
+						all = append(all, strings.Join(o.ends(o.ask(s)), ", "))
+					}
 				}
 			}
+		}); err != nil {
+			return fmt.Sprintf("%s (%v)", originFailed, err)
 		}
 		if slices.Contains(all, want) {
 			return ""

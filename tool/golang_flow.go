@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
+	goversion "go/version"
 	"io/fs"
 	"maps"
 	"path"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
@@ -37,6 +40,14 @@ type goFlow struct {
 	all      []*packages.Package
 	recorded map[*ast.File]string // with their names. Others aren't recorded
 	names    *again
+	hide     *regexp.Regexp
+	consts   map[types.Object]goConst
+	canon    map[*types.Var]string // the struct that a field is of, by the names of all its fields
+	looked   map[*types.Package]bool
+	numbers  map[types.Object]int      // of named types
+	embedded map[types.Object]bool     // types that a struct embeds, and
+	parts    []*types.Interface        // interfaces that one does
+	anyPart  bool                      // a test embeds what can't be looked up
 	later    ast.Expr                  // what runs after an assignment before its values are logged
 	tested   map[string]bool           // names that the tests use, whose code isn't recorded
 	whole    bool                      // all of the module was read, so nobody else can change what it has
@@ -48,15 +59,18 @@ type goFlow struct {
 	in       [2]int // the lines of the statement
 	seg      int
 	some     bool
-	head     bool             // it is what a loop does before each round
-	read     map[ast.Expr]*Ex // each once, or its calls would be there twice
+	quiet    bool                // no event tells what is assigned
+	selected map[*types.Var]bool // fields that the module names
+	others   []types.Type        // that values in the module have, beside named: an interface can hold one
+	head     bool                // it is what a loop does before each round
+	read     map[ast.Expr]*Ex    // each once, or its calls would be there twice
 }
 
 const anyClass = 0 // of what a generic function writes: it can be of each class
 
 // flowOf is nil for a module whose code can't be followed.
-func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string, names *again, dir, root string) *Flow {
-	g := &goFlow{Flow: &Flow{Types: []FlowType{{}}, Vars: []FlowVar{}, Sites: []FlowSite{}, Calls: []FlowCall{}, Rets: []FlowRet{}, Fns: make([]FlowFn, len(t.Fns))}, t: t, all: pkgs, recorded: recorded, names: names, at: map[string]int{}, segs: map[int][]int{},
+func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string, names *again, hide *regexp.Regexp, dir, root string) *Flow {
+	g := &goFlow{Flow: &Flow{Types: []FlowType{{}}, Vars: []FlowVar{}, Sites: []FlowSite{}, Calls: []FlowCall{}, Rets: []FlowRet{}, Fns: make([]FlowFn, len(t.Fns))}, t: t, all: pkgs, recorded: recorded, names: names, hide: hide, consts: map[types.Object]goConst{}, canon: map[*types.Var]string{}, looked: map[*types.Package]bool{}, numbers: map[types.Object]int{}, embedded: map[types.Object]bool{}, at: map[string]int{}, segs: map[int][]int{},
 		funcs: map[*types.Func]int{}, vars: map[types.Object]int{}, class: map[string]int{"": anyClass}, tested: map[string]bool{}, whole: dir == root,
 		declared: map[types.Object]ast.Node{}, boxed: map[types.Object]bool{}, odd: map[types.Object]string{}, loose: map[types.Object]bool{}, read: map[ast.Expr]*Ex{}}
 	for i, f := range t.Fns {
@@ -66,6 +80,7 @@ func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string,
 	for i, s := range t.Segs {
 		g.segs[s.Fn] = append(g.segs[s.Fn], i)
 	}
+	var tests []*ast.File
 	filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
 		if err == nil && strings.HasSuffix(p, "_test.go") {
 			if f, _ := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution); f != nil {
@@ -75,6 +90,7 @@ func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string,
 					}
 					return true
 				})
+				tests = append(tests, f)
 			}
 		}
 		return nil
@@ -102,6 +118,11 @@ func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string,
 				}
 			}
 		}
+	}
+	g.mentions()
+	each(func(f *ast.File) { g.declares(f) })
+	for _, f := range tests {
+		g.embeds(f)
 	}
 	each(func(f *ast.File) {
 		for _, d := range f.Decls {
@@ -131,7 +152,233 @@ func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string,
 			}
 		}
 	})
+	g.Flow.unshare()
 	return g.Flow
+}
+
+// mentions notes which fields the code names, and the types beside those in named that have methods.
+func (g *goFlow) mentions() {
+	g.selected = map[*types.Var]bool{}
+	seen := map[types.Type]bool{}
+	for _, n := range g.named {
+		seen[n] = true
+	}
+	var texts []string
+	at := map[string]types.Type{}
+	add := func(t types.Type) {
+		if t == nil {
+			return
+		}
+		t = types.Unalias(t)
+		if p, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(p.Elem())
+		}
+		if seen[t] || types.IsInterface(t) {
+			return
+		}
+		if n, ok := t.(*types.Named); ok && seen[n.Origin()] { // a generic one that named has
+			return
+		}
+		seen[t] = true
+		if types.NewMethodSet(types.NewPointer(t)).Len() > 0 {
+			k := types.TypeString(t, nil)
+			for at[k] != nil && !types.Identical(at[k], t) { // of two functions
+				k += "'"
+			}
+			if at[k] == nil {
+				texts = append(texts, k)
+				at[k] = t
+			}
+		}
+	}
+	for _, p := range g.all {
+		if p.Module == nil {
+			continue
+		}
+		for _, s := range p.TypesInfo.Selections {
+			t := s.Recv()
+			for _, i := range s.Index() {
+				if q, ok := t.Underlying().(*types.Pointer); ok {
+					t = q.Elem()
+				}
+				u, ok := t.Underlying().(*types.Struct)
+				if !ok || i >= u.NumFields() {
+					break
+				}
+				g.selected[u.Field(i).Origin()] = true
+				t = u.Field(i).Type()
+			}
+		}
+		for _, o := range p.TypesInfo.Uses {
+			if v, ok := o.(*types.Var); ok && v.IsField() { // in T{f: x}
+				g.selected[v.Origin()] = true
+			}
+		}
+		for _, t := range p.TypesInfo.Types {
+			add(t.Type)
+		}
+	}
+	slices.Sort(texts)
+	for _, k := range texts {
+		g.others = append(g.others, at[k])
+	}
+}
+
+// goConst is what a constant was declared with.
+type goConst struct {
+	info *types.Info
+	is   ast.Expr
+	seen bool // its file is recorded
+}
+
+// declares notes what a file has that can matter anywhere: constants, structs and what they embed.
+func (g *goFlow) declares(f *ast.File) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.GenDecl:
+			if v.Tok != token.CONST {
+				return true
+			}
+			var last []ast.Expr
+			for _, sp := range v.Specs {
+				sp := sp.(*ast.ValueSpec)
+				if len(sp.Values) > 0 {
+					last = sp.Values
+				}
+				for i, id := range sp.Names {
+					if o := g.info.Defs[id]; o != nil && i < len(last) {
+						g.consts[o] = goConst{g.info, last[i], g.file != ""}
+					}
+				}
+			}
+		case *ast.StructType:
+			t := g.info.TypeOf(v)
+			if t == nil {
+				return true
+			}
+			g.structs(t)
+			for f := range t.(*types.Struct).Fields() {
+				if !f.Embedded() {
+					continue
+				}
+				if i, ok := f.Type().Underlying().(*types.Interface); ok {
+					g.parts = append(g.parts, i)
+				} else if n := namedOf(f.Type()); n != nil {
+					g.embedded[n.Origin().Obj()] = true
+				}
+			}
+		}
+		return true
+	})
+}
+
+// embeds notes the same for a test, of which only the text was read.
+func (g *goFlow) embeds(f *ast.File) {
+	from := map[string]string{}
+	for _, im := range f.Imports {
+		p, _ := strconv.Unquote(im.Path.Value)
+		if from[path.Base(p)] = p; im.Name != nil {
+			from[im.Name.Name] = p
+		}
+	}
+	add := func(o types.Object) bool {
+		t, ok := o.(*types.TypeName)
+		if !ok {
+			return false
+		}
+		if i, ok := t.Type().Underlying().(*types.Interface); ok {
+			g.parts = append(g.parts, i)
+		} else if n := namedOf(t.Type()); n != nil {
+			g.embedded[n.Origin().Obj()] = true
+		}
+		return true
+	}
+	own := map[string]bool{} // what the test itself declares
+	ast.Inspect(f, func(n ast.Node) bool {
+		if t, ok := n.(*ast.TypeSpec); ok {
+			if _, i := t.Type.(*ast.InterfaceType); !i {
+				own[t.Name.Name] = true
+			}
+		}
+		return true
+	})
+	ast.Inspect(f, func(n ast.Node) bool {
+		st, ok := n.(*ast.StructType)
+		if !ok {
+			return true
+		}
+		for _, fd := range st.Fields.List {
+			if fd.Names != nil {
+				continue
+			}
+			x := fd.Type
+			if p, ok := x.(*ast.StarExpr); ok {
+				x = p.X
+			}
+			switch i := x.(type) {
+			case *ast.IndexExpr:
+				x = i.X
+			case *ast.IndexListExpr:
+				x = i.X
+			}
+			found := false
+			switch v := x.(type) {
+			case *ast.Ident:
+				found = own[v.Name]
+				for _, p := range g.all {
+					if p.Module != nil && add(p.Types.Scope().Lookup(v.Name)) {
+						found = true
+					}
+				}
+			case *ast.SelectorExpr:
+				if id, ok := v.X.(*ast.Ident); ok {
+					packages.Visit(g.all, func(p *packages.Package) bool {
+						if p.PkgPath == from[id.Name] && p.Types != nil && add(p.Types.Scope().Lookup(v.Sel.Name)) {
+							found = true
+						}
+						return true
+					}, nil)
+				}
+			}
+			g.anyPart = g.anyPart || !found
+		}
+		return true
+	})
+}
+
+// embeddable tells whether a call through an interface can be of a method for a part of what the interface holds.
+func (g *goFlow) embeddable(n *types.Named) bool {
+	return g.anyPart || g.embedded[n.Origin().Obj()] || slices.ContainsFunc(g.parts, func(i *types.Interface) bool { return g.implements(n, i) })
+}
+
+// told says whether the value of a constant expression can be: not if a constant in it has a name that is to be redacted,
+// or is in a file that isn't recorded, whose name it gives then.
+func (g *goFlow) told(info *types.Info, e ast.Expr) (hidden bool, unseen string) {
+	done := map[types.Object]bool{}
+	var look func(info *types.Info, e ast.Expr)
+	look = func(info *types.Info, e ast.Expr) {
+		ast.Inspect(e, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			o, ok := info.Uses[id].(*types.Const)
+			if !ok || done[o] {
+				return true
+			}
+			done[o] = true
+			hidden = hidden || secret(g.hide, o.Name())
+			if c, ok := g.consts[o]; ok {
+				if !c.seen {
+					unseen = cmp.Or(unseen, o.Pkg().Name()+"."+o.Name())
+				}
+				look(c.info, c.is)
+			}
+			return true
+		})
+	}
+	look(info, e)
+	return
 }
 
 func (g *goFlow) pos(x token.Pos) [2]int {
@@ -154,7 +401,18 @@ func (g *goFlow) uses(f *ast.File) {
 	var stack []ast.Node
 	writes := map[types.Object]int{}
 	inner := map[types.Object]bool{}
-	loops := map[types.Object]bool{}
+	loops, rounds := map[types.Object]bool{}, map[types.Object]bool{}
+	old := g.info.FileVersions[f]
+	if old == "" && g.p.Module.GoVersion != "" {
+		old = "go" + g.p.Module.GoVersion
+	}
+	shared := func(e ast.Expr) { // one variable for all rounds of a loop
+		if id, ok := e.(*ast.Ident); ok && old != "" && goversion.Compare(old, "go1.22") < 0 {
+			if o := g.info.Defs[id]; o != nil {
+				rounds[o] = true
+			}
+		}
+	}
 	fn := func() ast.Node {
 		for i := len(stack) - 1; i >= 0; i-- {
 			switch stack[i].(type) {
@@ -203,6 +461,10 @@ func (g *goFlow) uses(f *ast.File) {
 		case *ast.IncDecStmt:
 			write(x.X)
 		case *ast.RangeStmt:
+			if x.Tok == token.DEFINE {
+				shared(x.Key)
+				shared(x.Value)
+			}
 			if x.Tok == token.ASSIGN {
 				write(x.Key)
 				if x.Value != nil {
@@ -212,6 +474,7 @@ func (g *goFlow) uses(f *ast.File) {
 		case *ast.ForStmt:
 			if a, ok := x.Init.(*ast.AssignStmt); ok && a.Tok == token.DEFINE {
 				for _, l := range a.Lhs {
+					shared(l)
 					if id, ok := l.(*ast.Ident); ok && g.info.Defs[id] != nil {
 						loops[g.info.Defs[id]] = true
 					}
@@ -247,12 +510,31 @@ func (g *goFlow) uses(f *ast.File) {
 				if v := g.held(x.X); v != nil {
 					g.odd[v] = "it is an array that a slice shares"
 				}
+				g.aliased(x.X)
+				g.element(g.info.TypeOf(x.X))
+			} else if p, ok := g.info.TypeOf(x.X).Underlying().(*types.Pointer); ok {
+				g.element(p.Elem())
 			}
 		case *ast.SelectorExpr:
 			if s := g.info.Selections[x]; s != nil && s.Kind() == types.MethodVal {
 				if _, ptr := s.Obj().(*types.Func).Signature().Recv().Type().(*types.Pointer); ptr && !isPointer(s.Recv()) {
 					if v := g.held(x.X); v != nil {
 						g.boxed[v] = true
+					}
+				}
+				if _, ptr := s.Obj().(*types.Func).Signature().Recv().Type().(*types.Pointer); ptr { // it takes the address of what it is called on
+					g.aliased(x.X)
+					t := s.Recv()
+					for _, i := range s.Index()[:len(s.Index())-1] { // and of what is embedded there
+						if p, ok := t.Underlying().(*types.Pointer); ok {
+							t = p.Elem()
+						}
+						u, ok := t.Underlying().(*types.Struct)
+						if !ok {
+							break
+						}
+						g.alias(g.fieldClass(u.Field(i)))
+						t = u.Field(i).Type()
 					}
 				}
 			}
@@ -264,6 +546,11 @@ func (g *goFlow) uses(f *ast.File) {
 			if g.boxed[v] = true; loops[v] {
 				g.odd[v] = "each round of the loop has its own, and inner functions use it"
 			}
+		}
+	}
+	for v := range rounds {
+		if inner[v] || g.boxed[v] {
+			g.odd[v] = "all rounds of the loop share it, as they did before Go 1.22"
 		}
 	}
 	for v := range g.boxed {
@@ -317,13 +604,22 @@ func (g *goFlow) held(e ast.Expr) types.Object {
 	}
 }
 
+func (g *goFlow) alias(c int) {
+	if !slices.Contains(g.Alias, c) {
+		g.Alias = append(g.Alias, c)
+	}
+}
+
+// element notes that something leads to the elements of an array.
+func (g *goFlow) element(t types.Type) {
+	if t != nil {
+		g.alias(g.Types[g.typ(t)].In)
+	}
+}
+
 // aliased notes that a pointer to a field or an element exists.
 func (g *goFlow) aliased(e ast.Expr) {
-	add := func(c int) {
-		if !slices.Contains(g.Alias, c) {
-			g.Alias = append(g.Alias, c)
-		}
-	}
+	add := g.alias
 	switch v := ast.Unparen(e).(type) {
 	case *ast.SelectorExpr:
 		if s := g.info.Selections[v]; s != nil && s.Kind() == types.FieldVal {
@@ -421,80 +717,127 @@ func (g *goFlow) classOf(key string) int {
 	return c
 }
 
-func (g *goFlow) fieldClass(v *types.Var) int { return g.classOf(fmt.Sprintf("field %p", v.Origin())) }
+// Structs that have the same fields can be converted into each other, and pointers to them. So a class is about the names of
+// all fields, and what is of a named type is in the class of what that stands for.
 
-// key names a type, the same for all that a generic one stands for, or is empty if it can be any.
-func (g *goFlow) key(t types.Type) string {
-	switch x := types.Unalias(t).(type) {
-	case *types.TypeParam:
-		return ""
-	case *types.Named:
-		return fmt.Sprintf("%p", x.Origin().Obj())
-	case *types.Pointer:
-		if k := g.key(x.Elem()); k != "" {
-			return "*" + k
+// structs notes the fields of each struct that is in a type.
+func (g *goFlow) structs(t types.Type) {
+	seen := map[types.Type]bool{}
+	var walk func(t types.Type)
+	walk = func(t types.Type) {
+		if seen[t] {
+			return
 		}
-		return ""
-	case *types.Slice:
-		if k := g.key(x.Elem()); k != "" {
-			return "[]" + k
+		seen[t] = true
+		switch u := types.Unalias(t).(type) {
+		case *types.Named:
+			if u.Obj().Pkg() != nil && len(seen) > 1 && g.looked[u.Obj().Pkg()] {
+				return
+			}
+			walk(u.Origin().Underlying())
+		case *types.Pointer:
+			walk(u.Elem())
+		case *types.Slice:
+			walk(u.Elem())
+		case *types.Array:
+			walk(u.Elem())
+		case *types.Chan:
+			walk(u.Elem())
+		case *types.Map:
+			walk(u.Key())
+			walk(u.Elem())
+		case *types.Signature:
+			for v := range u.Params().Variables() {
+				walk(v.Type())
+			}
+			for v := range u.Results().Variables() {
+				walk(v.Type())
+			}
+		case *types.Struct:
+			k := fieldNames(u)
+			for f := range u.Fields() {
+				g.canon[f.Origin()] = k
+				walk(f.Type())
+			}
 		}
-		return ""
-	case *types.Map:
-		if a, b := g.key(x.Key()), g.key(x.Elem()); a != "" && b != "" {
-			return "map[" + a + "]" + b
-		}
-		return ""
-	case *types.Basic:
-		return types.Typ[x.Kind()].Name() // byte is uint8
-	default:
-		if g.generic(x, 0) {
-			return ""
-		}
-		return types.TypeString(x, nil)
 	}
+	walk(t)
 }
 
-// generic tells whether a type that has no name has a type parameter in it.
-func (g *goFlow) generic(t types.Type, deep int) bool {
-	if deep > 20 {
-		return true
+func fieldNames(s *types.Struct) string {
+	var b strings.Builder
+	b.WriteString("struct{")
+	for f := range s.Fields() {
+		b.WriteString(f.Name() + ";")
+	}
+	return b.String() + "}"
+}
+
+func (g *goFlow) fieldClass(v *types.Var) int {
+	v = v.Origin()
+	k, ok := g.canon[v]
+	if !ok && v.Pkg() != nil && !g.looked[v.Pkg()] {
+		g.looked[v.Pkg()] = true
+		for _, n := range v.Pkg().Scope().Names() {
+			if o, ok := v.Pkg().Scope().Lookup(n).(*types.TypeName); ok {
+				g.structs(types.Unalias(o.Type()).Underlying())
+			}
+		}
+		k, ok = g.canon[v]
+	}
+	if !ok { // nothing tells which others are like it
+		return anyClass
+	}
+	return g.classOf("field " + v.Name() + " of " + k)
+}
+
+// key names a type, the same for all that a generic one stands for and that can be converted into each other, or is empty if
+// it can be any.
+func (g *goFlow) key(t types.Type) string { return g.keyIn(t, 0) }
+
+func (g *goFlow) keyIn(t types.Type, deep int) string {
+	if deep > 12 { // it has itself in it
+		return "..."
+	}
+	of := func(before string, ts ...types.Type) string {
+		for _, t := range ts {
+			k := g.keyIn(t, deep+1)
+			if k == "" {
+				return ""
+			}
+			before += k + " "
+		}
+		return before
 	}
 	switch x := types.Unalias(t).(type) {
 	case *types.TypeParam:
-		return true
+		return ""
 	case *types.Named:
-		for a := range x.TypeArgs().Types() {
-			if g.generic(a, deep+1) {
-				return true
-			}
-		}
+		return g.keyIn(x.Underlying(), deep)
 	case *types.Pointer:
-		return g.generic(x.Elem(), deep+1)
+		return of("*", x.Elem())
 	case *types.Slice:
-		return g.generic(x.Elem(), deep+1)
+		return of("[]", x.Elem())
 	case *types.Array:
-		return g.generic(x.Elem(), deep+1)
+		return of(fmt.Sprintf("[%d]", x.Len()), x.Elem())
 	case *types.Chan:
-		return g.generic(x.Elem(), deep+1)
+		return of("chan ", x.Elem())
 	case *types.Map:
-		return g.generic(x.Elem(), deep+1) || g.generic(x.Key(), deep+1)
+		return of("map ", x.Key(), x.Elem())
+	case *types.Basic:
+		return types.Typ[x.Kind()].Name() // byte is uint8
 	case *types.Struct:
-		for f := range x.Fields() {
-			if g.generic(f.Type(), deep+1) {
-				return true
-			}
+		return fieldNames(x)
+	case *types.Interface:
+		var ms []string
+		for m := range x.Methods() {
+			ms = append(ms, m.Name())
 		}
+		return "interface{" + strings.Join(ms, ";") + "}"
 	case *types.Signature:
-		for _, l := range []*types.Tuple{x.Params(), x.Results()} {
-			for v := range l.Variables() {
-				if g.generic(v.Type(), deep+1) {
-					return true
-				}
-			}
-		}
+		return "func"
 	}
-	return false
+	return ""
 }
 
 func (g *goFlow) cell(t types.Type) int {
@@ -521,7 +864,12 @@ func (g *goFlow) typ(t types.Type) int {
 		}
 		return anyClass
 	}
-	if _, ok := types.Unalias(t).(*types.TypeParam); !ok {
+	if n, ok := types.Unalias(t).(*types.Named); ok {
+		x.Named = g.number(n)
+	}
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok || types.IsInterface(t) {
+		x.Any = true
+	} else {
 		switch u := t.Underlying().(type) {
 		case *types.Pointer:
 			x.K, x.El = "ptr", g.typ(u.Elem())
@@ -529,6 +877,11 @@ func (g *goFlow) typ(t types.Type) int {
 			x.K, x.El, x.In = "list", g.typ(u.Elem()), in(u.Elem())
 		case *types.Map:
 			x.K, x.El, x.In = "map", g.typ(u.Elem()), in(u.Elem())
+			if !flat(u.Key()) {
+				x.Key = g.typ(u.Key())
+			}
+		case *types.Array:
+			x.El, x.In = g.typ(u.Elem()), in(u.Elem())
 		case *types.Struct:
 			x.K = "struct"
 			for f := range u.Fields() {
@@ -540,9 +893,21 @@ func (g *goFlow) typ(t types.Type) int {
 	return i
 }
 
+// number is a number for a named type, the same for all that a generic one stands for.
+func (g *goFlow) number(n *types.Named) int {
+	o := n.Origin().Obj()
+	if g.numbers[o] == 0 {
+		g.numbers[o] = len(g.numbers) + 1
+	}
+	return g.numbers[o]
+}
+
 // reach are the classes that who gets a value of a type can write. All of them if it can be anything.
+//
+// What a library's struct holds is only followed through the fields that the module names itself. For the others, it was noted
+// when the module put something there. A library's lists and maps are like any others.
 func (g *goFlow) reach(t types.Type) (cs []int, all bool) {
-	out, seen := map[int]bool{}, map[types.Type]bool{}
+	out, seen, fields := map[int]bool{}, map[types.Type]bool{}, map[*types.Var]bool{}
 	var walk func(t types.Type, held bool)
 	walk = func(t types.Type, held bool) { // held: it is in a place that can be written
 		if t == nil || all {
@@ -554,8 +919,9 @@ func (g *goFlow) reach(t types.Type) (cs []int, all bool) {
 			}
 		}
 		k := types.Unalias(t)
-		if n, ok := k.(*types.Named); ok && !g.own(n) && !types.IsInterface(n) { // what the module put into it was noted then
-			return
+		lib := false
+		if n, ok := k.(*types.Named); ok && !g.own(n) {
+			_, lib = n.Underlying().(*types.Struct)
 		}
 		if seen[k] && !held {
 			return
@@ -581,20 +947,32 @@ func (g *goFlow) reach(t types.Type) (cs []int, all bool) {
 		case *types.Chan:
 			walk(u.Elem(), false)
 		case *types.Array:
+			if held {
+				out[g.Types[g.typ(k)].In] = true
+			}
 			walk(u.Elem(), held)
 		case *types.Struct:
 			for f := range u.Fields() {
+				if lib && !g.selected[f.Origin()] {
+					continue
+				}
 				if held {
-					if c := g.fieldClass(f); out[c] {
+					if fields[f] {
 						continue
-					} else {
-						out[c] = true
 					}
+					c := g.fieldClass(f)
+					fields[f], out[c] = true, true
+					all = all || c == anyClass
 				} else if was {
+					continue
+				}
+				if lib && types.IsInterface(f.Type()) { // that was noted then
 					continue
 				}
 				walk(f.Type(), held)
 			}
+		case *types.Basic:
+			all = all || u.Kind() == types.UnsafePointer
 		case *types.Interface:
 			if _, ok := k.(*types.TypeParam); ok || u.Empty() {
 				all = true
@@ -608,10 +986,22 @@ func (g *goFlow) reach(t types.Type) (cs []int, all bool) {
 					walk(types.NewPointer(n), false)
 				}
 			}
+			for _, t := range g.others {
+				if types.Implements(t, u) || types.Implements(types.NewPointer(t), u) {
+					walk(types.NewPointer(t), false)
+				}
+			}
 		}
 	}
 	walk(t, false)
 	return slices.Sorted(maps.Keys(out)), all
+}
+
+func classes(cs []int, all bool) []int {
+	if all {
+		return []int{anyClass}
+	}
+	return cs
 }
 
 // own tells whether a type is of the module.
@@ -733,6 +1123,13 @@ func (g *goFlow) body(recv *ast.FieldList, t *ast.FuncType, b *ast.BlockStmt) {
 		}
 	}
 	x.Args = at
+	if recv != nil && len(recv.List) == 1 {
+		if t := g.info.TypeOf(recv.List[0].Type); t != nil {
+			if n := namedOf(t); n != nil {
+				x.Of, x.Ptr, x.Part = g.number(n), isPointer(t), g.embeddable(n)
+			}
+		}
+	}
 	g.Fns[id] = x
 	g.seg = g.t.Fns[id].Seg
 	for _, o := range named {
@@ -755,7 +1152,7 @@ func (g *goFlow) segAt(x token.Pos) int {
 }
 
 // part tells whether a segment is a part of an expression.
-func (g *goFlow) part(i int) bool { return g.t.Segs[i].part }
+func (g *goFlow) part(i int) bool { return g.t.Segs[i].Part }
 
 func (g *goFlow) variable(o types.Object) int {
 	if i, ok := g.vars[o]; ok {
@@ -810,7 +1207,7 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 		g.ex(v.Chan)
 		g.ex(v.Value)
 		cs, all := g.reach(g.info.TypeOf(v.Value))
-		g.wild(FlowSite{At: g.span(v), C: cs, All: all, Wild: "it was sent through a channel"})
+		g.wild(FlowSite{At: g.span(v), C: cs, All: all, Keeps: classes(cs, all), Wild: "it was sent through a channel"})
 	case *ast.DeferStmt:
 		g.call(v.Call, "defer")
 	case *ast.GoStmt:
@@ -857,7 +1254,7 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 		g.assign(v)
 	case *ast.IncDecStmt:
 		one := g.one(v)
-		g.write(v, v.X, &Ex{K: exOp, At: g.span(v), T: g.typ(g.info.TypeOf(v.X)), X: []*Ex{g.ex(v.X), one}}, true)
+		g.write(v, v.X, &Ex{K: exOp, At: g.span(v), T: g.typ(g.info.TypeOf(v.X)), X: []*Ex{g.ex(v.X), one}, Op: g.operator(counting(v.Tok), v.X)}, true)
 	case *ast.DeclStmt:
 		d, ok := v.Decl.(*ast.GenDecl)
 		if !ok || d.Tok != token.VAR {
@@ -953,7 +1350,7 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 				g.ex(s.Value)
 				cs, all := g.reach(g.info.TypeOf(s.Value))
 				g.seg = g.segFrom(c.Colon + 1)
-				g.wild(FlowSite{At: g.start(g.seg), C: cs, All: all, Wild: "it was sent through a channel"})
+				g.wild(FlowSite{At: g.start(g.seg), C: cs, All: all, Keeps: classes(cs, all), Wild: "it was sent through a channel"})
 			case *ast.ExprStmt:
 				g.ex(s.X)
 			case *ast.AssignStmt:
@@ -1000,7 +1397,7 @@ func (g *goFlow) simple(s ast.Stmt) {
 func (g *goFlow) assign(v *ast.AssignStmt) {
 	if v.Tok != token.ASSIGN && v.Tok != token.DEFINE {
 		x := g.ex(v.Lhs[0])
-		g.write(v, v.Lhs[0], &Ex{K: exOp, At: g.span(v), T: x.T, X: []*Ex{x, g.ex(v.Rhs[0])}}, true)
+		g.write(v, v.Lhs[0], &Ex{K: exOp, At: g.span(v), T: x.T, X: []*Ex{x, g.ex(v.Rhs[0])}, Op: g.operator(assigning(v.Tok), v.Lhs[0], v.Rhs[0])}, true)
 		return
 	}
 	var xs []*Ex
@@ -1056,7 +1453,7 @@ func (g *goFlow) write(s ast.Node, e ast.Expr, x *Ex, logged bool) {
 	if a, ok := s.(*ast.AssignStmt); ok {
 		all, from = a.Lhs, append(from, a.Rhs...)
 	}
-	logged = logged && g.names.same(g.info, all, e, from...)
+	logged = logged && !g.quiet && g.names.same(g.info, all, e, from...)
 	if logged {
 		if _, fn := t.Underlying().(*types.Signature); !fn {
 			if w.Name = pureName(e); w.Name != "" {
@@ -1085,24 +1482,6 @@ func (g *goFlow) place(w *FlowSite, e ast.Expr) {
 		}
 		return
 	}
-	// An element of an array is a part of what holds the array, and which one isn't followed.
-	for x := e; ; {
-		switch v := ast.Unparen(x).(type) {
-		case *ast.SelectorExpr:
-			if s := g.info.Selections[v]; s != nil && !s.Indirect() && !isPointer(g.info.TypeOf(v.X)) {
-				x = v.X
-				continue
-			}
-		case *ast.IndexExpr:
-			if _, ok := g.info.TypeOf(v.X).Underlying().(*types.Array); ok {
-				w.From = &Ex{K: exOp, At: w.At, T: g.typ(g.info.TypeOf(v.X)), X: []*Ex{g.ex(v.X), g.ex(v.Index), w.From}}
-				w.Name, w.Line = "", 0
-				g.place(w, v.X)
-				return
-			}
-		}
-		break
-	}
 	w.To = g.ex(e)
 	if o := g.held(e); o != nil {
 		if o.Pkg() != nil && o.Parent() == o.Pkg().Scope() {
@@ -1126,9 +1505,11 @@ func (g *goFlow) place(w *FlowSite, e ast.Expr) {
 		w.C = []int{g.cell(g.info.TypeOf(v))}
 	}
 	w.All = w.C == nil || slices.Contains(w.C, anyClass)
-	keeps, all := g.reach(g.info.TypeOf(e))
-	if w.Keeps = keeps; all {
-		w.Keeps = []int{anyClass}
+	w.Keeps = classes(g.reach(g.info.TypeOf(e)))
+	if v, ok := e.(*ast.IndexExpr); ok {
+		if m, ok := g.info.TypeOf(v.X).Underlying().(*types.Map); ok && !flat(m.Key()) {
+			w.Keeps = append(w.Keeps, classes(g.reach(m.Key()))...)
+		}
 	}
 }
 
@@ -1163,8 +1544,10 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 					g.write(a, l, xs[min(i, len(xs)-1)], false)
 				}
 			}
-		} else {
+		} else { // it is logged in each round, but ran once
+			g.quiet = true
 			g.simple(v.Init)
+			g.quiet = false
 		}
 	}
 	g.seg, g.some, g.head = seg, true, true
@@ -1174,7 +1557,7 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 	next := map[types.Object]*Ex{}
 	switch s := v.Post.(type) {
 	case *ast.IncDecStmt:
-		x := &Ex{K: exOp, At: g.span(s), T: g.typ(g.info.TypeOf(s.X)), X: []*Ex{g.ex(s.X), g.one(s)}}
+		x := &Ex{K: exOp, At: g.span(s), T: g.typ(g.info.TypeOf(s.X)), X: []*Ex{g.ex(s.X), g.one(s)}, Op: g.operator(counting(s.Tok), s.X)}
 		if o := g.held(s.X); o != nil && isIdent(s.X) {
 			next[o] = x
 		} else {
@@ -1191,7 +1574,7 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 			if len(xs) < len(s.Lhs) {
 				x = nth(xs[0], i, g.typ(g.info.TypeOf(l)))
 			} else if s.Tok != token.ASSIGN {
-				x = &Ex{K: exOp, At: g.span(s), T: x.T, X: []*Ex{g.ex(l), x}}
+				x = &Ex{K: exOp, At: g.span(s), T: x.T, X: []*Ex{g.ex(l), x}, Op: g.operator(assigning(s.Tok), l, s.Rhs[0])}
 			}
 			if o := g.held(l); o != nil && isIdent(l) {
 				next[o] = x
@@ -1239,7 +1622,7 @@ func (g *goFlow) ranges(v *ast.RangeStmt, named []types.Object) {
 	case *types.Slice:
 		val = &Ex{K: exElem, At: at, T: g.typ(t.Elem()), X: []*Ex{x, {K: exRound, At: at}}}
 	case *types.Array:
-		val = &Ex{K: exOp, At: at, T: g.typ(t.Elem()), X: []*Ex{x}}
+		val = &Ex{K: exElem, At: at, T: g.typ(t.Elem()), X: []*Ex{x, {K: exRound, At: at}}}
 	case *types.Pointer:
 		val = g.none(at, "it is an element of an array")
 	case *types.Map:
@@ -1248,6 +1631,7 @@ func (g *goFlow) ranges(v *ast.RangeStmt, named []types.Object) {
 	case *types.Basic:
 		if t.Info()&types.IsString != 0 {
 			val = &Ex{K: exOp, At: at, T: g.typ(types.Typ[types.Int32]), X: []*Ex{x}}
+			key = &Ex{K: exOp, At: at, T: g.typ(types.Typ[types.Int]), X: []*Ex{x}} // letters can be several bytes long
 		}
 	case *types.Chan:
 		key = g.none(at, "it came through a channel")
@@ -1317,6 +1701,11 @@ func (g *goFlow) fixed(o *types.Var) (x *Ex, file, why string) {
 					for i, n := range s.Names {
 						if p.TypesInfo.Defs[n] != o {
 							continue
+						}
+						for _, doc := range []*ast.CommentGroup{d.Doc, s.Doc} {
+							if doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return strings.HasPrefix(c.Text, "//go:embed ") }) {
+								return &Ex{K: exLib, At: [4]int{1, 1, 1, 1}, N: "a file, by go:embed"}, g.recorded[f], ""
+							}
 						}
 						if g.recorded[f] == "" || len(s.Values) != len(s.Names) && len(s.Values) > 0 {
 							return nil, "", "a package variable whose value isn't followed"
@@ -1393,7 +1782,15 @@ func (g *goFlow) expr(e ast.Expr) *Ex {
 	at := g.span(e)
 	if tv := g.info.Types[e]; tv.Value != nil {
 		x := &Ex{K: exLit}
-		if v := tv.Value.ExactString(); tv.Value.Kind() == constant.Float {
+		if hidden, unseen := g.told(g.info, e); hidden {
+			x.N = redacted
+			return x
+		} else if unseen != "" {
+			return &Ex{K: exLib, N: unseen}
+		}
+		if n, ok := constant.Int64Val(constant.ToInt(tv.Value)); ok && isDuration(tv.Type) { // it is recorded as such a text
+			x.N = time.Duration(n).String()
+		} else if v := tv.Value.ExactString(); tv.Value.Kind() == constant.Float {
 			x.N = tv.Value.String()
 		} else if l, lit := ast.Unparen(e).(*ast.BasicLit); !lit || l.Value != v {
 			x.N = v
@@ -1422,7 +1819,22 @@ func (g *goFlow) expr(e ast.Expr) *Ex {
 			return g.name(v.Sel, v)
 		}
 		if s.Kind() != types.FieldVal {
+			if m, ok := s.Obj().(*types.Func); ok && s.Kind() == types.MethodVal {
+				if i, ok := g.funcs[m.Origin()]; ok {
+					return &Ex{K: exFunc, V: i, X: []*Ex{g.receiver(v, s)}}
+				}
+			}
 			g.ex(v.X)
+			if s.Kind() == types.MethodVal { // whoever calls it later has what it is a method of
+				cs, all := g.reach(s.Recv())
+				if !isPointer(s.Recv()) && !types.IsInterface(s.Recv()) {
+					c, a := g.reach(types.NewPointer(s.Recv()))
+					cs, all = append(cs, c...), all || a
+				}
+				if cs = classes(cs, all); len(cs) > 0 {
+					g.site(FlowSite{At: at, V: -1, Keeps: cs, Wild: "it was given away"})
+				}
+			}
 			return g.none(at, "it is a method")
 		}
 		return g.fields(v, s.Index())
@@ -1436,7 +1848,7 @@ func (g *goFlow) expr(e ast.Expr) *Ex {
 			i = g.none(i.At, "its key can have any type")
 		}
 		switch t.Underlying().(type) {
-		case *types.Slice, *types.Map:
+		case *types.Slice, *types.Map, *types.Array:
 			return &Ex{K: exElem, X: []*Ex{x, i}}
 		case *types.Pointer:
 			return g.none(at, "it is an element of an array")
@@ -1472,16 +1884,20 @@ func (g *goFlow) expr(e ast.Expr) *Ex {
 			g.ex(v.X)
 			return g.none(at, "it came through a channel")
 		}
-		return &Ex{K: exOp, X: g.exs(v.X)}
+		return &Ex{K: exOp, X: g.exs(v.X), Op: g.operator(v.Op, v.X)}
 	case *ast.BinaryExpr:
 		if v.Op == token.LAND || v.Op == token.LOR {
 			x, was := g.ex(v.X), g.some
 			g.some = true
 			y := g.ex(v.Y)
 			g.some = was
-			return &Ex{K: exSome, X: []*Ex{x, y}}
+			return &Ex{K: exSome, X: []*Ex{x, y}, Op: g.operator(v.Op, v.X, v.Y)}
 		}
-		return &Ex{K: exOp, X: g.exs(v.X, v.Y)}
+		x := &Ex{K: exOp, X: g.exs(v.X, v.Y), Op: g.operator(v.Op, v.X, v.Y)}
+		if b, ok := g.info.TypeOf(v).Underlying().(*types.Basic); ok && (b.Kind() == types.Int || b.Kind() == types.Int64) && slices.Contains([]token.Token{token.ADD, token.SUB, token.MUL, token.QUO, token.REM}, v.Op) {
+			x.N = v.Op.String()
+		}
+		return x
 	case *ast.TypeAssertExpr:
 		x := *g.ex(v.X)
 		x.T = g.typ(g.info.TypeOf(v.Type))
@@ -1493,6 +1909,55 @@ func (g *goFlow) expr(e ast.Expr) *Ex {
 		return g.call(v, "")
 	}
 	return g.none(at, "codetrace doesn't follow such an expression")
+}
+
+// operator names an operator on plain operands, or nothing. What fractions give can't be checked from their texts.
+func (g *goFlow) operator(op token.Token, xs ...ast.Expr) string {
+	kind := ""
+	for _, x := range xs {
+		t := g.info.TypeOf(x)
+		if t == nil {
+			return ""
+		}
+		b, ok := t.Underlying().(*types.Basic)
+		if !ok {
+			return ""
+		}
+		k := ""
+		switch {
+		case b.Info()&types.IsBoolean != 0:
+			k = "bool"
+		case b.Info()&types.IsString != 0:
+			k = "text"
+		case b.Info()&types.IsInteger != 0:
+			if k = "whole"; b.Kind() == types.Int || b.Kind() == types.Int64 || b.Kind() == types.UntypedInt || b.Kind() == types.UntypedRune {
+				k = "int"
+			}
+		default:
+			return ""
+		}
+		if kind = cmp.Or(kind, k); k != kind {
+			if k == "bool" || k == "text" || kind == "bool" || kind == "text" {
+				return ""
+			}
+			kind = "whole" // the count of a shift can have another type
+		}
+	}
+	return kind + " " + op.String()
+}
+
+// assigning is the operator of += and the like, and counting that of ++ and --.
+func assigning(t token.Token) token.Token { return t - token.ADD_ASSIGN + token.ADD }
+func counting(t token.Token) token.Token {
+	if t == token.DEC {
+		return token.SUB
+	}
+	return token.ADD
+}
+
+func isDuration(t types.Type) bool {
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "time" && n.Obj().Name() == "Duration"
 }
 
 func (g *goFlow) name(id *ast.Ident, e ast.Expr) *Ex {
@@ -1565,7 +2030,7 @@ func (g *goFlow) made(v *ast.CompositeLit, ptr bool) *Ex {
 				k = kv.Key.(*ast.Ident).Name
 			}
 		case *types.Map:
-			if g.ex(kv.Key); g.info.Types[kv.Key].Value != nil {
+			if g.ex(kv.Key).K == exLit && g.ex(kv.Key).N != redacted && g.info.Types[kv.Key].Value != nil {
 				k = g.info.Types[kv.Key].Value.ExactString()
 			}
 			x.P = true
@@ -1591,18 +2056,40 @@ func (g *goFlow) made(v *ast.CompositeLit, ptr bool) *Ex {
 			g.wild(FlowSite{At: g.span(v), C: cs, All: all, Wild: "it was put into a " + n.Obj().Name() + ", which is a library's"})
 		}
 	}
-	if _, ok := t.(*types.Array); ok { // which of its elements is read isn't followed
-		return &Ex{K: exOp, At: x.At, T: x.T, X: x.X}
-	}
 	x.N = strconv.Itoa(at)
 	return x
 }
 
 // fills are those among them that write into a list they are given.
-var fills = regexp.MustCompile(`\.(Append\w*|EncodeRune|Expand\w*)$|\.Reader\.`)
+var fills = regexp.MustCompile(`\.(Append\w*|EncodeRune|Expand\w*|Unmarshal\w*|GobDecode)$|\.Reader\.`)
 
 // changesNothing has the functions of the standard library that change nothing of what they get.
-var changesNothing = regexp.MustCompile(`^(fmt\.(Print|Sprint|Fprint|Errorf)|errors\.(New|Is|Join|Unwrap)|bytes\.(Equal|Compare|Contains|Count|HasPrefix|HasSuffix|Index|LastIndex)|reflect\.(TypeOf|Type\.|Value\.(Type|Kind|Len|NumField|IsNil|IsValid|IsZero|String|Int|Uint|Float|Bool)$)|(strings|strconv|math|math/bits|unicode|unicode/utf8|time|path|path/filepath|regexp|cmp|context|testing|log|log/slog|sync)\.|encoding/json\.Marshal|reflect\.DeepEqual|(slices|maps)\.(Contains|Index|Equal|Compare|Max|Min|IsSorted|BinarySearch|Clone|Keys|Values|Concat|Collect))`)
+var changesNothing = regexp.MustCompile(`^(fmt\.(Print|Sprint|Fprint|Errorf)|errors\.(New|Is|Join|Unwrap)|bytes\.(Equal|Compare|Contains|Count|HasPrefix|HasSuffix|Index|LastIndex)|reflect\.(TypeOf|Type\.|Value\.(Type|Kind|Len|NumField|IsNil|IsValid|IsZero|String|Int|Uint|Float|Bool)$)|(strings|strconv|math|math/bits|unicode|unicode/utf8|time|path|path/filepath|regexp|cmp|context|testing|log|log/slog|sync)\.|encoding/json\.(Marshal|NewDecoder$|NewEncoder$)|net/http\.(StatusText|Request\.(Context|PathValue|UserAgent|Referer|Cookie|Cookies|BasicAuth)|Header\.(Get|Values))$|net/url\.(URL\.(Query|String)|Values\.(Get|Has|Encode))$|reflect\.DeepEqual|runtime\.(Goexit|Gosched|KeepAlive|NumGoroutine|NumCPU|GOMAXPROCS|Caller)$|(slices|maps)\.(Contains|Index|Equal|Compare|Max|Min|IsSorted|BinarySearch|Clone|Keys|Values|Concat|Collect))`)
+
+// callsNow has functions of the standard library that call a function they are given only until they return.
+var callsNow = regexp.MustCompile(`^(sort|slices|strings|bytes|maps)\.|^sync\.(Once\.Do|Map\.Range)$|^path/filepath\.Walk|^io/fs\.WalkDir$|^go/ast\.(Inspect|Walk)$|^regexp\.Regexp\.Replace`)
+
+// makesNew has functions of the standard library whose list or map nobody else has.
+var makesNew = regexp.MustCompile(`^(strings\.(Split|SplitN|SplitAfter|SplitAfterN|Fields|FieldsFunc)|regexp\.Regexp\.(Split|Find(All)?String(Submatch)?(Index)?)|os\.(ReadFile|Environ)|io\.ReadAll|encoding/json\.Marshal(Indent)?|encoding/hex\.DecodeString|encoding/base64\.Encoding\.DecodeString|path/filepath\.Glob|bytes\.Clone|slices\.(Clone|Concat|Collect|Sorted)|maps\.Clone)$`)
+
+// keepsNothing has functions of the standard library that are done with what they are given when they return. sort.Reverse
+// and what gives an iterator keep it, and who reads from a given reader hands it the list to fill.
+var keepsNothing = regexp.MustCompile(`^(encoding/(json|xml)\.(Unmarshal|Decoder\.Decode)|encoding/binary\.Read|fmt\.(Scan|Sscan|Fscan)(f|ln)?|` +
+	`sort\.(Sort|Stable|Slice|SliceStable|Ints|Strings|Float64s|Find|Search\w*|(Slice|Ints|Strings|Float64s)?(Is|Are)Sorted|(Int|String|Float64)Slice\.\w+)|` +
+	`slices\.(Sort|SortFunc|SortStableFunc|Reverse|Delete|DeleteFunc|Compact|CompactFunc|Clip|Grow)|maps\.DeleteFunc)$`)
+
+// fillsNew has those among them that put only copies into what they are given.
+var fillsNew = regexp.MustCompile(`^(encoding/json\.|fmt\.)`)
+
+func holdsFlat(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		return flat(u.Elem())
+	case *types.Map:
+		return flat(u.Elem()) && flat(u.Key())
+	}
+	return false
+}
 
 // mine tells whether a call is of a function that is recorded.
 func (g *goFlow) mine(c *ast.CallExpr) bool {
@@ -1618,6 +2105,9 @@ func (g *goFlow) call(c *ast.CallExpr, how string) *Ex {
 	at := g.span(c)
 	if g.info.Types[c.Fun].IsType() {
 		x := g.ex(c.Args[0])
+		if b, ok := g.info.TypeOf(c).Underlying().(*types.Basic); ok && b.Kind() == types.UnsafePointer {
+			g.unsafe(at)
+		}
 		return g.converted(x, g.info.TypeOf(c.Args[0]), g.info.TypeOf(c), at)
 	}
 	fun := ast.Unparen(c.Fun)
@@ -1629,6 +2119,15 @@ func (g *goFlow) call(c *ast.CallExpr, how string) *Ex {
 	if g.head && how == "" {
 		how = "head"
 	}
+	if s, ok := fun.(*ast.SelectorExpr); ok {
+		if b, ok := g.info.Uses[s.Sel].(*types.Builtin); ok { // of unsafe
+			xs := g.exs(c.Args...)
+			if v := g.info.Types[c].Value; v == nil && len(xs) > 0 {
+				g.unsafe(at)
+			}
+			return g.none(at, "codetrace doesn't follow unsafe."+b.Name())
+		}
+	}
 	k := FlowCall{Fn: g.fn, Seg: g.seg, At: at, In: g.in, To: -1, Some: g.some, How: how, X: []*Ex{}, Whose: types.ExprString(c.Fun)}
 	if len(k.Whose) > 80 || strings.Contains(k.Whose, "\n") {
 		k.Whose = "a function"
@@ -1637,15 +2136,8 @@ func (g *goFlow) call(c *ast.CallExpr, how string) *Ex {
 	var recv types.Type
 	if s, ok := fun.(*ast.SelectorExpr); ok {
 		if sel := g.info.Selections[s]; sel != nil && sel.Kind() == types.MethodVal {
-			m := sel.Obj().(*types.Func)
-			x := g.fields(s, sel.Index()[:len(sel.Index())-1])
-			t := m.Signature().Recv().Type()
-			if recv = t; isPointer(t) && x.T > 0 && g.Types[x.T].K != "ptr" {
-				x = &Ex{K: exAddr, At: x.At, T: g.typ(t), X: []*Ex{x}}
-			} else if !isPointer(t) && g.Types[x.T].K == "ptr" && !types.IsInterface(t) {
-				x = &Ex{K: exStar, At: x.At, T: g.typ(t), X: []*Ex{x}}
-			}
-			k.X, k.Recv = append(k.X, x), true
+			recv = sel.Obj().(*types.Func).Signature().Recv().Type()
+			k.X, k.Recv = append(k.X, g.receiver(s, sel)), true
 		} else if sel != nil {
 			k.Fun = g.ex(s)
 		}
@@ -1694,17 +2186,51 @@ func (g *goFlow) call(c *ast.CallExpr, how string) *Ex {
 	}
 	k.X = append(k.X, args...)
 	if lib != "" {
-		k.To = -2
+		k.To, k.Now = -2, callsNow.MatchString(lib) && !strings.HasSuffix(lib, "Seq")
 	}
 	n := len(g.Calls)
 	g.Calls = append(g.Calls, k)
+	if strings.HasPrefix(lib, "sync.") || strings.HasPrefix(lib, "context.With") { // it gives that to others later
+		for _, a := range c.Args {
+			if cs := classes(g.reach(g.info.TypeOf(a))); len(cs) > 0 {
+				g.site(FlowSite{At: at, V: -1, Keeps: cs, Wild: "it was given away"})
+			}
+		}
+	}
 	if k.To < 0 && !(lib != "" && changesNothing.MatchString(lib) && !fills.MatchString(lib)) {
-		g.given(c, k, n)
+		g.given(c, k, n, lib)
 	}
 	if lib != "" {
-		return &Ex{K: exLib, At: at, N: path.Base(lib)}
+		x := &Ex{K: exLib, At: at, N: path.Base(lib)}
+		if makesNew.MatchString(lib) && sig != nil && sig.Results().Len() > 0 {
+			switch t := g.info.TypeOf(c).(type) {
+			case *types.Tuple:
+				x.P = holdsFlat(t.At(0).Type())
+			default:
+				x.P = holdsFlat(t)
+			}
+		}
+		return x
 	}
 	return &Ex{K: exCall, At: at, V: n, T: g.typ(g.info.TypeOf(c))}
+}
+
+// unsafe is for code that takes the address of something out of the types: what is next to it can be reached from there, too,
+// as anything else.
+func (g *goFlow) unsafe(at [4]int) {
+	g.wild(FlowSite{At: at, All: true, Keeps: []int{anyClass}, Wild: "unsafe.Pointer leads to it"})
+}
+
+// receiver is what a method is called on.
+func (g *goFlow) receiver(s *ast.SelectorExpr, sel *types.Selection) *Ex {
+	x := g.fields(s, sel.Index()[:len(sel.Index())-1])
+	t := sel.Obj().(*types.Func).Signature().Recv().Type()
+	if isPointer(t) && x.T > 0 && g.Types[x.T].K != "ptr" {
+		return &Ex{K: exAddr, At: x.At, T: g.typ(t), X: []*Ex{x}}
+	} else if !isPointer(t) && g.Types[x.T].K == "ptr" && !types.IsInterface(t) {
+		return &Ex{K: exStar, At: x.At, T: g.typ(t), X: []*Ex{x}}
+	}
+	return x
 }
 
 func b2i(b bool) int {
@@ -1716,7 +2242,8 @@ func b2i(b bool) int {
 func isTuple(t types.Type) bool { _, ok := t.(*types.Tuple); return ok }
 
 // given says what a function can change that isn't recorded, or may not be.
-func (g *goFlow) given(c *ast.CallExpr, k FlowCall, n int) {
+func (g *goFlow) given(c *ast.CallExpr, k FlowCall, n int, lib string) {
+	done := keepsNothing.MatchString(lib)
 	why := k.Whose + " got it, and what that does isn't recorded"
 	call := n + 1
 	g.wild(FlowSite{At: k.At, Call: call, Runs: true, Wild: why})
@@ -1743,12 +2270,21 @@ func (g *goFlow) given(c *ast.CallExpr, k FlowCall, n int) {
 			cs, all = append(cs, c...), all || a
 		}
 		w := FlowSite{At: k.At, C: cs, All: all, Wild: why, Call: call}
-		if p, ok := t.Underlying().(*types.Pointer); ok && flat(p.Elem()) && i < len(k.X) && !all && len(ts) == len(k.X) {
-			w.To = &Ex{K: exStar, At: k.X[i].At, T: g.typ(p.Elem()), X: []*Ex{k.X[i]}}
+		if !done {
+			w.Keeps = classes(cs, all)
 		}
-		if len(cs) > 0 || all {
-			g.wild(w)
+		if p, ok := t.Underlying().(*types.Pointer); ok && i < len(k.X) && len(ts) == len(k.X) && !types.IsInterface(p.Elem()) {
+			// What it points to itself, and then what can be reached from there.
+			v := w
+			v.New = done && fillsNew.MatchString(lib)
+			v.To = &Ex{K: exStar, At: k.X[i].At, T: g.typ(p.Elem()), X: []*Ex{k.X[i]}}
+			v.C, v.All = g.Flow.under(g.typ(p.Elem())), false
+			if n := namedOf(p.Elem()); (n == nil || g.own(n) || flat(p.Elem())) && !slices.Contains(v.C, anyClass) {
+				g.wild(v)
+				w.C, w.All = g.reach(p.Elem())
+			}
 		}
+		g.wild(w)
 	}
 }
 
@@ -1756,9 +2292,12 @@ func (g *goFlow) given(c *ast.CallExpr, k FlowCall, n int) {
 func (g *goFlow) converted(x *Ex, from, to types.Type, at [4]int) *Ex {
 	a, b := from.Underlying(), to.Underlying()
 	_, basic := b.(*types.Basic)
-	if types.Identical(from, to) || types.Identical(a, b) && !basic || types.IsInterface(to) { // another basic type may show the value in another way
+	_, any := types.Unalias(to).(*types.TypeParam)
+	if holds := types.IsInterface(to) && !any; types.Identical(from, to) || types.Identical(a, b) && !basic && !any || holds { // another basic type may show the value in another way
 		y := *x
-		y.T = g.typ(to)
+		if !holds { // the interface has a value of the type that it was given
+			y.T = g.typ(to)
+		}
 		if y.K != exLit {
 			y.At = at
 		}
@@ -1787,7 +2326,7 @@ func (g *goFlow) builtin(name string, c *ast.CallExpr) *Ex {
 		g.exs(c.Args[1:]...)
 		x := &Ex{K: exMake, P: true, X: []*Ex{}, Ks: []string{}, N: "?"} // N is how long a list is
 		if len(c.Args) > 1 {
-			if v := g.info.Types[c.Args[1]].Value; v != nil {
+			if v := g.info.Types[c.Args[1]].Value; v != nil && g.ex(c.Args[1]).K == exLit && g.ex(c.Args[1]).N != redacted {
 				x.N = v.ExactString()
 			}
 		}
@@ -1795,12 +2334,22 @@ func (g *goFlow) builtin(name string, c *ast.CallExpr) *Ex {
 	case "copy", "clear", "delete":
 		xs := g.exs(c.Args...)
 		t := g.Types[g.typ(g.info.TypeOf(c.Args[0]))]
-		g.site(FlowSite{At: at, V: -1, C: []int{t.In}, All: t.In == anyClass, To: &Ex{K: exElem, At: xs[0].At, X: []*Ex{xs[0], g.none(at, "any")}}, From: g.none(at, name+" changed it")})
+		if m, ok := g.info.TypeOf(c.Args[0]).Underlying().(*types.Map); ok && name == "delete" && !types.IsInterface(m.Key()) {
+			g.site(FlowSite{At: at, V: -1, C: []int{t.In}, All: t.In == anyClass, To: &Ex{K: exElem, At: at, T: g.typ(m.Elem()), X: xs}, From: &Ex{K: exZero, At: at, T: g.typ(m.Elem()), N: "delete took it out, so it is empty"}})
+			return &Ex{K: exOp, X: xs}
+		}
+		g.site(FlowSite{At: at, V: -1, C: []int{t.In}, All: t.In == anyClass, To: &Ex{K: exElem, At: xs[0].At, X: []*Ex{xs[0], g.none(at, name+" changed it")}}, Keeps: classes(g.reach(g.info.TypeOf(c.Args[0]))), From: g.none(at, name+" changed it")})
 		return &Ex{K: exOp, X: xs}
 	case "recover":
 		return g.none(at, "it is what a panic had")
-	case "len", "cap", "min", "max", "real", "imag", "complex":
+	case "len":
+		return &Ex{K: exOp, N: "len", X: g.exs(c.Args...)}
+	case "cap", "min", "max", "real", "imag", "complex":
 		return &Ex{K: exOp, X: g.exs(c.Args...)}
+	case "panic":
+		if cs := classes(g.reach(g.info.TypeOf(c.Args[0]))); len(cs) > 0 { // who catches it has it
+			g.site(FlowSite{At: at, V: -1, Keeps: cs, Wild: "it was given away"})
+		}
 	}
 	g.exs(c.Args...)
 	return g.none(at, "codetrace doesn't follow "+name)

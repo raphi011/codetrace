@@ -439,7 +439,7 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 		return nil, err
 	}
 	spans.WriteString("}\n")
-	t.Flow = flowOf(t, pkgs, recorded, names, abs, root)
+	t.Flow = flowOf(t, pkgs, recorded, names, hide, abs, root)
 	m.path = path.Join(t.Module, filepath.ToSlash(sub))
 	rt := filepath.Join(tmp, "zz_rt.go")
 	if err := os.WriteFile(rt, slices.Concat(runtimeSrc, []byte(secrets(t, hide)), spans.Bytes()), 0o600); err != nil {
@@ -964,7 +964,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 			case *ast.BinaryExpr: // the second part of a && b doesn't always run. It is a segment if it has lines of its own
 				if (v.Op == token.LAND || v.Op == token.LOR) && line(v.Y.Pos()) > line(v.X.End()) && p.TypesInfo.Types[v].Value == nil {
 					add(v.Y.Pos(), fmt.Sprintf("\x00_.T(\x00f, %d) == 0 && ", len(t.Segs)))
-					t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(v.Y.Pos()), B: lc(v.Y.End()), part: true})
+					t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(v.Y.Pos()), B: lc(v.Y.End()), Part: true})
 				}
 			case *ast.ForStmt:
 				if v.Init != nil {

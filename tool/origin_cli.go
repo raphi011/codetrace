@@ -68,6 +68,11 @@ const originSteps = 60 // of an answer in the terminal, unless all are asked for
 func originCommand(args []string) {
 	line, round, all := 0, 0, false
 	t, _, rest := open("origin", args, func(f *flag.FlagSet) {
+		about := f.Usage
+		f.Usage = func() {
+			about()
+			fmt.Fprintln(f.Output(), "\n"+originTrial)
+		}
 		f.IntVar(&line, "line", 0, "the value that the name got on this line")
 		f.IntVar(&round, "round", 0, "in this round of the loop around the line")
 		f.BoolVar(&all, "all", false, "all steps, however many")
@@ -94,8 +99,35 @@ func originCommand(args []string) {
 	if n := len(s); n > 1 {
 		fmt.Printf("%s had %d values in call %d. This is about the last one: -line and -round pick another.\n", rest[1], n, i)
 	}
-	o := t.origins()
-	o.print(o.ask(s[len(s)-1]), all)
+	must(t.answer(s[len(s)-1], all))
+}
+
+func (t *Trace) answer(s valueSpot, all bool) error {
+	if err := tried(func() {
+		o := t.origins()
+		root := o.ask(s)
+		o.print(root, all)
+	}); err != nil {
+		return fmt.Errorf("%s (%v)", originFailed, err)
+	}
+	fmt.Println(originTrial)
+	return nil
+}
+
+const (
+	originTrial  = "Experimental: worked out from the recording and the source, it can still be wrong. Check the lines it names."
+	originFailed = "codetrace failed to work out where the values of this recording came from. That is a fault of codetrace: all else in the recording is as it was."
+)
+
+// tried does something with origins. If it goes wrong, only they are lost.
+func tried(do func()) (err error) {
+	defer func() {
+		if x := recover(); x != nil {
+			err = fmt.Errorf("%v", x)
+		}
+	}()
+	do()
+	return
 }
 
 // print writes the way back as a tree. What was told already isn't told twice.
@@ -124,6 +156,8 @@ func (o *origins) print(root int, all bool) {
 		}
 		if d == 0 && x.Whole {
 			fmt.Printf("%snote: this is about the whole. What is in it can have been changed since: ask for a part, such as %s.Name or %s[0].\n", pad, oneLine(x.Name), oneLine(x.Name))
+		} else if x.Whole {
+			fmt.Printf("%snote: this is about the whole. What is in it can have been changed since.\n", pad)
 		}
 		if x.Why != "" && (x.Kind == "in" || x.Kind == "out" || x.Kind == "var") {
 			fmt.Printf("%snote: %s.\n", pad, oneLine(x.Why))

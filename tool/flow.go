@@ -23,13 +23,19 @@ type Flow struct {
 // FlowType tells how a part of a value is reached. A class names places in memory: all that have the same field, or that are
 // elements of the same kind of list. A write to one can only change what is read of the same class.
 type FlowType struct {
-	K    string      `json:"k,omitempty"`    // ptr, struct, list or map. Nothing for one without parts that can be followed
-	Cell int         `json:"cell"`           // the class of a place that holds such a value and that a pointer leads to
-	El   int         `json:"el,omitempty"`   // of a ptr, list and map: the type it leads to
-	In   int         `json:"in,omitempty"`   // of a list and map: the class of its elements
-	F    []FlowField `json:"f,omitempty"`    // of a struct
-	Refs bool        `json:"refs,omitempty"` // it leads to something that others can change
+	K     string      `json:"k,omitempty"`     // ptr, struct, list or map. Nothing for one without parts that can be followed
+	Cell  int         `json:"cell"`            // the class of a place that holds such a value and that a pointer leads to
+	El    int         `json:"el,omitempty"`    // of a ptr, list and map: the type it leads to
+	In    int         `json:"in,omitempty"`    // of a list and map: the class of its elements. A type without k that has el is an array
+	Key   int         `json:"key,omitempty"`   // of a map: the type of its keys, if they lead to something that others can change
+	F     []FlowField `json:"f,omitempty"`     // of a struct
+	Any   bool        `json:"any,omitempty"`   // what it holds can be of several types, such as an interface
+	Named int         `json:"named,omitempty"` // a number above 0 for a type with a name
+	Refs  bool        `json:"refs,omitempty"`  // it leads to something that others can change
 }
+
+func (t FlowType) array() bool { return t.K == "" && t.El > 0 }
+
 type FlowField struct {
 	N string `json:"n"`
 	C int    `json:"c"`
@@ -44,19 +50,20 @@ type FlowVar struct {
 	P     int    `json:"p,omitempty"`     // 1 for the first of the params of fn, and so on
 	Box   bool   `json:"box,omitempty"`   // more than the call itself can change it: an inner function, or who has its address
 	Why   string `json:"why,omitempty"`   // nothing can be said about it, and why
-	Fixed *Ex    `json:"fixed,omitempty"` // it is outside of functions and always has this value
+	Fixed *Ex    `json:"fixed,omitempty"` // it is outside of functions and always has this value, and nothing changes what that leads to
 	File  string `json:"file,omitempty"`  // where that is
 }
 
 // Ex is an expression: what its value is made of.
 type Ex struct {
 	K  string   `json:"k"`
-	At [4]int   `json:"at"`          // from line, column to line, column, exclusive
-	T  int      `json:"t,omitempty"` // its type
-	V  int      `json:"v,omitempty"` // a var, a call or a function
-	R  int      `json:"r,omitempty"` // which result of the call
-	N  string   `json:"n,omitempty"` // a field, what isn't recorded, or why nothing can be said
-	P  bool     `json:"p,omitempty"` // of a make: what it makes is reached through a pointer
+	At [4]int   `json:"at"`           // from line, column to line, column, exclusive
+	T  int      `json:"t,omitempty"`  // its type
+	V  int      `json:"v,omitempty"`  // a var, a call or a function
+	R  int      `json:"r,omitempty"`  // which result of the call
+	N  string   `json:"n,omitempty"`  // a field, what isn't recorded, or why nothing can be said
+	Op string   `json:"op,omitempty"` // of an op or some: the kind of its operands and the operator, as in "int +", if that is all
+	P  bool     `json:"p,omitempty"`  // of a make: what it makes is reached through a pointer. Of a lib: it made this list or map new, and nobody else has it
 	X  []*Ex    `json:"x,omitempty"`
 	Ks []string `json:"ks,omitempty"` // of a make: the field, index or key of each X
 }
@@ -65,7 +72,7 @@ type Ex struct {
 const (
 	exLit    = "lit"    // stands in the source. N is its value where that is another text
 	exVar    = "var"    // reads V
-	exOp     = "op"     // made of all X
+	exOp     = "op"     // made of all X. N can be + - * / % for whole numbers, or len for how many elements X[0] has
 	exSome   = "some"   // made of X, but the later ones may not have been looked at
 	exField  = "field"  // field N of X[0], or of what that points to
 	exStar   = "star"   // what X[0] points to
@@ -75,8 +82,8 @@ const (
 	exMake   = "make"   // a new struct, list or map. Fields that aren't among Ks are zero
 	exAppend = "append" // list X[0] with the other X added
 	exAddr   = "addr"   // a pointer to X[0]
-	exZero   = "zero"   // what a variable has before anything is assigned
-	exFunc   = "func"   // function V
+	exZero   = "zero"   // what a variable has before anything is assigned. N can say why it is empty
+	exFunc   = "func"   // function V, which holds its receiver X[0] if there is one
 	exLib    = "lib"    // N, which isn't recorded, gave it
 	exCast   = "cast"   // X[0] if that has the type T, else empty
 	exNone   = "none"   // nobody can say, and N is why
@@ -102,6 +109,7 @@ type FlowSite struct {
 	Call  int    `json:"call,omitempty"`  // 1 for the first of calls: not if that call is recorded
 	Late  bool   `json:"late,omitempty"`  // it is in the head of a loop, so it can happen again until the call ends
 	Keeps []int  `json:"keeps,omitempty"` // the classes that can be reached through what it stores in memory
+	New   bool   `json:"new,omitempty"`   // of a library that fills what it got: the pointers, lists and maps that it puts there are new
 }
 
 // FlowCall is a call in the source.
@@ -112,6 +120,7 @@ type FlowCall struct {
 	In    [2]int `json:"in"`             // the lines of its statement
 	To    int    `json:"to"`             // the function, -1 if only the run tells, or -2 if it is of code that isn't recorded
 	Name  string `json:"name,omitempty"` // then the method's name, or nothing if it can be any function
+	Now   bool   `json:"now,omitempty"`  // the functions that it is given are only called until it returns
 	Some  bool   `json:"some,omitempty"` // the statement can run without it, or with several of it
 	How   string `json:"how,omitempty"`  // go, defer, or head for one that a loop makes before each round
 	Fun   *Ex    `json:"fun,omitempty"`  // what is called, if that is a value
@@ -131,6 +140,9 @@ type FlowRet struct {
 // FlowFn is about the function of the same index.
 type FlowFn struct {
 	Recv bool  `json:"recv,omitempty"` // it is a method, also if its params don't name the receiver
+	Of   int   `json:"of,omitempty"`   // of a method: the number of the type that has it, as named of a type
+	Ptr  bool  `json:"ptr,omitempty"`  // its receiver is a pointer to that
+	Part bool  `json:"part,omitempty"` // that type can be a part of what an interface holds that it is called through
 	Args int   `json:"args,omitempty"` // how many arguments it takes, with the receiver
 	Pos  []int `json:"pos,omitempty"`  // for each of its params the place among the arguments, with the receiver first if it has one
 	In   []int `json:"in,omitempty"`   // their types
@@ -144,11 +156,11 @@ func (f *Flow) check(c code) error {
 	}
 	typ := func(t int) bool { return t >= 0 && t < len(f.Types) }
 	for i, t := range f.Types {
-		ok := !slices.Contains([]string{"ptr", "list", "map"}, t.K) || typ(t.El)
+		ok := typ(t.El) && typ(t.Key)
 		for _, x := range t.F {
 			ok = ok && typ(x.T)
 		}
-		if !ok {
+		if !ok || t.Named < 0 {
 			return fmt.Errorf("flow.types[%d]: there is no such type in it", i)
 		}
 	}
@@ -239,7 +251,7 @@ func (f *Flow) check(c code) error {
 	}
 	for i, x := range f.Fns {
 		g := c.Fns[i]
-		if len(x.Pos) != len(g.Params) || len(x.In) != len(g.Params) || len(x.Out) != len(g.Results) || !ascends(x.Pos) ||
+		if len(x.Pos) != len(g.Params) || len(x.In) != len(g.Params) || len(x.Out) != len(g.Results) || !ascends(x.Pos) || x.Of < 0 ||
 			slices.ContainsFunc(slices.Concat(x.In, x.Out), func(t int) bool { return !typ(t) }) {
 			return fmt.Errorf("flow.fns[%d] %s: pos, in and out need one for each of its params and results", i, g.Name)
 		}
@@ -249,6 +261,40 @@ func (f *Flow) check(c code) error {
 
 func ascends(l []int) bool {
 	return slices.IsSorted(l) && len(slices.Compact(slices.Clone(l))) == len(l) && (len(l) == 0 || l[0] >= 0)
+}
+
+// unshare gives each place an expression of its own, as it has when the recording is read from a file. What was found out
+// about one is kept by its address, so the work, and where that ends, would differ otherwise.
+func (f *Flow) unshare() {
+	var ex func(x *Ex) *Ex
+	all := func(l []*Ex) []*Ex {
+		l = slices.Clone(l)
+		for i := range l {
+			l[i] = ex(l[i])
+		}
+		return l
+	}
+	ex = func(x *Ex) *Ex {
+		if x == nil {
+			return nil
+		}
+		y := *x
+		y.X = all(x.X)
+		return &y
+	}
+	for i := range f.Vars {
+		f.Vars[i].Fixed = ex(f.Vars[i].Fixed)
+	}
+	for i := range f.Sites {
+		s := &f.Sites[i]
+		s.To, s.From, s.Next = ex(s.To), ex(s.From), ex(s.Next)
+	}
+	for i := range f.Calls {
+		f.Calls[i].X, f.Calls[i].Fun = all(f.Calls[i].X), ex(f.Calls[i].Fun)
+	}
+	for i := range f.Rets {
+		f.Rets[i].X = all(f.Rets[i].X)
+	}
 }
 
 // trim drops what is about functions that never ran: they are most of a large module.
@@ -326,7 +372,7 @@ func (f *Flow) calm() {
 			return
 		}
 		seen[x] = true
-		x.N = oneLine(x.N)
+		calmAll(oneLine, &x.N, &x.Op)
 		calmList(oneLine, x.Ks)
 		for _, y := range x.X {
 			ex(y)
@@ -377,6 +423,43 @@ func (f *Flow) under(t int) []int {
 		for _, x := range f.Types[t].F {
 			out[x.C] = true
 			walk(x.T)
+		}
+		if f.Types[t].array() {
+			out[f.Types[t].In] = true
+			walk(f.Types[t].El)
+		}
+	}
+	walk(t)
+	return slices.Sorted(maps.Keys(out))
+}
+
+// reach are the classes that a value of a type has in itself or leads to, or 0 if those can be any.
+func (f *Flow) reach(t int) []int {
+	out, seen := map[int]bool{}, map[int]bool{}
+	var walk func(t int)
+	walk = func(t int) {
+		x := f.Types[t]
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+		for _, c := range f.under(t) {
+			out[c] = true
+		}
+		if x.Refs && x.K == "" && !x.array() { // an interface, a function or a channel
+			out[0] = true
+		}
+		if x.K == "list" || x.K == "map" {
+			out[x.In] = true
+		}
+		if x.El > 0 {
+			walk(x.El)
+		}
+		if x.Key > 0 {
+			walk(x.Key)
+		}
+		for _, y := range x.F {
+			walk(y.T)
 		}
 	}
 	walk(t)

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Box struct {
@@ -250,6 +251,33 @@ func Tasks(a, b int) int {
 	return p.N
 }
 
+// TasksDone has an event after the write and before it reads.
+func TasksDone(a, b int) int {
+	p := &Box{N: a}
+	write := func() { p.N = b }
+	var wg sync.WaitGroup
+	wg.Go(write)
+	wg.Wait()
+	n := 0
+	n += p.N
+	return n
+}
+
+// TasksLate reads before another goroutine writes, and that writes before the statement is over.
+func TasksLate(a, b int) bool {
+	p := &Box{N: a}
+	write := func() { p.N = b }
+	ok := p.N == a && pass(write) && b > 0
+	return ok
+}
+
+func pass(write func()) bool {
+	var wg sync.WaitGroup
+	wg.Go(write)
+	wg.Wait()
+	return true
+}
+
 func work(p *Box, n int) { p.N = n }
 
 func Started(a, b int) int {
@@ -261,6 +289,7 @@ func Started(a, b int) int {
 	}
 	go run()
 	<-done
+	time.Sleep(20 * time.Millisecond) // so the other one ends first, and each recording is the same
 	return p.N
 }
 
@@ -414,3 +443,14 @@ func Stored(a, b int) int {
 var kept *Box
 
 func Bump(n int) { kept.N = n }
+
+func Grid(n int) int {
+	last, seen := 0, 0
+	for i := range n {
+		for j := range n + 1 {
+			last = i*10 + j
+			seen = 1
+		}
+	}
+	return last + seen
+}

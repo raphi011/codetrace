@@ -59,6 +59,7 @@
       <span aria-hidden="true" class="absolute top-[7px] left-0 size-[7px] rounded-full {l.x.k === 'unknown' ? 'bg-warn' : real(l.x) ? 'bg-mut' : 'bg-accent'}"></span>
       {#if j < links.length - 1}<span aria-hidden="true" class="absolute top-[17px] bottom-[-5px] left-[3px] w-px bg-line"></span>{/if}
       {@render said(l.x, depth > 0 && !j)}
+      {#if l.x.d && (j || depth)}<div class="mt-0.5 text-xs leading-normal text-mut">This is about the whole. What is in it can have been changed since.</div>{/if}
       {#each l.x.m || [] as k (k)}
         <div class="mt-1.5 rounded-md border border-dashed px-2.5 py-1.5"><div class="text-xs font-semibold text-mut">Same value, not proven</div>{@render said({ ...O.steps[k], h: '', w: '', s: [] })}</div>
       {/each}

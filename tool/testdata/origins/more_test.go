@@ -16,6 +16,13 @@ func (h *holder) Poke()       { h.b.N++ }
 
 func TestMore(t *testing.T) {
 	Bumpy(5)
+	Embedded()
+	Cast(11, 12)
+	CastNot(11)
+	Skipped(false)
+	Letters()
+	Middle(11, 12, 13)
+	Held(11, 12)
 	Jump(3)
 	Promoted(11, 12)
 	PromotedPtr(11, 12)

@@ -41,7 +41,7 @@ type Seg struct {
 
 	Under *int `json:"under,omitempty"` // it can run without a start, if the segment with this index did. Then nothing tells
 
-	part bool // of an expression
+	Part bool `json:"part,omitempty"` // of an expression: what is around it goes on after it
 }
 type Loop struct {
 	Fn   int `json:"fn"`
@@ -402,7 +402,7 @@ For an agent that explains a recording, or for the terminal:
   codetrace guide              what to do, from start to end
   codetrace outline            the call tree with IDs
   codetrace show ID...         one call: lines that ran, values, results
-  codetrace origin ID NAME     where a value came from: assignments, results and arguments, back to its inputs
+  codetrace origin ID NAME     where a value came from: assignments, results and arguments, back to its inputs (experimental)
   codetrace history [ID]       the objects that changed, or what is known of one from first to last
   codetrace annotate FILE      check notes and add the valid ones ("-" reads stdin)
   codetrace notes              list the notes in the recording

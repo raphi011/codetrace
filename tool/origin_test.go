@@ -235,7 +235,7 @@ func TestOriginPage(t *testing.T) {
 	}
 	tr := recorded(t, "-dir", "testdata/origins", "-run", "^Test$")
 	s := page(t, tr, "origins")
-	has(t, s, `== origins.Fib `, "a = 2 (set in origins.Fib, line ", ", round 3)\n", " by a+b\n", "round 2 of origins.Fib:", " goes to 2\n")
+	has(t, s, `== origins.Fib `, "a = 2 (set in origins.Fib, line ", ", round 3)\n", " by a+b\n", "round 2 of origins.Fib:", " goes to 2\n", "round 4 of origins.Grid:", " goes to 4\n")
 	if strings.Contains(s, "the address of") {
 		t.Errorf("an address leads to another round:\n%s", s)
 	}

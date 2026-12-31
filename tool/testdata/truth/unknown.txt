@@ -1,0 +1,147 @@
+calls.Acc.Get/0: ["a"] came from outside, but recorded code can have put it there before: calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.Get/1: ["a"] came from outside, but recorded code can have put it there before: calls.Acc.PutM at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.Get/2: ["b"] came from outside, but recorded code can have put it there before: calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.Get/3: ["a"] came from outside, but recorded code can have put it there before: calls.NewAcc at @, calls.Acc.PutL at @, calls.Acc.PutM at @. What happened in between isn't recorded
+calls.Acc.Get/4: ["a"] came from outside, but recorded code can have put it there before: calls.Acc.PutM at @, calls.NewAcc at @, calls.Acc.PutL at @. What happened in between isn't recorded
+calls.Acc.Get/5: ["b"] came from outside, but recorded code can have put it there before: calls.NewAcc at @, calls.Acc.PutL at @. What happened in between isn't recorded
+calls.Acc.GetA/0: .a[0] came from outside, but recorded code can have put it there before: calls.Acc.PutA at @, calls.Acc.SetL at @, calls.Acc.PutL at @ and 2 more. What happened in between isn't recorded
+calls.Acc.GetA/1: .a[1] came from outside, but recorded code can have put it there before: calls.Acc.PutA at @, calls.Acc.SetL at @, calls.Acc.PutL at @ and 2 more. What happened in between isn't recorded
+calls.Acc.GetA/2: .a[0] came from outside, but recorded code can have put it there before: calls.Acc.PutA at @, calls.Acc.SetL at @, calls.Acc.PutL at @ and 2 more. What happened in between isn't recorded
+calls.Acc.GetA/3: .a[1] came from outside, but recorded code can have put it there before: calls.Acc.PutA at @, calls.Acc.SetL at @, calls.Acc.PutL at @ and 2 more. What happened in between isn't recorded
+calls.Acc.GetB/0: .N came from outside, but recorded code can have put it there before: calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetB/1: .N came from outside, but recorded code can have put it there before: calls.Acc.PutB at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetB/2: .N came from outside, but recorded code can have put it there before: calls.SetBox at @, calls.Acc.PutIn at @, calls.Acc.PutB at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetB/3: .N came from outside, but recorded code can have put it there before: calls.SetBox at @, calls.Acc.PutIn at @, calls.Acc.PutB at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetB/4: .N came from outside, but recorded code can have put it there before: calls.NewAcc at @, calls.SetBox at @, calls.Acc.PutIn at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetB/5: .N came from outside, but recorded code can have put it there before: calls.Acc.PutB at @, calls.NewAcc at @, calls.SetBox at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetB/6: .N came from outside, but recorded code can have put it there before: calls.SetBox at @, calls.Acc.PutIn at @, calls.Acc.PutB at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetB/7: .N came from outside, but recorded code can have put it there before: calls.SetBox at @, calls.Acc.PutIn at @, calls.Acc.PutB at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetL/0: [1] came from outside, but recorded code can have put it there before: calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetL/1: [2] came from outside, but recorded code can have put it there before: calls.Acc.PutL at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetL/2: [1] came from outside, but recorded code can have put it there before: calls.Acc.SetL at @, calls.Acc.PutL at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetL/3: [0] came from outside, but recorded code can have put it there before: calls.Acc.SetL at @, calls.Acc.PutL at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetL/4: [1] came from outside, but recorded code can have put it there before: calls.NewAcc at @, calls.Acc.PutA at @, calls.Acc.SetL at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetL/5: [2] came from outside, but recorded code can have put it there before: calls.Acc.PutL at @, calls.NewAcc at @, calls.Acc.PutA at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetL/6: [1] came from outside, but recorded code can have put it there before: calls.Acc.SetL at @, calls.Acc.PutL at @, calls.NewAcc at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetL/7: [0] came from outside, but recorded code can have put it there before: calls.Acc.SetL at @, calls.Acc.PutL at @, calls.NewAcc at @ and 1 more. What happened in between isn't recorded
+calls.Acc.GetM/0: .M came from outside, but recorded code can have put it there before: calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetM/1: .M came from outside, but recorded code can have put it there before: calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/0: .n came from outside, but recorded code can have put it there before: calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/1: .n came from outside, but recorded code can have put it there before: calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/2: .n came from outside, but recorded code can have put it there before: calls.Acc.Swap at @, calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/3: .n came from outside, but recorded code can have put it there before: calls.Acc.Swap at @, calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/4: .n came from outside, but recorded code can have put it there before: calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/5: .n came from outside, but recorded code can have put it there before: calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/6: .n came from outside, but recorded code can have put it there before: calls.Acc.Swap at @, calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/7: .n came from outside, but recorded code can have put it there before: calls.Acc.Swap at @, calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/8: .n came from outside, but recorded code can have put it there before: calls.Plain at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.GetN/9: .n came from outside, but recorded code can have put it there before: calls.Plain at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.Next/0: .n came from outside, but recorded code can have put it there before: calls.Acc.PutN at @, calls.NewAcc at @, calls.Acc.Swap at @. What happened in between isn't recorded
+calls.Acc.Next/1: .n came from outside, but recorded code can have put it there before: calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.Next/2: .n came from outside, but recorded code can have put it there before: calls.Acc.PutN at @, calls.NewAcc at @, calls.Acc.Swap at @. What happened in between isn't recorded
+calls.Acc.Next/3: .n came from outside, but recorded code can have put it there before: calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.Sum/0: [2] came from outside, but recorded code can have put it there before: calls.Acc.SetL at @, calls.Acc.PutL at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.Sum/1: [2] came from outside, but recorded code can have put it there before: calls.Acc.SetL at @, calls.Acc.PutL at @, calls.NewAcc at @ and 1 more. What happened in between isn't recorded
+calls.Acc.Swap/0: .n came from outside, but recorded code can have put it there before: calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Acc.Swap/1: .n came from outside, but recorded code can have put it there before: calls.Acc.PutN at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.Box.Get/0: .N came from outside, but recorded code can have put it there before: calls.Box.Set at @, calls.SetBox at @, calls.Later.func1 at @ and 4 more. What happened in between isn't recorded
+calls.Closed.func2/0: it was made in another call from outside, and what happened to it in between isn't recorded
+calls.Closed.func2/1: it was made in another call from outside, and what happened to it in between isn't recorded
+calls.First/0: code that isn't recorded can change [0]
+calls.GetAt/0: [0] came from outside, but recorded code can have put it there before: calls.SetAt at @, calls.PartL at @, calls.NewAcc at @ and 3 more. What happened in between isn't recorded
+calls.GetAt/1: [0] came from outside, but recorded code can have put it there before: calls.SetAt at @, calls.PartL at @, calls.NewAcc at @ and 3 more. What happened in between isn't recorded
+calls.GetAt/2: [0] came from outside, but recorded code can have put it there before: calls.SetAt at @, calls.PartL at @, calls.NewAcc at @ and 3 more. What happened in between isn't recorded
+calls.GetAt/3: [0] came from outside, but recorded code can have put it there before: calls.MakeList at @, calls.SetAt at @, calls.PartL at @ and 4 more. What happened in between isn't recorded
+calls.GetAt/4: [0] came from outside, but recorded code can have put it there before: calls.MakeList at @, calls.SetAt at @, calls.PartL at @ and 4 more. What happened in between isn't recorded
+calls.GetBox/0: .N came from outside, but recorded code can have put it there before: calls.Acc.PutIn at @, calls.Acc.PutB at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.GetBox/1: .N came from outside, but recorded code can have put it there before: calls.Acc.PutIn at @, calls.Acc.PutB at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.GetBox/10: .N came from outside, but recorded code can have put it there before: calls.List[T].Add at @, calls.Box.Set at @, calls.Later.func1 at @ and 4 more. What happened in between isn't recorded
+calls.GetBox/2: .N came from outside, but recorded code can have put it there before: calls.Acc.PutIn at @, calls.Acc.PutB at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.GetBox/3: .N came from outside, but recorded code can have put it there before: calls.Acc.PutIn at @, calls.Acc.PutB at @, calls.NewAcc at @. What happened in between isn't recorded
+calls.GetBox/4: .N came from outside, but recorded code can have put it there before: calls.Later.func1 at @, calls.Later at @, calls.NewAcc at @ and 2 more. What happened in between isn't recorded
+calls.GetBox/5: .N came from outside, but recorded code can have put it there before: calls.Later.func1 at @, calls.Later at @, calls.NewAcc at @ and 2 more. What happened in between isn't recorded
+calls.GetBox/6: .N came from outside, but recorded code can have put it there before: calls.SetBox at @, calls.Later.func1 at @, calls.Later at @ and 3 more. What happened in between isn't recorded
+calls.GetBox/7: .N came from outside, but recorded code can have put it there before: calls.Box.Set at @, calls.SetBox at @, calls.Later.func1 at @ and 4 more. What happened in between isn't recorded
+calls.GetBox/8: .N came from outside, but recorded code can have put it there before: calls.List[T].Add at @, calls.Box.Set at @, calls.Later.func1 at @ and 4 more. What happened in between isn't recorded
+calls.GetBox/9: .N came from outside, but recorded code can have put it there before: calls.Fail at @, calls.List[T].Add at @, calls.Box.Set at @ and 6 more. What happened in between isn't recorded
+calls.GetIn/0: ["a"] came from outside, but recorded code can have put it there before: calls.SetIn at @, calls.NewAcc at @, calls.Acc.PutL at @ and 1 more. What happened in between isn't recorded
+calls.GetIn/1: ["a"] came from outside, but recorded code can have put it there before: calls.SetIn at @, calls.NewAcc at @, calls.Acc.PutL at @ and 1 more. What happened in between isn't recorded
+calls.GetInt/0: it came from outside, but recorded code can have put it there before: calls.SetInt at @, calls.PartN at @, calls.PartN at @ and 15 more. What happened in between isn't recorded
+calls.PartL/0: others may have the same place in memory, and one of them was changed meanwhile: @
+calls.PartN/0: others may have the same place in memory, and one of them was changed meanwhile: @
+calls.PartN/1: others may have the same place in memory, and one of them was changed meanwhile: @
+calls.PartOf/0: others may have the same place in memory, and one of them was changed meanwhile: @
+calls.Shared/0: what this points to can't be followed: shared: a package variable, which other code can change
+calls.Shared/1: what this points to can't be followed: shared: a package variable, which other code can change
+calls.Take: .N came from outside, but recorded code can have put it there before: calls.Give at @, calls.Fail at @, calls.List[T].Add at @ and 9 more. What happened in between isn't recorded
+heads.B1: sort.Sort got it, and what that does isn't recorded, at @, so it can have changed [0]
+heads.B10: unsafe.Pointer leads to it, at @, so it can have changed .M
+heads.B11: others may have the same place in memory, and one of them was changed meanwhile: @
+heads.B12: an element of it was changed at @, and nothing tells which
+heads.B13: what this points to can't be followed: json.Unmarshal got it, and what that does isn't recorded, at @, so it can have changed b.L
+heads.B16: f got it, and what that does isn't recorded at @, and it can have changed [0]
+heads.B2: sort.Sort got it, and what that does isn't recorded, at @, so it can have changed [0]
+heads.B3: sort.IntSlice(l).Sort got it, and what that does isn't recorded, at @, so it can have changed [0]
+heads.B4: sort.Sort got it, and what that does isn't recorded, at @, so it can have changed [0]
+heads.B5: sort.Sort got it, and what that does isn't recorded, at @, so it can have changed [0]
+heads.B6: sort.Stable got it, and what that does isn't recorded, at @, so it can have changed [0]
+heads.B7: an inner function can change the result on the way out
+heads.B8: an inner function can change the result on the way out
+heads.B9: others may have the same place in memory, and one of them was changed meanwhile: @
+heads.H10: .N changed at @ and at @, and nothing tells which was the last
+heads.H11: x changed at @ and at @, and nothing tells which was the last
+heads.H21: others may have the same place in memory, and one of them was changed meanwhile: @
+heads.H23: .N can have changed at @, and nothing tells whether that was before
+heads.H25: n.N changed at @ and at @, and nothing tells which was the last
+heads.H30: [1] can have changed at @, and nothing tells whether that was before
+library.C2: it came through a channel
+library.L1: io.ReadFull got it, and what that does isn't recorded, at @, so it can have changed [0]
+library.L10: others may have the same place in memory, and one of them was changed meanwhile: @
+library.L2: others may have the same place in memory, and one of them was changed meanwhile: @
+library.L4: what this points to can't be followed: slices.Reverse got it, and what that does isn't recorded, at @, so it can have changed [0]
+library.L5: what this points to can't be followed: a function gave the rounds of a loop at @, and it can have changed [0]
+library.L6: others may have the same place in memory, and one of them was changed meanwhile: @
+library.L7: others may have the same place in memory, and one of them was changed meanwhile: @
+library.L8: others may have the same place in memory, and one of them was changed meanwhile: @
+library.L9: sort.Slice got it, and what that does isn't recorded, at @, so it can have changed [0].N
+order.IfPromIf: others may have the same place in memory, and one of them was changed meanwhile: @
+order.IfPromPtr: the interface that it was called through held something that has the receiver in it
+order.IfPromPtr2: the interface that it was called through held something that has the receiver in it
+order.IfPromSet: others may have the same place in memory, and one of them was changed meanwhile: @
+order.IfPromVal: the interface that it was called through held something that has the receiver in it
+order.MakeLen: an element of a list that had grown was changed at @, and nothing tells whether it was this list's
+order.OneLineArgs: .N can have changed at @, and nothing tells whether that was before
+order.PanicRes: a deferred function caught a failure, and nothing tells what set the result
+order.Panics: it is what a panic had
+order.probe50/0: nothing tells which call of order.wgTwice made this function
+order.probe51/0: nothing tells which call of order.wgTwice made this function
+order.probe60/0: nothing tells which call of order.wgTwice made this function
+order.probe61/0: nothing tells which call of order.wgTwice made this function
+plain.AppendCap: an element of a list that had grown was changed at @, and nothing tells whether it was this list's
+plain.AppendCap2: the append at @ can have changed [0], as two lists can share their elements
+plain.ArrSlice: others may have the same place in memory, and one of them was changed meanwhile: @
+plain.ChanPtr: others may have the same place in memory, and one of them was changed meanwhile: @
+plain.ClearMap: an element of it was changed at @, and nothing tells which
+plain.ConvPtr: others may have the same place in memory, and one of them was changed meanwhile: @
+plain.ConvWhole: others may have the same place in memory, and one of them was changed meanwhile: @
+plain.ForPtr: .N can have changed at @, and nothing tells whether that was before
+plain.GoCap: an element of it was changed at @, and nothing tells which
+plain.GoCap2: another goroutine changed .N at @, and nothing tells when
+plain.IfaceEmb: others may have the same place in memory, and one of them was changed meanwhile: @
+plain.NamedDefer: an inner function can change the result on the way out
+plain.NamedDefer2: an inner function can change the result on the way out
+plain.OpOrder: x can have changed at @, and nothing tells whether that was before
+plain.PanicVal: x can have changed at @, but that call was left early
+plain.RangeFunc: a function gave it to the loop
+plain.WgCap: another goroutine changed .N at @, and nothing tells when
+seen.G1: code that isn't recorded can change .N
+seen.G10: code that isn't recorded can change .N
+seen.G2: code that isn't recorded can change .N
+seen.G3: code that isn't recorded can change b.N
+seen.G5: code that isn't recorded can change [0]
+seen.G6: code that isn't recorded can change .A[1]
+shared.RangeCap: v: all rounds of the loop share it, as they did before Go 1.22
+shared.RangeCap2: v: all rounds of the loop share it, as they did before Go 1.22
+shared.RangePtr: what this points to can't be followed: v: all rounds of the loop share it, as they did before Go 1.22
+shared.RangeStruct: what this points to can't be followed: v: all rounds of the loop share it, as they did before Go 1.22
+shared.RangeStruct2: what this points to can't be followed: an element of it was changed at @, and nothing tells which

@@ -16,6 +16,7 @@
 <section class="border-t px-4 py-3.5" aria-label="Where it came from">
   <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
     <h3 class="text-[13px] font-semibold text-mut">Where it came from</h3>
+    <span class="rounded-full border px-2 text-xs text-mut">Experimental</span>
     {#if more.length}
       <label class="ml-auto flex min-w-0 items-center gap-1.5 text-xs text-mut">of
         <select bind:value={path} class="h-7 max-w-52 min-w-0 rounded-md border bg-bg px-1.5 font-mono text-xs text-ink">
@@ -30,5 +31,6 @@
   {:else}
     {#if O.steps[root].d}<p class="mt-2 text-[13px] leading-normal text-mut">This is about the whole. What is in it can have been changed since{more.length ? ', so pick a part to follow that' : ''}.{#if object}{' '}<button class="text-accent underline-offset-3 hover:underline pointer-coarse:py-1" onclick={() => viewer.show({ objects: true, object: object.id })}>What happened to {named(object)}</button>{/if}</p>{/if}
     <div class="mt-2.5">{#key root}<OriginChain {root} />{/key}</div>
+    <p class="mt-3 text-xs leading-normal text-mut">Worked out from the recording and the source, so it can still be wrong. Check the lines it names.</p>
   {/if}
 </section>

@@ -1,6 +1,7 @@
 package origins
 
 import (
+	_ "embed"
 	"errors"
 	"slices"
 	"sort"
@@ -512,3 +513,57 @@ func HeadCount(n int) int {
 	}
 	return last
 }
+
+//go:embed motto.txt
+var motto string
+
+func Embedded() string {
+	x := motto
+	return x
+}
+
+func Cast(a, b int) *Box {
+	p := &Box{N: a}
+	var v any = p
+	p.N = b
+	q, ok := v.(*Box)
+	_ = ok
+	return q
+}
+
+func CastNot(a int) int {
+	var v any = "a"
+	n, _ := v.(int)
+	return n
+}
+
+func said(v bool) bool { return v }
+
+func Skipped(c bool) (out bool) {
+	defer said(true)
+	return tells(c && said(true))
+}
+func tells(v bool) bool { return v }
+
+func Letters() int {
+	n := 0
+	for i := range "h\u00e9llo" {
+		n = i
+	}
+	return n
+}
+
+func Middle(a, b, c int) int {
+	l := []int{a, b, c}
+	l[len(l)-1] = 5
+	return l[len(l)/2]
+}
+
+func Held(a, b int) int {
+	v := Box{N: a}
+	get := v.Got
+	v.N = b
+	return get()
+}
+
+func (b Box) Got() int { return b.N }

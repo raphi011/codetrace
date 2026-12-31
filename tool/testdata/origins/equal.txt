@@ -30,6 +30,8 @@ Map: in(a) <- outside
 Sorted: unknown: sort.Ints got it, and what that does isn't recorded, at @, so it can have changed [0]
 Decoded: unknown: json.Unmarshal got it, and what that does isn't recorded, at @, so it can have changed .N
 Tasks: unknown: another goroutine changed .N at @, and nothing tells when
+TasksDone: n+7 <- (n+6 <- '0', p.N+0 <- in(b) <- outside)
+TasksLate: ok+3 <- (unknown: another goroutine changed .N at @, and nothing tells when, in(a) <- outside, out(origins.pass) <- 'true', in(b) <- outside, '0')
 Started: unknown: another goroutine changed .N at @, and nothing tells when
 Channel: unknown: it came through a channel
 Deferred: unknown: an inner function can change the result on the way out
@@ -39,13 +41,14 @@ Text: outside strings.Repeat: that isn't recorded, so nothing tells how it made 
 Global: in(a) <- outside, '5'
 Exported: in(a) <- outside, '7'
 Pairs: p.B+1 <- in(b) <- outside
-Array: unknown: it is an element of an array
+Array: x[1]+1 <- in(b) <- outside
 Dynamic: out(origins.real.Do) <- (in(n) <- in(a) <- outside, '1')
 Outside: outside d.Do
 Hook: unknown: f got it, and what that does isn't recorded, at @, so it can have changed .N
 Untouched: in(a) <- outside
 Login: token+1 <- in(password) <- outside
-Rounds: out(origins.Rounds.func1) <- unknown: nothing tells which i this function has: there were several
+Rounds: out(origins.Rounds.func1) <- i+2/2 <- '1'
+Grid: last+4/12 <- (i+2/3 <- '2', '10', j+3/12 <- '3'), seen+5/12 <- '1'
 Labels: s+3/2 <- (outside fmt.Sprint: that isn't recorded, so nothing tells how it made this, s+3/1 <- (outside fmt.Sprint: that isn't recorded, so nothing tells how it made this, s+1 <- '""'))
 Chain: in(b) <- outside
 Inside: unknown: .N can have changed at @, and nothing tells whether that was before, out(origins.grow) <- p.N+1 <- (in(a) <- outside, in(n) <- in(b) <- outside)
