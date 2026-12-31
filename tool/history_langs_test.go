@@ -51,7 +51,7 @@ func checkThings(t *testing.T, tr func(name string) *Trace, typ, status, total s
 			}
 			// The finally is in the call. That something changed it after the call would be wrong.
 			if n++; e.From.How == "out" {
-				t.Errorf("it changed in the call, not from %s to %s", x.where(*e.From), x.where(e.Place))
+				t.Errorf("it changed in the call, not from %s to %s", x.where(*e.From), x.where(e.ObjectAt))
 			}
 		}
 	}

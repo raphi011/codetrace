@@ -23,6 +23,7 @@ The test runs twice, once untouched under the language's coverage tool and once 
 - `codetrace find Service.Create`, or `find orders/orders.go:40`: the tests that reach it, best first, with the command that records the first one. A test that runs most of the function and little else explains it best.
 - `no test reaches it` is a fact. `unknown` isn't: the line says what is missing, such as a test that was stopped. Say so, and don't call the function untested.
 - Which function calls which only recordings show: `codetrace index record -run '^TestCreate$' -pkg ./api` makes one for the index, `index add trace.json` copies one. Where no recording has a call, nobody looked: it's no proof that there is none.
+- `codetrace behaviour Service.Create` shows what a function was given and what came of it over all recordings of the index, one example for each way through it, and `behaviour NAME -t trace.json` the same for one. It is what was seen: write "in the 12 recorded calls", never "always". `R1#4` is call 4 of the first recording that it lists.
 - For other languages `index` refuses. `index record` works, and all else stays unknown.
 
 ## How far to trust it

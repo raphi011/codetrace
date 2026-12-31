@@ -36,6 +36,7 @@
       <div class="min-w-0 flex-1">
         <h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em]">Recordings</h1>
         <p class="mt-2 font-mono text-xs text-mut wrap-anywhere">{list.places.join(', ')}</p>
+        {#if shelf.projects.length}<p class="mt-2 text-[13px] text-mut wrap-anywhere">What each function did, over all recordings of: {#each shelf.projects as p, i (p.id)}{i ? ', ' : ''}<a class="text-accent hover:underline" href="behaviour/{p.id}/">{p.name}</a>{/each}</p>{/if}
       </div>
       <Themes />
     </header>

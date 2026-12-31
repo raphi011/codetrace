@@ -48,7 +48,7 @@ To bring it up to date from code, do as `indexRefresh` does: `changing`, `ix.com
 - **All packages:** `ix.Fns` with `Pkg`, `ix.reach` for unreached code, `ix.packageEdges()`. How many tests reach a function is `len(Hits)` without `Old`, how often it was called `Calls` in `recordingsOf`.
 - **A path to learn the code:** `ix.propose(n)` in `path_propose.go` picks the tests, and `pathSays` says how. `loadPath(file)` and its `report()` say of each stop whether it can be read, and of each package how much the stories reach.
 - **A pull request:** refresh the index on the new code, then `ix.line` for each line that was added or changed. For lines that were deleted, ask an index of the old code: it is of another folder, so a worktree of the base has its own.
-- **One function everywhere:** `ix.recordingsOf`, then the nodes of each trace. `ix.pieces` for branches that no test ran at all.
+- **One function everywhere:** `ix.observe(fn)` in `behaviour.go` has it: the ways through the function, errors, callers and callees, lines, and the tests without a recording. It opens all recordings of the function, so ask for one function at a time. In `serve` its page is `behaviour/ID/?fn=KEY` below the server's key, with `ID` from `server.projects()` and `KEY` from `ix.keys()`, query-escaped. Without `fn` it lists all functions.
 
 ## Where it is
 In the user's cache, never in the project: `~/.cache/codetrace/index/NAME-HASH/`, by the path of the module. With `CODETRACE_CACHE` it is next to that file. `index.json` has names, paths and what failing tests said, `recordings/*.json` source and real values. All files can only be read by the user. `codetrace index remove` deletes them. `codetrace serve` lists the recordings when it is given that folder.

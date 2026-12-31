@@ -4,6 +4,8 @@
   import { nav } from './lib/history.svelte';
   import { path } from './lib/path.svelte';
   import { viewer } from './lib/viewer.svelte';
+  import { behaviour } from './lib/behaviour';
+  import Behaviour from './ui/Behaviour.svelte';
   import Broken from './ui/Broken.svelte';
   import CallTree from './ui/CallTree.svelte';
   import Chat from './ui/Chat.svelte';
@@ -42,11 +44,11 @@
   const aside = $derived(viewer.panel || viewer.valsOn);
 </script>
 
-<svelte:window bind:innerWidth={inner} onkeydown={(e) => { if (!shelf.list && !chat.key(e)) viewer.key(e); }} />
+<svelte:window bind:innerWidth={inner} onkeydown={(e) => { if (!shelf.list && !behaviour && !chat.key(e)) viewer.key(e); }} />
 
 <div class="relative flex h-full overflow-hidden">
 <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-  {#if shelf.list}<Shelf />{:else if path.first}<PathPage />{:else if viewer.review?.closed}<Overview />{:else}
+  {#if behaviour}<Behaviour />{:else if shelf.list}<Shelf />{:else if path.first}<PathPage />{:else if viewer.review?.closed}<Overview />{:else}
   <TopBar />
   {#if viewer.review}<FindingBar />{:else if path.at >= 0}<PathBar />{/if}
   <!-- What fails says so: a page that only stops looks frozen. -->

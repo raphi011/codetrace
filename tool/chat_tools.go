@@ -54,6 +54,7 @@ type toolArgs struct {
 	Finding, Run        string
 	Object              int
 	Type                string
+	Function            string
 }
 
 const maxTool = 40000 // characters of one result
@@ -69,6 +70,8 @@ func mcpLoop(in io.Reader, out io.Writer, files *folder, review bool, run func(s
 			obj{"all": is("boolean", "Also calls outside the focus, and what hidden calls called")}),
 		tool("show", "Recorded calls in full: the lines that ran, the values on them, arguments and results.", []string{"ids"},
 			obj{"ids": obj{"type": "array", "items": obj{"type": "integer"}, "description": "IDs from outline"}, "round": is("integer", "For long loops: the round to show")}),
+		tool("behaviour", "What one function did over all its calls in this recording: the ways through it with example arguments and results, errors, the same arguments with other results, callers and callees. It is what was seen, not a specification.", []string{"function"},
+			obj{"function": is("string", "Name as in outline, such as Service.Create, or a place such as orders/orders.go:40")}),
 	}
 	tools = append(tools, tool("history", "The state of objects over time. Without an ID: the objects whose fields were seen to change. With one, as in Order #3: where it was first seen, each change with the line that made it or the two places it was between, and where it was passed.", []string{},
 		obj{"object": is("integer", "ID of an object: the number behind its type, which show and this list have"), "type": is("string", "Only list objects of this type, such as Order"), "all": is("boolean", "Also objects without a change, and where one was only a part of what was passed")}))
@@ -155,6 +158,11 @@ func mcpLoop(in io.Reader, out io.Writer, files *folder, review bool, run func(s
 					args = append(args, fmt.Sprint(a.Object))
 				}
 				s = run(of, args...)
+			case "behaviour":
+				// never from the index: other recordings can show what is hidden in this one. A name that looks like an option isn't one.
+				if s = "Give the name of a function from outline."; a.Function != "" && !strings.HasPrefix(a.Function, "-") {
+					s = run(of, "behaviour", a.Function)
+				}
 			case "list":
 				s, err = files.list(a.Path)
 			case "read":

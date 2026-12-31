@@ -479,6 +479,8 @@ func (c *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !c.showPath(w, parts[2], r.URL.Query()) {
 			c.show(w, parts[2])
 		}
+	case r.Method == http.MethodGet && len(parts) == 5 && sameKey(parts[1], c.token) && parts[2] == "behaviour" && parts[4] == "":
+		c.behaviour(w, r, parts[3])
 	case r.Method == http.MethodPost && len(parts) == 3 && (parts[1] == "ask" || parts[1] == "edit"):
 		if r.Header.Get("Origin") == "" || !sameKey(r.Header.Get("X-Codetrace"), c.token) {
 			http.Error(w, "wrong key", http.StatusForbidden)

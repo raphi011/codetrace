@@ -31,8 +31,8 @@ type Object struct {
 	Entries []Entry  `json:"entries"`
 }
 
-// Place is where an object was seen.
-type Place struct {
+// ObjectAt is where an object was seen.
+type ObjectAt struct {
 	Q    int    `json:"q"`
 	Call int    `json:"call"`
 	How  string `json:"how"`            // in: when the call began, after: when it ended, out: as its result, at: on a line
@@ -42,14 +42,14 @@ type Place struct {
 
 // Entry is one thing in a history.
 type Entry struct {
-	Place
-	Kind  string `json:"kind"`            // first, passed, returned, inside (as a part of what was passed or returned), set (by the line) or changed (since From)
-	Field string `json:"field,omitempty"` // of set and changed
-	Old   string `json:"old,omitempty"`   // empty if it wasn't there, such as a key of a map
-	New   string `json:"new,omitempty"`   // for first, last and others without a field: all its fields. Objects in there are only named
-	From  *Place `json:"from,omitempty"`  // where the old value was seen last
-	Mixed bool   `json:"mixed,omitempty"` // two threads looked at the same time, so which value came first is unknown
-	Blind bool   `json:"blind,omitempty"` // it was set, but the values are cut or redacted, so nobody can say whether they differ
+	ObjectAt
+	Kind  string    `json:"kind"`            // first, passed, returned, inside (as a part of what was passed or returned), set (by the line) or changed (since From)
+	Field string    `json:"field,omitempty"` // of set and changed
+	Old   string    `json:"old,omitempty"`   // empty if it wasn't there, such as a key of a map
+	New   string    `json:"new,omitempty"`   // for first, last and others without a field: all its fields. Objects in there are only named
+	From  *ObjectAt `json:"from,omitempty"`  // where the old value was seen last
+	Mixed bool      `json:"mixed,omitempty"` // two threads looked at the same time, so which value came first is unknown
+	Blind bool      `json:"blind,omitempty"` // it was set, but the values are cut or redacted, so nobody can say whether they differ
 }
 
 const (
@@ -264,7 +264,7 @@ func objectName(typ string, id int) string {
 
 // sighting is a value of an event, with the objects in it.
 type sighting struct {
-	Place
+	ObjectAt
 	g, from int // the thread, and the event after which the values were read
 	in      *seenIn
 	slot    *string // the value as the trace has it, which may be redacted by now
@@ -334,7 +334,7 @@ func (b *builder) saw(i int, e event, how string, names, vals []string) {
 		if in == nil || len(in.objs) == 0 && set == "" {
 			continue
 		}
-		p := Place{Q: e.Q, How: how}
+		p := ObjectAt{Q: e.Q, How: how}
 		if k < len(names) {
 			p.Name = names[k]
 		}
@@ -368,7 +368,7 @@ func (b *builder) numbers(v string) (string, *seenIn) {
 
 // spot is a place with what it takes to say what came first.
 type spot struct {
-	Place
+	ObjectAt
 	g, from int
 }
 
@@ -436,7 +436,7 @@ func (t *Trace) follow() {
 			continue
 		}
 		if l := len(x.Entries); x.was != nil && x.at.Q > x.Entries[0].Q {
-			e := Entry{Place: x.at.Place, Kind: "last", New: cut(x.was.short, maxState)}
+			e := Entry{ObjectAt: x.at.ObjectAt, Kind: "last", New: cut(x.was.short, maxState)}
 			for l > 0 && x.Entries[l-1].Q > e.Q {
 				l--
 			}
@@ -452,7 +452,7 @@ func (t *Trace) event(ss []sighting, of func(int) *track) {
 	type best struct {
 		*found
 		s      sighting
-		direct []Place // where it is the value itself, which can be in several
+		direct []ObjectAt // where it is the value itself, which can be in several
 	}
 	var ids []int
 	seen := map[int]*best{}
@@ -472,9 +472,9 @@ func (t *Trace) event(ss []sighting, of func(int) *track) {
 			if hidden {
 				parts = []fieldPart{{"", redacted, true}}
 			}
-			at := spot{s.Place, s.g, s.from}
+			at := spot{s.ObjectAt, s.g, s.from}
 			if x.Seen == 0 {
-				x.Entries = append(x.Entries, Entry{Place: s.Place, Kind: "first"})
+				x.Entries = append(x.Entries, Entry{ObjectAt: s.ObjectAt, Kind: "first"})
 			}
 			see(id)
 			x.settle()
@@ -494,7 +494,7 @@ func (t *Trace) event(ss []sighting, of func(int) *track) {
 			o := &s.in.objs[k]
 			b := see(o.id)
 			if o.path == "" {
-				b.direct = append(b.direct, s.Place)
+				b.direct = append(b.direct, s.ObjectAt)
 			}
 			if b.found == nil || o.deep < b.deep {
 				b.found, b.s = o, *s
@@ -507,7 +507,7 @@ func (t *Trace) event(ss []sighting, of func(int) *track) {
 		if b.found == nil {
 			continue
 		}
-		p := b.s.Place
+		p := b.s.ObjectAt
 		p.Name += b.path
 		if b.direct != nil {
 			x.direct = true
@@ -515,8 +515,8 @@ func (t *Trace) event(ss []sighting, of func(int) *track) {
 		first := len(x.Entries) == 0
 		x.Type = b.typ
 		x.look(spot{p, b.s.g, b.s.from}, b.found)
-		add := func(p Place, kind string) {
-			e := Entry{Place: p, Kind: kind}
+		add := func(p ObjectAt, kind string) {
+			e := Entry{ObjectAt: p, Kind: kind}
 			if first {
 				e.Kind = "first"
 			}
@@ -585,7 +585,7 @@ func (x *track) look(at spot, o *found) {
 
 // tell takes the value of one field, and says if it isn't what it was.
 func (x *track) tell(at spot, p fieldPart, set bool) {
-	e := Entry{Place: at.Place, Kind: "changed", Field: p.path, New: cut(p.text, maxPart)}
+	e := Entry{ObjectAt: at.ObjectAt, Kind: "changed", Field: p.path, New: cut(p.text, maxPart)}
 	if set {
 		e.Kind = "set"
 	}
@@ -597,7 +597,7 @@ func (x *track) tell(at spot, p fieldPart, set bool) {
 	if k == nil {
 		x.fields[p.path] = now
 		if x.full != nil && p.path[0] == '[' && strings.HasSuffix(p.path, "]") {
-			from := x.full.Place
+			from := x.full.ObjectAt
 			e.From, e.Mixed = &from, at.beside(*x.full)
 			x.Entries = append(x.Entries, e)
 		} else if set && p.leaf {
@@ -621,7 +621,7 @@ func (x *track) tell(at spot, p fieldPart, set bool) {
 	case "unknown":
 		x.blind[p.path] = true
 		if set {
-			from := k.last.Place
+			from := k.last.ObjectAt
 			e.Old, e.From, e.Blind = cut(k.text, maxPart), &from, true
 			x.Entries = append(x.Entries, e)
 		}
@@ -637,7 +637,7 @@ func (x *track) tell(at spot, p fieldPart, set bool) {
 		x.alt[p.path] = append(alt, k)
 	}
 	e.Old, e.New = apartIn(k.text, p.text, maxPart)
-	e.From = &last.Place
+	e.From = &last.ObjectAt
 	e.Mixed = at.beside(k.since) || slices.ContainsFunc(alt, func(o *knownAs) bool { return compared(o.text, p.text) != "differs" })
 	x.Entries = append(x.Entries, e)
 	x.fields[p.path] = now
@@ -775,7 +775,7 @@ func (t *Trace) checkObjects(n map[string]int) error {
 		}
 		seen[o.ID] = true
 		for k, e := range o.Entries {
-			for _, p := range []*Place{&e.Place, e.From} {
+			for _, p := range []*ObjectAt{&e.ObjectAt, e.From} {
 				if p != nil && (p.Call < 0 || p.Call >= len(t.Nodes) || p.Line < 0 || p.Line > n[t.Fns[t.Nodes[p.Call].Fn].File]) {
 					return fmt.Errorf("objects.list[%d].entries[%d]: there is no line %d in nodes[%d]", i, k, p.Line, p.Call)
 				}
@@ -833,7 +833,7 @@ func (o *Object) changes() (n int) {
 func (e Entry) tells() bool { return e.Kind == "set" || e.Kind == "changed" }
 
 // where says where a place is.
-func (t *Trace) where(p Place) string {
+func (t *Trace) where(p ObjectAt) string {
 	call := fmt.Sprintf("#%d %s", p.Call, t.name(p.Call))
 	switch p.How {
 	case "in":
@@ -917,7 +917,7 @@ func (t *Trace) listObjects(kind string, all bool) {
 		if o.More > 0 {
 			less = fmt.Sprintf(" (%s where it was a part of something else left out)", count(o.More, "place", "places"))
 		}
-		fmt.Printf("%s  %s, seen %s%s, first %s%s\n", o.name(), count(n, "change", "changes"), count(o.Seen, "time", "times"), less, t.where(o.Entries[0].Place), first)
+		fmt.Printf("%s  %s, seen %s%s, first %s%s\n", o.name(), count(n, "change", "changes"), count(o.Seen, "time", "times"), less, t.where(o.Entries[0].ObjectAt), first)
 	}
 	if shown == 0 {
 		fmt.Println("No such object was seen to change.")
@@ -954,7 +954,7 @@ func (t *Trace) printHistory(o *Object, all bool) {
 		}
 		was, is = apartIn(oneLine(was), oneLine(is), shown)
 		was, is = there(was), there(is)
-		at := t.where(e.Place)
+		at := t.where(e.ObjectAt)
 		switch e.Kind {
 		case "inside":
 			if inside++; !all {

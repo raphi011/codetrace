@@ -25,6 +25,7 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 | `index` | which tests reach which code of the whole project, see below |
 | `find FUNCTION` | the tests that reach a function, best first |
 | `path` | stories in an order that introduces the project to someone new, see below |
+| `behaviour FUNCTION` | what a function was given and what came of it, in all recordings of the index, see below |
 
 `codetrace outline` lists only the focus of a trace that has one; `outline -all` lists every call.
 
@@ -69,6 +70,20 @@ Coverage doesn't tell which function called which. Only recordings do, so `index
 - Nobody sees what other programs do that a test starts, nor when something changes outside of the repository. `index -all` runs all tests again.
 
 The index is in your user cache folder and holds names, source and real values. `index remove` deletes it. [tool/INDEX.md](tool/INDEX.md) describes the file and what other code can ask it.
+
+### What one function did
+    codetrace behaviour Store.Reserve -dir shop
+    codetrace behaviour Store.Reserve -dir shop -view
+
+`behaviour` goes through all recordings of the index and shows what the function was given and what it returned, how it failed, who called it and what it called. `-view` writes that as a page, on which each example leads to its call in its recording. `serve` has the same page for each function of an indexed project, linked at the top of its list. `behaviour NAME -t trace.json` looks at one recording, without an index.
+
+It is what was seen, not a specification, so it says in how many calls, recordings and tests, and which tests reach the function without a recording, with the command that makes one.
+
+- Many calls become a few **ways through the function**: calls went the same way if the same pieces of its code began, however often, and if they ended alike, with a result, an error or a panic. The example of each is the call with the shortest values, if there is one of which none was cut or hidden.
+- **The same arguments, another result** is shown with whether the receiver was recorded the same, and without a reason: nobody knows it. Where the recording tells objects apart, it also says if one object was the receiver with each of these results, or if none was for two of them. That only holds within one recording. Results that were cut or redacted can be the same, so they don't count. Arguments that weren't recorded in full are named.
+- Recordings from before a change are kept apart, also when only something that the function called has changed, or a type, a variable or a library. If only the test has changed, its calls stay, and the test is listed as one to record again.
+- **Never ran** are lines that no test runs, by the index, which is only said when all tests are known and up to date. For others it says "unknown" and why.
+- Calls over the limit of a recording are counted. What they did, nobody has seen.
 
 ## A path for someone new
     codetrace path propose -dir shop -o shop/path.json
@@ -159,7 +174,7 @@ Each page has a chat that asks Claude Code (`claude`), which has to be installed
 
 A question sends the call tree or the list of findings, what you added and what the agent reads to the agent's provider. Claude Code also sends your git user name, the branch, the status and the last commits. Nothing is sent before you ask. The agent can read secrets in the project, such as a `.env` file, even if you recorded with `-redact`. `.git` is closed to Claude Code and Antigravity, as it can hold passwords. A conversation is about one recording: it ends when you go to another one or reload the page, so open the other one in a new tab to keep it; the agents keep their own history on this machine.
 
-Claude Code has three tools that read files in the traced folder, and codetrace's own for the recordings. Hooks, MCP servers and settings, yours and the project's, are off. The other agents can do more, so you have to ask for them, as in `-agents claude,agy`:
+Claude Code has three tools that read files in the traced folder, and codetrace's own for the recording that the chat is about: its call tree, its calls, and what one function did in it. Hooks, MCP servers and settings, yours and the project's, are off. The other agents can do more, so you have to ask for them, as in `-agents claude,agy`:
 
 - **Antigravity** (`agy`) runs the hooks and MCP servers of the folder it is started in. So it starts in an empty one, and reads the project only through codetrace. Writing, commands and opening web pages are denied. It can still search the web, and so send out what it has read, and your own hooks, plugins, rules and MCP servers for it load.
 - **Codex** (`codex`) reads by running commands in its read-only sandbox, which can see files outside the project. This follows its documentation and is untested, and so is what a project can make it do.

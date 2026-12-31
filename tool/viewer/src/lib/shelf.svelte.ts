@@ -31,11 +31,13 @@ export function matching(cards: Card[], text: string): Card[] {
 const tidy = (l: List): List => ({ ...l, cards: l.cards.map((c) => ({ ...c, title: plain(c.title) || 'Without a title', name: plain(c.name), project: plain(c.project), do: plain(c.do), closed: plain(c.closed), bad: plain(c.bad), git: c.git && { ...c.git, branch: plain(c.git.branch || ''), subject: plain(c.git.subject) } })) });
 
 class Shelf {
-  private data = (() => { try { return JSON.parse(document.getElementById('shelf')?.textContent || 'null') as { id?: string; why?: string; note?: string; list?: List } | null; } catch { return null; } })();
+  private data = (() => { try { return JSON.parse(document.getElementById('shelf')?.textContent || 'null') as { id?: string; why?: string; note?: string; list?: List; projects?: { id: string; name: string }[] | null } | null; } catch { return null; } })();
   /** Whether there is a list to go to. */
   readonly on = !!this.data;
   /** The list, if this is its page, and why it's shown instead of what was asked for. */
   readonly list = this.data?.list ? tidy(this.data.list) : null; readonly note = plain(this.data?.note || '');
+  /** Projects with an index, whose functions have pages. */
+  readonly projects = (this.data?.projects || []).map((p) => ({ ...p, name: plain(p.name) }));
   /** Why this recording has no chat and no editors. */
   readonly why = plain(this.data?.why || '');
   /** The other recordings that can be opened, once they were asked for. */

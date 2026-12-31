@@ -54,6 +54,8 @@ type server struct {
 	files  map[string]*chat
 	recent []*chat // that are in memory, the last one at the end
 
+	behaving sync.Mutex // one page of a function at a time
+
 	looking sync.Mutex // of what follows
 	known   map[string]glanced
 	reads   map[string]*reading // that aren't over, or that nobody has asked for since
@@ -656,7 +658,7 @@ func (r *jsonReader) object(f func(key string)) {
 
 // listPage is the start page. note says why it's shown instead of what was asked for.
 func (s *server) listPage(note string) string {
-	p, ok := put(viewer, "shelf", map[string]any{"list": s.list(), "note": note})
+	p, ok := put(viewer, "shelf", map[string]any{"list": s.list(), "note": note, "projects": s.projects()})
 	if before, after, found := strings.Cut(p, csp); ok && found {
 		p = before + servedCSP + after
 		if p, err := pageFrom(p, "Recordings", nil, nil); err == nil {
