@@ -202,6 +202,23 @@ func TestEarlyResume(t *testing.T) {
 			t.Errorf("%+v", n)
 		}
 	}
+	in := func(g int, e event) event { e.G = g; return e }
+	for name, es := range map[string][]event{
+		// Another thread has it twice before the first has left it.
+		"twice": {{K: "e"}, in(2, event{K: "r", Tok: 1}), in(2, event{K: "s", Tok: 2}), {K: "s", Tok: 1, CS: []string{"k.kt:2"}}, in(3, event{K: "r", Tok: 2}), in(3, event{K: "x"})},
+		"later": {{K: "e"}, in(2, event{K: "r", Tok: 1}), in(3, event{K: "r", Tok: 2}), in(3, event{K: "x"}), in(2, event{K: "s", Tok: 2}), {K: "s", Tok: 1}},
+		// The first never leaves it, and has another call open on top.
+		"never": {{K: "e"}, {K: "e", ID: 1, CS: []string{"k.kt:2"}}, in(2, event{K: "r", Tok: 1}), in(2, event{K: "s", Tok: 2}), in(2, event{K: "r", Tok: 2}), in(2, event{K: "x"}), {K: "s", Tok: 1, Of: 1}},
+	} {
+		tr := played(t, async(), nil, es...)
+		n := tr.Nodes[0]
+		if n.Open || len(n.Waits) != 2 || n.Waits[0][0] > n.Waits[0][1] || n.Waits[0][1] > n.Waits[1][0] || n.Waits[1][0] > n.Waits[1][1] {
+			t.Errorf("%s: %+v", name, n)
+		}
+		if name == "never" && (len(tr.Nodes) != 2 || !tr.Nodes[1].Open || tr.Nodes[1].Up != 0) {
+			t.Errorf("%s: %+v", name, tr.Nodes)
+		}
+	}
 	// One that waits for itself is refused.
 	es := []event{{Q: 1, K: "e"}, {Q: 2, K: "r", Tok: 1}, {Q: 3, K: "s", Tok: 1}}
 	if _, err := build(async(), es, nil); err == nil {

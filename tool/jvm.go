@@ -704,7 +704,7 @@ func (j *joined) log(path, to string) error {
 	defer f.Close()
 	w := bufio.NewWriter(f)
 	enc := json.NewEncoder(w)
-	c := cuts{joined: j, open: map[int][]*piece{}, parked: map[int]*piece{}}
+	c := cuts{joined: j, open: map[int][]*piece{}, parked: map[int]*piece{}, early: map[int]bool{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(nil, 1<<28)
 	q := 0
@@ -815,29 +815,46 @@ type cuts struct {
 	*joined
 	open   map[int][]*piece
 	parked map[int]*piece
+	early  map[int]bool // the toks that resumed before their s
 }
 type piece struct {
+	q    int // of its e
 	fn   int
 	segs []int
 }
 
 func (c *cuts) see(e jvmEvent) {
 	if e.K == "e" {
-		c.open[e.G] = append(c.open[e.G], &piece{e.ID, []int{c.p.Fns[e.ID].Seg}})
+		c.open[e.G] = append(c.open[e.G], &piece{e.Q, e.ID, []int{c.p.Fns[e.ID].Seg}})
 		return
 	}
 	if e.K == "r" {
-		if x := c.parked[e.Tok]; x != nil {
-			delete(c.parked, e.Tok)
-			c.open[e.G] = append(c.open[e.G], x)
+		x := c.parked[e.Tok]
+		if delete(c.parked, e.Tok); x == nil { // the thread that it was on is still leaving it
+			c.early[e.Tok] = true
+			x = &piece{0, e.ID, []int{c.p.Fns[e.ID].Seg}}
+			for _, s := range c.open {
+				for _, o := range s {
+					if o.fn == e.ID {
+						x = o
+					}
+				}
+			}
 		}
+		c.open[e.G] = append(c.open[e.G], x)
 		return
 	}
 	s := c.open[e.G]
 	if len(s) == 0 {
 		return
 	}
-	top := s[len(s)-1]
+	at := len(s) - 1
+	if e.K == "s" && e.Of > 0 {
+		if at = slices.IndexFunc(s, func(x *piece) bool { return x.q == e.Of }); at < 0 {
+			return
+		}
+	}
+	top := s[at]
 	switch e.K {
 	case "b":
 		top.segs = append(top.segs, e.ID)
@@ -847,10 +864,10 @@ func (c *cuts) see(e jvmEvent) {
 		if e.K == "p" {
 			c.cut(top)
 		}
-		if e.K == "s" {
+		if e.K == "s" && !c.early[e.Tok] {
 			c.parked[e.Tok] = top
 		}
-		c.open[e.G] = s[:len(s)-1]
+		c.open[e.G] = slices.Delete(s, at, at+1)
 	}
 }
 

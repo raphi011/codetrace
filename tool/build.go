@@ -73,6 +73,9 @@ func build(p *Program, es []event, hide *regexp.Regexp) (*Trace, error) {
 // feed takes an event, or holds it and all that follows on its thread. A thread can log that
 // a call goes on before the one that suspended it is done leaving.
 func (b *builder) feed(e event) error {
+	if _, ok := b.parked[e.Tok]; e.K == "r" && !ok {
+		b.early[e.Tok] = e.Q
+	}
 	if len(b.held[e.G]) > 0 {
 		b.held[e.G] = append(b.held[e.G], e)
 		return nil
@@ -89,9 +92,6 @@ func (b *builder) feed(e event) error {
 		}
 	}
 	if k := need + fmt.Sprint(e.Tok); need != "" && b.left[k] > 0 {
-		if e.K == "r" {
-			b.early[e.Tok] = e.Q
-		}
 		b.held[e.G] = []event{e}
 		b.wait[k] = append(b.wait[k], e.G)
 		return nil
@@ -176,7 +176,7 @@ func (b *builder) take(e event) error {
 	}
 	if e.Of > 0 && e.K != "o" { // such as in the body of a loop over a function, which that calls
 		k := slices.IndexFunc(s, func(i int) bool { return b.Nodes[i].From == e.Of })
-		if k < 0 || !slices.Contains([]string{"e", "b", "v", "j", "g"}, e.K) {
+		if k < 0 || !slices.Contains([]string{"e", "b", "v", "j", "g", "s"}, e.K) {
 			return fmt.Errorf("event %d (%s) can't be of event %d: no call that started there is open on this thread", e.Q, e.K, e.Of)
 		}
 		top = s[k]
@@ -200,6 +200,9 @@ func (b *builder) take(e event) error {
 			return b.unbalanced(e, "%s ends, but %s is open", b.fname(b.Fns[e.ID]), b.name(top))
 		}
 		b.open[e.G] = s[:len(s)-1]
+		if k := slices.Index(s, top); e.Of > 0 && k < len(s)-1 { // others on top of it stay
+			b.open[e.G] = slices.Delete(slices.Clone(s), k, k+1)
+		}
 	case "r", "d":
 		i, ok := b.parked[e.Tok]
 		if !ok {

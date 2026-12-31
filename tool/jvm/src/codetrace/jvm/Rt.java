@@ -81,15 +81,20 @@ public final class Rt {
 
     private static final class Frame {
         int id; Fn fn; Object[] args; String in; Object key; // key is the continuation a suspend function was called with, or the coroutine itself
-        int last, site, threw, was, tok, early, hang; // lines, the tok of the current suspension, and one for what is called meanwhile
+        int last, site, threw, was, tok, out, hang; // lines, the tok of the current suspension, the one that the log has it suspended as, or 0, and one for what is called meanwhile
         Throwable thrown, caught; // the latter at line was
         int most; // how long its values may be
+        State now; // the thread it runs on, or null
+        List<Late> late; // where it hasn't left yet, though it went on elsewhere
         boolean parked, resumed, task, quiet, hush; // quiet: not recorded, hush: what it throws is redacted
         Root root; Frame owner; // the closest recorded call that made it, or itself
         int kind; String via; // for others: the line at which the owner itself made it, or below 0 the function that did
         long q; boolean ended; Map<Long, Integer> rest; // for recorded calls: the event it started with, and what it made that is only counted
         long[] did = new long[1]; byte[] level = new byte[2]; boolean fresh; // segments of this round, the loop that has another one, and whether the last one was new
     }
+    /** Late is a thread that is still leaving a call, which another one was faster to resume. */
+    private static final class Late { final State on; final int tok; int line; boolean told; /* the log has that it went on */ Late(State on, int tok, int line) { this.on = on; this.tok = tok; this.line = line; } }
+    private static final Set<Frame> behind = ConcurrentHashMap.newKeySet(); // those with such threads
     private static final class Ctx { int tok; /* below 0: started by a call that isn't recorded */ Frame creator; final ArrayList<Frame> stack = new ArrayList<>(); Frame top() { return stack.isEmpty() ? null : stack.get(stack.size() - 1); } }
     private static final class State { boolean busy; int g; long read = -1; /* what the log had when the values of the next event were read */ final ArrayDeque<Ctx> ctx = new ArrayDeque<>(); }
 
@@ -294,7 +299,7 @@ public final class Rt {
             }
             if (args == null) return null;
             Frame top = c.top(), f = new Frame();
-            f.id = id; f.fn = fn; f.args = args;
+            f.id = id; f.fn = fn; f.args = args; f.now = s;
             if (!fn.ran) fn.ran = true;
             Walk w = top == null && !fn.lambda || top != null && top.quiet && cont == null ? null : new Walk(top, true);
             int tok = top == null ? c.tok : 0;
@@ -314,7 +319,7 @@ public final class Rt {
                 silent(fn.first);
                 f.task = tok != 0;
                 boolean direct = by != null && !by.quiet && !f.task;
-                if (direct) { f.site = w.line == 0 && top.fn.inlined ? top.fn.end : w.line; if (f.site > 0) top.last = f.site; goesOn(top); f.via = w.via; }
+                if (direct) { f.site = w.line == 0 && top.fn.inlined ? top.fn.end : w.line; if (f.site > 0) at(s, top, f.site); goesOn(top); f.via = w.via; }
                 f.kind = direct ? f.site : by == null || !by.quiet ? 0 : -1 - by.id;
                 count(s, f);
                 if (cont != null) { f.key = cont; f.tok = nextTok(); synchronized (waiting) { waiting.computeIfAbsent(cont, k -> new ArrayList<>()).add(f); } }
@@ -332,7 +337,7 @@ public final class Rt {
                 goesOn(top);
                 if (w.line == 0 && top.fn.inlined) w.line = top.fn.end; // the library's part, with what the lambda came to
                 f.site = w.line;
-                if (w.line > 0) { top.last = w.line; b.append(",\"cs\":["); text(b, top.fn.file + ":" + w.line); b.append(']'); }
+                if (w.line > 0) { at(s, top, w.line); b.append(",\"cs\":["); text(b, top.fn.file + ":" + w.line); b.append(']'); }
                 if (w.via != null) { b.append(",\"via\":"); Dump.quote(b, w.via); }
             }
             if (cont != null) {
@@ -380,13 +385,36 @@ public final class Rt {
 
     private static void resume(State s, Ctx c, Frame f) {
         synchronized (f) {
-            if (!f.parked) f.early = f.tok; // the other thread hasn't yet logged that it suspended
+            Late l = null;
+            if (!f.parked) { // the other thread hasn't yet logged that it suspended, and can be late for more than one round
+                l = new Late(f.now, f.tok, f.last);
+                if (f.late == null) f.late = new ArrayList<>();
+                f.late.add(l);
+                behind.add(f);
+            }
             f.parked = false;
             f.resumed = true;
-            emit(s, f, "r", f.id, ",\"tok\":" + f.tok);
+            f.now = s;
+            boolean told = emit(s, f, "r", f.id, ",\"tok\":" + f.tok) > 0;
+            if (l != null) l.told = told; else if (told) f.out = 0;
             f.tok = nextTok();
         }
         c.stack.add(f);
+    }
+
+    /** late is what a thread that leaves a call has missed, or null if the call is still its own. */
+    private static Late late(State s, Frame f) {
+        if (f.now != s && f.late != null) for (int i = f.late.size() - 1; i >= 0; i--) if (f.late.get(i).on == s) return f.late.get(i);
+        return null;
+    }
+
+    /** at notes the last line that a call is known to have got to on this thread. */
+    private static void at(State s, Frame f, int line) {
+        if (f.key == null) { f.last = line; return; }
+        synchronized (f) {
+            Late l = late(s, f);
+            if (l != null) l.line = line; else f.last = line;
+        }
     }
 
     /** tails ends the calls that handed their continuation on, as return foo() does. Nothing resumes them. */
@@ -396,7 +424,7 @@ public final class Rt {
             List<Frame> w = waiting.get(key);
             if (w == null) return;
             l = new ArrayList<>();
-            for (int i = w.size() - 1; i >= 0; i--) if (w.get(i).parked && !w.get(i).fn.lambda) l.add(w.get(i));
+            for (int i = w.size() - 1; i >= 0; i--) if (!w.get(i).fn.lambda && (w.get(i).parked || w.get(i).now != null)) l.add(w.get(i)); // the latter is still leaving
         }
         Throwable t = result != null && result.getClass().getName().equals("kotlin.Result$Failure") ? (Throwable) field(result, "exception") : null;
         for (Frame f : l) {
@@ -441,14 +469,20 @@ public final class Rt {
             Frame f = (Frame) frame;
             if (!settle(s, c, f)) return;
             if (f.key != null && value instanceof Enum && value.getClass().getName().equals("kotlin.coroutines.intrinsics.CoroutineSingletons") && ((Enum<?>) value).name().equals("COROUTINE_SUSPENDED")) {
-                if (line > 0) f.last = line; else line = f.last;
-                if (f.quiet) f.hang = -1;
-                else if ((f.fn.resumes || f.fn.lambda) && line > 0) emit(s, f, "g", line, ",\"tok\":" + (f.hang = nextTok()));
-                c.stack.remove(f);
                 synchronized (f) {
-                    int tok = f.early > 0 ? f.early : f.tok;
-                    if (f.early > 0) f.early = 0; else f.parked = true;
-                    emit(s, f, "s", f.id, ",\"tok\":" + tok + (line > 0 ? ",\"cs\":[" + quoted(f.fn.file + ":" + line) + "]" : ""));
+                    Late l = late(s, f);
+                    if (l != null) { if (line <= 0) line = l.line; } // the rest is of the thread that has it now
+                    else {
+                        if (line > 0) f.last = line; else line = f.last;
+                        if (f.quiet) f.hang = -1;
+                        else if ((f.fn.resumes || f.fn.lambda) && line > 0) emit(s, f, "g", line, ",\"tok\":" + (f.hang = nextTok()));
+                        f.parked = true;
+                        f.now = null;
+                    }
+                    c.stack.remove(c.stack.size() - 1);
+                    boolean told = emit(s, f, "s", f.id, ",\"tok\":" + (l != null ? l.tok : f.tok) + (line > 0 ? ",\"cs\":[" + quoted(f.fn.file + ":" + line) + "]" : "")) > 0;
+                    if (l == null) { if (told) f.out = f.tok; }
+                    else if (told || f.quiet) { f.late.remove(l); if (f.late.isEmpty()) behind.remove(f); }
                 }
                 return;
             }
@@ -460,6 +494,7 @@ public final class Rt {
 
     private static void returned(State s, Ctx c, Frame f, Object value, boolean result) {
         c.stack.remove(f);
+        gone(f);
         done(f);
         if (f.quiet) { if (c.stack.isEmpty()) flush(); return; }
         StringBuilder b = new StringBuilder();
@@ -492,8 +527,11 @@ public final class Rt {
         } catch (ReflectiveOperationException e) { return null; }
     }
 
+    private static void gone(Frame f) { synchronized (f) { f.now = null; } }
+
     private static void threw(State s, Ctx c, Frame f, Throwable t, int line) {
         c.stack.remove(f);
+        gone(f);
         done(f);
         if (line < 0 && f.caught == t) line = f.was;
         if (line <= 0) line = f.thrown == t && f.threw > 0 ? f.threw : f.last;
@@ -580,7 +618,7 @@ public final class Rt {
                 if (span != null && span[1] > span[0]) emit(s, f, "j", span[0], ",\"to\":-1");
                 emit(s, f, "j", span == null ? f.was : span[1], line > 0 ? ",\"to\":" + line : "");
             }
-            if (line > 0) f.last = line;
+            if (line > 0) at(s, f, line);
         } catch (Throwable t) { fault(t); } finally { s.busy = false; }
     }
 
@@ -594,7 +632,7 @@ public final class Rt {
             if (!settle(s, s.ctx.peek(), f)) return;
             if (f.quiet) return;
             goesOn(f);
-            f.last = line;
+            at(s, f, line);
             StringBuilder b = new StringBuilder(",\"n\":[");
             s.read = seq;
             Dump.quote(b, name);
@@ -684,6 +722,7 @@ public final class Rt {
     private static long log(CharSequence line, long read) {
         byte[] b = line.toString().getBytes(StandardCharsets.UTF_8);
         synchronized (LOG) {
+            if (finished && Thread.currentThread() != closer) return 0; // what else the log says is up to finish
             if (Things.full > 0 && !noted) { noted = true; log(",\"g\":0,\"k\":\"u\",\"id\":" + Things.full, -1); } // before the first value that lacks a number
             byte[] q = ("{\"q\":" + ++seq).getBytes(StandardCharsets.US_ASCII);
             buffer.write(q, 0, q.length);
@@ -723,22 +762,27 @@ public final class Rt {
     }
 
     private static boolean finished;
+    private static Thread closer;
 
     /** finish closes the log when the process ends. */
     public static void finish() {
         synchronized (LOG) {
             if (finished) return;
             finished = true;
+            closer = Thread.currentThread();
             on = false;
         }
         State s = state();
         s.busy = true;
+        for (Frame f : behind) synchronized (f) { // threads that never got to say that they left a call, which went on
+            for (Late x : f.late) if (x.told && x.on != null) log(",\"g\":" + x.on.g + ",\"k\":\"s\",\"id\":" + f.id + ",\"tok\":" + x.tok + ",\"of\":" + f.q + "}\n");
+        }
         List<Frame> l = new ArrayList<>();
         synchronized (waiting) { for (List<Frame> x : waiting.values()) l.addAll(x); }
         l.sort((a, b) -> b.tok - a.tok);
-        for (Frame f : l) if (f.parked) {
-            if (f.fn.resumes || f.fn.lambda || stuck(f, l)) emit(s, f, "d", f.id, ",\"tok\":" + f.tok);
-            else { emit(s, f, "r", f.id, ",\"tok\":" + f.tok); emit(s, f, "x", f.id, ""); }
+        for (Frame f : l) if (f.out > 0) {
+            if (f.fn.resumes || f.fn.lambda || stuck(f, l)) emit(s, f, "d", f.id, ",\"tok\":" + f.out);
+            else { emit(s, f, "r", f.id, ",\"tok\":" + f.out); emit(s, f, "x", f.id, ""); }
         }
         for (Frame f : new ArrayList<>(dirty)) rest(s, f);
         if (seq == 0) { out.resolve(name() + ".pid").toFile().delete(); return; }
