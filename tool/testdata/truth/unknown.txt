@@ -90,6 +90,7 @@ heads.B8: an inner function can change the result on the way out
 heads.B9: others may have the same place in memory, and one of them was changed meanwhile: @
 heads.H21: others may have the same place in memory, and one of them was changed meanwhile: @
 heads.H23: .N can have changed at @, and nothing tells whether that was before
+heads.H25: n.N changed at @ and at @, and nothing tells which was the last
 heads.H30: [1] can have changed at @, and nothing tells whether that was before
 library.C2: it came through a channel
 library.L1: io.ReadFull got it, and what that does isn't recorded, at @, so it can have changed [0]

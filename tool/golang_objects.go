@@ -221,7 +221,7 @@ func (h *holders) set(s ast.Stmt, e ast.Expr) (of, path string) {
 		}
 		return of, path
 	}
-	calm := !slices.ContainsFunc(from, h.runs)
+	calm := !slices.ContainsFunc(from, func(e ast.Expr) bool { return h.runs(e) })
 	if len(way) > 0 { // what is on the way could have been set as well
 		_, isStruct := t.Underlying().(*types.Struct)
 		_, isArray := t.Underlying().(*types.Array)
@@ -241,8 +241,8 @@ func (h *holders) set(s ast.Stmt, e ast.Expr) (of, path string) {
 	return of, path
 }
 
-// runs tells whether an expression can run other code: by a call, or by waiting for a channel.
-func (h *holders) runs(e ast.Expr) (yes bool) {
+// runs tells whether an expression, or a statement in a head, can run other code: by a call, or by waiting for a channel.
+func (h *holders) runs(e ast.Node) (yes bool) {
 	ast.Inspect(e, func(n ast.Node) bool {
 		switch v := n.(type) {
 		case *ast.FuncLit:

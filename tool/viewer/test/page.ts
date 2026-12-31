@@ -1,4 +1,4 @@
-// Runs the viewer's logic on a trace and prints what the page says: node page.mjs trace.json [atlas | grow | places | objects | origins | chat | values | calls | ID of a call to go to]
+// Runs the viewer's logic on a trace and prints what the page says: node page.mjs trace.json [atlas | grow | places | objects | origins | chat | values | calls | said (what the agent gets of the calls) | ID of a call to go to]
 import { arg, text } from './setup';
 import { edge, grow, joined, snippets, type Span } from '../src/lib/around';
 import type { Row } from '../src/lib/rows';
@@ -9,6 +9,7 @@ import { commit, ended, tag, threw } from '../src/lib/words';
 import { mark } from '../src/lib/address';
 import { observed } from './behaviour';
 import { mapped } from './atlas';
+import { call } from '../src/lib/context';
 import { calls } from './calls';
 import { changed } from './changes';
 import { talk } from './chat';
@@ -43,6 +44,7 @@ else if (arg === 'atlas') mapped(say);
 else if (arg === 'shelf') listed(say);
 else if (arg === 'path') walk(say);
 else if (arg === 'behaviour') observed(say);
+else if (arg === 'said') M.order.forEach((i) => say(call(i).text));
 else if (arg === 'mark') say(mark(M).id);
 else if (arg === 'chat') await talk(say);
 else if (viewer.review) await tell(viewer.review, say);

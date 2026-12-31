@@ -105,6 +105,7 @@ type FlowSite struct {
 	Next  *Ex    `json:"next,omitempty"`  // of a loop's variable: where it comes from after the first round
 	Loop  int    `json:"loop,omitempty"`  // 1 for the first of loops: it is assigned at the start of each round
 	Step  int    `json:"step,omitempty"`  // 1 for the first of loops: it is done after a round, and its event, if it has one, comes before the next one
+	Some  bool   `json:"some,omitempty"`  // with step: its event is missing if no round followed
 	Decl  bool   `json:"decl,omitempty"`  // it makes a new variable
 	Wild  string `json:"wild,omitempty"`  // who got it and may write it from then on, which nobody sees
 	Runs  bool   `json:"runs,omitempty"`  // it may run code that isn't recorded

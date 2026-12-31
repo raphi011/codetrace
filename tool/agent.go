@@ -737,30 +737,42 @@ func (t *Trace) print(i, pick int, full bool) {
 		}
 	}
 	kids, used := t.kids(i), map[int]bool{}
-	some := func(line, last, lo, hi int, keep func(name string) bool) string {
-		m, order := map[string]string{}, []string{}
+	// gets is what each name got last on these lines, and when.
+	type value struct {
+		q    int
+		name string
+		v    string
+	}
+	gets := func(line, last, lo, hi int, keep func(name string) bool) (got []value) {
+		at := map[string]int{}
 		for _, v := range n.Vals {
-			if v.Line >= line && v.Line <= last && v.Q >= lo && v.Q < hi {
-				for k, x := range v.N {
-					if !keep(x) {
-						continue
-					}
-					if _, ok := m[x]; !ok {
-						order = append(order, x)
-					}
-					m[x] = tidy(v.V[k])
+			if v.Line < line || v.Line > last || v.Q < lo || v.Q >= hi {
+				continue
+			}
+			for k, x := range v.N {
+				if !keep(x) {
+					continue
 				}
+				if _, ok := at[x]; !ok {
+					at[x], got = len(got), append(got, value{name: x})
+				}
+				got[at[x]].q, got[at[x]].v = v.Q, tidy(v.V[k])
 			}
 		}
+		return
+	}
+	say := func(l []value) string {
 		var a []string
-		for _, k := range order {
-			if !dull(m[k]) {
-				a = append(a, k+" = "+short(m[k]))
+		for _, x := range l {
+			if !dull(x.v) {
+				a = append(a, x.name+" = "+short(x.v))
 			}
 		}
 		return strings.Join(a, "; ")
 	}
-	vals := func(line, lo, hi int) string { return some(line, line, lo, hi, func(string) bool { return true }) }
+	all := func(string) bool { return true }
+	some := func(a, z, lo, hi int, keep func(name string) bool) string { return say(gets(a, z, lo, hi, keep)) }
+	vals := func(line, lo, hi int) string { return some(line, line, lo, hi, all) }
 	level := levels(raw)
 	base := level(raw[f.Line-1])
 	line := func(l int, tail string) {
@@ -770,10 +782,21 @@ func (t *Trace) print(i, pick int, full bool) {
 		}
 		fmt.Printf("%5d  %s%s%s\n", l, strings.Repeat("  ", max(0, level(s)-base)), strings.TrimLeft(s, "\t "), tail)
 	}
-	rest := func(l, lo, hi int) []string {
-		return t.uncalled(slices.DeleteFunc(slices.Clone(n.Rest), func(r Rest) bool { return r.Line != l }), lo, hi)
+	rest := func(l, lo, hi int) (rs []Rest) {
+		for _, r := range n.Rest {
+			if r.Line == l && r.Q >= lo && r.Q < hi {
+				rs = append(rs, r)
+			}
+		}
+		return
 	}
-	calls := func(l, lo, hi int) bool {
+	// told prints a line, and the others up to to, with what it called and what it assigned, in the order that this happened. The
+	// values are those up to till.
+	told := func(l, to, lo, hi, till int) {
+		type step struct {
+			q  int
+			do func()
+		}
 		var at []int
 		for _, k := range kids {
 			if c := t.Nodes[k]; c.Line == l && c.At >= lo && c.At < hi {
@@ -781,20 +804,56 @@ func (t *Trace) print(i, pick int, full bool) {
 				used[k] = true
 			}
 		}
+		var steps []step
 		for x, k := range at {
-			if len(at) > 6 && x == 3 {
-				fmt.Printf("         ... %d more calls\n", len(at)-4)
-			}
-			if len(at) > 6 && x >= 3 && x < len(at)-1 {
-				continue
-			}
-			fmt.Printf("         => #%d %s(%s)%s\n", k, t.name(k), t.args(k, 60), t.result(k, 80))
+			steps = append(steps, step{t.Nodes[k].At, func() {
+				if len(at) > 6 && x == 3 {
+					fmt.Printf("         ... %d more calls\n", len(at)-4)
+				}
+				if len(at) <= 6 || x < 3 || x == len(at)-1 {
+					fmt.Printf("         => #%d %s(%s)%s\n", k, t.name(k), t.args(k, 60), t.result(k, 80))
+				}
+			}})
 		}
-		more := rest(l, lo, hi)
-		for _, x := range more {
-			fmt.Printf("         => %s\n", x)
+		if more := rest(l, lo, hi); len(more) > 0 {
+			steps = append(steps, step{more[0].Q, func() {
+				for _, x := range t.uncalled(more, lo, hi) {
+					fmt.Printf("         => %s\n", x)
+				}
+			}})
 		}
-		return len(at)+len(more) > 0
+		slices.SortStableFunc(steps, func(a, b step) int { return a.q - b.q })
+		vs := gets(l, l, lo, till, all)
+		until := func(q int) string {
+			var now, later []value
+			for _, v := range vs {
+				if v.q < q {
+					now = append(now, v)
+				} else {
+					later = append(later, v)
+				}
+			}
+			vs = later
+			return say(now)
+		}
+		first := math.MaxInt
+		if len(steps) > 0 {
+			first = steps[0].q
+		}
+		line(l, until(first))
+		for j := l + 1; j <= to; j++ {
+			line(j, vals(j, lo, till))
+		}
+		for x, s := range steps {
+			s.do()
+			next := math.MaxInt
+			if x+1 < len(steps) {
+				next = steps[x+1].q
+			}
+			if v := until(next); v != "" {
+				fmt.Println("         then", v)
+			}
+		}
 	}
 	var body func(a, b, lo, hi int)
 	body = func(a, b, lo, hi int) {
@@ -824,14 +883,10 @@ func (t *Trace) print(i, pick int, full bool) {
 				if len(hits) > 0 {
 					first = hits[0]
 				}
-				for j := l; j <= x.Body; j++ {
-					tail := ""
-					if x.After != nil {
-						tail = vals(j, lo, first)
-					}
-					line(j, tail)
+				if x.After == nil {
+					first = lo
 				}
-				calls(l, lo, hi)
+				told(l, x.Body, lo, hi, first)
 				last := x.End // of the lines in a round
 				if t.closes(f.File, raw[x.End-1]) {
 					last--
@@ -863,33 +918,16 @@ func (t *Trace) print(i, pick int, full bool) {
 					}
 				}
 				if last < x.End {
-					line(x.End, vals(x.End, lo, hi)) // what a loop inside an expression came to
-					calls(x.End, lo, hi)
+					told(x.End, x.End, lo, hi, hi) // what a loop inside an expression came to
 				}
 				l = x.End
 				continue
 			}
 			if l == f.Line {
-				line(l, "")
-				calls(l, lo, hi)
+				told(l, l, lo, hi, lo)
 				continue
 			}
-			v := vals(l, lo, hi)
-			has := len(rest(l, lo, hi)) > 0
-			for _, k := range kids {
-				if c := t.Nodes[k]; c.Line == l && c.At >= lo && c.At < hi {
-					has = true
-				}
-			}
-			if !has {
-				line(l, v)
-				continue
-			}
-			line(l, "")
-			calls(l, lo, hi)
-			if v != "" {
-				fmt.Println("         then", v)
-			}
+			told(l, l, lo, hi, hi)
 		}
 	}
 	body(f.Line, f.End, n.From, n.To+1)
@@ -898,7 +936,7 @@ func (t *Trace) print(i, pick int, full bool) {
 			fmt.Printf("         => #%d %s(%s)%s\n", k, t.name(k), t.args(k, 60), t.result(k, 80))
 		}
 	}
-	for _, x := range rest(0, 0, math.MaxInt) {
+	for _, x := range t.uncalled(rest(0, 0, math.MaxInt), 0, math.MaxInt) {
 		fmt.Printf("         => %s\n", x)
 	}
 	if n.Panic > 0 {

@@ -578,13 +578,14 @@ func Caught(v any) any {
 	return v
 }
 
-// Turn tells whether the condition of a loop was asked before.
-type Turn struct{ on bool }
+// Turn tells whether the condition of a loop was asked before. First is 0 when it wasn't: compared to a number it fits a
+// condition of any type, which a bool doesn't.
+type Turn struct{ n int }
 
-func First(t *Turn) bool {
-	was := t.on
-	t.on = true
-	return !was
+func First(t *Turn) int {
+	n := t.n
+	t.n = 1
+	return n
 }
 
 // V logs what a statement assigned. In the head of another statement it is a part of the condition.

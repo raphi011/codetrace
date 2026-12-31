@@ -323,6 +323,7 @@ It needs the .NET SDK 8 or later. xUnit, NUnit and MSTest work, under VSTest and
 - `go f(x)` from the same line is matched by order, `go func() {...}()` is exact.
 - Large values are cut and marked with `…`. Of a library's struct only the name, identifying strings and what it carries of your module are recorded, such as the message in a `connect.Request`.
 - The order between goroutines is the order events were logged.
+- What a statement assigns is read right after it, with all that it points to. After `d := desk`, on the line before `if d.mu.TryLock()`, that is without the lock. So the value can be one that never was, and if another goroutine writes to a map in it at that moment, Go ends the program. The same goes for arguments and results. What the head of an `if`, `switch` or `for` assigns waits until the condition is over if that calls something, or is left out, but a block that is there for when the lock was *not* taken reads it, too.
 - A finding is proven for the test that was run, not for every input. How bad it is and what was expected without a source are the reviewer's judgement.
 - The copy for a review has no `.git` and no ignored files, a build that needs them wants `-with` or fails. Only environment variables that programs and builds need are passed on.
 - The copy isn't a sandbox. A test that names an absolute path, or keeps files in your home directory, reaches them.

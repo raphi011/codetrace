@@ -895,11 +895,42 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 	}
 
 	asks := func(log string) string { return strings.TrimSuffix(log, "; ") + " == 0" }
+	ats := func(want logTime, rest []ast.Node) func(ast.Expr) bool {
+		return func(e ast.Expr) bool { return head.when(e, rest...) == want }
+	}
+	pres := map[ast.Node]string{} // what a block logs when it starts
+	// ifHead logs what the head of an if assigns, of which those that have to wait are for its blocks.
+	ifHead := func(v *ast.IfStmt) {
+		if v.Init == nil {
+			return
+		}
+		rest := ifRest(v)
+		if x := stmtVals(v.Init, ats(logSoon, rest)); x != "" {
+			add(v.Cond.Pos(), asks(x)+" && (")
+			add(v.Cond.End(), ")")
+		}
+		pres[v.Body] += stmtVals(v.Init, func(e ast.Expr) bool {
+			w := head.when(e, rest...)
+			return w == logLate || w == logNever && !head.runs(v.Cond)
+		})
+		waits := ats(logLate, rest)
+		for s := v.Else; s != nil; {
+			e, ok := s.(*ast.IfStmt)
+			if !ok {
+				pres[s] += stmtVals(v.Init, waits)
+				return
+			}
+			was := waits
+			waits = func(x ast.Expr) bool { return was(x) && !head.names(e.Init, x) }
+			pres[e.Body] += stmtVals(v.Init, waits)
+			s = e.Else
+		}
+	}
 	switchHead := func(s ast.Stmt, at token.Pos, init ast.Stmt, rest token.Pos) {
 		if init == nil || !head.parts(s) {
 			return
 		}
-		if log := stmtVals(init, nil); log != "" {
+		if log := stmtVals(init, ats(logSoon, switchRest(s))); log != "" {
 			l := apart(s, at)
 			cut(at, len("switch"))
 			add(rest, log+l+"switch ")
@@ -907,63 +938,75 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 	}
 	// loopHead logs what the head of a loop assigns. each is for the start of its rounds, after are the names that its step logs.
 	loopHead := func(v *ast.ForStmt) (each string, after []string) {
-		first, step := "", ""
 		early := func(e ast.Expr) bool { return head.early(v, e) }
 		init, _ := v.Init.(*ast.AssignStmt)
-		if init != nil && init.Tok == token.DEFINE {
+		makes := init != nil && init.Tok == token.DEFINE
+		if makes {
 			each = stmtVals(init, func(e ast.Expr) bool { return !early(e) })
-			first = stmtVals(init, early)
 		}
 		if !head.parts(v) {
 			return
 		}
-		moved := ""
-		if v.Init != nil && (init == nil || init.Tok != token.DEFINE) {
-			moved = stmtVals(v.Init, nil)
+		is := ats(logSoon, []ast.Node{v.Cond})
+		steps := func(e ast.Expr) bool { return !head.own(v, e) || early(e) }
+		first, moved, step, first2, step2 := "", "", "", "", "" // those with a 2 have to wait
+		if makes {
+			first = stmtVals(init, func(e ast.Expr) bool { return early(e) && is(e) })
+		} else if v.Init != nil {
+			moved, first2 = stmtVals(v.Init, is), stmtVals(v.Init, ats(logLate, []ast.Node{v.Cond}))
 		}
 		if v.Post != nil {
-			step = stmtVals(v.Post, func(e ast.Expr) bool {
-				if head.own(v, e) && !early(e) {
-					return false
-				}
-				if n := pureName(e); n != "" {
+			step = stmtVals(v.Post, func(e ast.Expr) bool { return steps(e) && head.step(v, e) == logSoon })
+			step2 = stmtVals(v.Post, func(e ast.Expr) bool { return steps(e) && head.step(v, e) == logLate })
+			stmtVals(v.Post, func(e ast.Expr) bool {
+				if n := pureName(e); n != "" && steps(e) && head.step(v, e) != logNever {
 					after = append(after, n)
 				}
-				return true
+				return false
 			})
 		}
-		if first+moved+step == "" {
+		if first+moved+step+first2+step2 == "" {
 			return
 		}
-		uid++
-		turn := fmt.Sprintf("\x00h%d", uid) // has a round begun?
 		l := apart(v, v.For)
-		begin := l
-		if first+step != "" {
-			begin = turn + " := \x00_.Turn{}; " + l
+		begin := ""
+		// turns logs one thing when it runs first and another one later. Both logs are 0.
+		turns := func(first, step string) string {
+			if first+step == "" {
+				return ""
+			}
+			uid++
+			turn := fmt.Sprintf("\x00h%d", uid)
+			begin += turn + " := \x00_.Turn{}; "
+			begun := "\x00_.First(&" + turn + ")"
+			switch {
+			case step == "":
+				return "(" + begun + " != 0 || " + asks(first) + ")"
+			case first == "":
+				return "(" + begun + " == 0 || " + asks(step) + ")"
+			}
+			return "(" + begun + " == 0 && " + asks(first) + " || " + asks(step) + ")"
 		}
-		if moved == "" {
+		sooner, later := turns(first, step), turns(first2, step2)
+		if begin += l; moved == "" {
 			add(v.For, begin)
 		} else { // the source goes on with a ; or a new line that stands for one
 			cut(v.For, len("for"))
 			add(v.Init.End(), "; "+moved+begin+"for _ = 0")
 		}
-		begun := "\x00_.First(&" + turn + ")"
 		switch {
-		case first+step == "":
-			return
-		case first != "" && step != "":
-			begun = "(" + begun + " && " + asks(first) + " || " + asks(step) + ")"
-		case first != "":
-			begun = "(!" + begun + " || " + asks(first) + ")"
-		case v.Cond == nil:
-			add(v.Body.Lbrace+1, " if !"+begun+" { "+strings.TrimSuffix(step, "; ")+" }; ")
-			return
-		default:
-			begun = "(" + begun + " || " + asks(step) + ")"
+		case v.Cond == nil && sooner != "":
+			add(v.Body.Lbrace+1, " _ = "+sooner+"; ")
+		case v.Cond != nil && sooner+later != "":
+			if sooner != "" {
+				sooner += " && "
+			}
+			if later != "" {
+				later = " && " + later
+			}
+			add(v.Cond.Pos(), sooner+"(")
+			add(v.Cond.End(), ")"+later)
 		}
-		add(v.Cond.Pos(), begun+" && (")
-		add(v.Cond.End(), ")")
 		return
 	}
 	fields := func(fl *ast.FieldList) (names []string) {
@@ -1041,12 +1084,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 				walk(v.Body, id, nm, of)
 				return false
 			case *ast.IfStmt:
-				if v.Init != nil {
-					if x := stmtVals(v.Init, nil); x != "" {
-						add(v.Cond.Pos(), asks(x)+" && (")
-						add(v.Cond.End(), ")")
-					}
-				}
+				ifHead(v)
 				if e, ok := v.Else.(*ast.IfStmt); ok {
 					// Its condition runs less often than the code around it, so it is a segment, in a block of its own.
 					add(e.Pos(), fmt.Sprintf("{ \x00_.B(\x00f, %d); ", len(t.Segs)))
@@ -1095,7 +1133,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 				done[v.Body] = true
 			case *ast.BlockStmt:
 				if n != root && !done[v] {
-					block(v, "")
+					block(v, pres[v])
 				}
 			}
 			return true

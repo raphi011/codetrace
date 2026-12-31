@@ -157,6 +157,28 @@ type Alt Box
 func (a *Alt) Set(n int) { a.N = n }
 func (a Alt) Get() int   { return a.M }
 
+// Yes is what a condition can be, too.
+type Yes bool
+
+func (b *Box) more(n int) Yes {
+	b.N |= n
+	return b.N > 0
+}
+
+// turns has heads whose conditions are of any such type.
+func turns[T ~bool](b *Box, x, y int, ask func() T) int {
+	for b.N = x; ask(); b.N = y {
+	}
+	switch b.M |= x; ask() {
+	case true:
+		b.M = y
+	}
+	if b.N |= y; ask() {
+		return b.N | b.M
+	}
+	return b.N
+}
+
 type Num int
 
 func (n *Num) Put(v int) { *n |= Num(v) }
@@ -989,9 +1011,41 @@ func (d *dice) statement() {
 		if d.deep < 4 {
 			d.head()
 		}
+	case 106:
+		n, x := d.name(), d.name()
+		d.w("%s := 0", n)
+		d.w("%s := turns(%s, %s, %s, func() %s { %s++; return %s < %d })", x, d.ptr(), d.e(1), d.e(1), d.one("bool", "Yes"), n, n, 2+d.IntN(3))
+		d.probe(x)
+	case 107, 108:
+		d.lock()
 	default:
 		d.probe(d.place())
 	}
+}
+
+// lock is a statement whose condition takes the lock of what its head assigned.
+func (d *dice) lock() {
+	v, x, set := d.name(), d.name(), " := "
+	take := "func() bool { " + v + ".mu.Lock(); return true }()"
+	in := fmt.Sprintf("%s.tags[1] = \"b\"\n%[1]s.n = %s\n%s = %[1]s.n\n%[1]s.mu.Unlock()", v, x, x)
+	d.w("%s := %s", x, d.e(1)) // not with the lock, as this can call what wants it, too
+	if d.IntN(2) == 0 {
+		d.w("var %s *vault", v)
+		set = " = "
+	}
+	switch s := v + set + "safe"; d.IntN(5) {
+	case 0:
+		d.w("if %s; %s {\n%s\n}", s, take, in)
+	case 1:
+		d.w("if %s; cond(2) {\n} else if %s {\n%s\n}", s, take, in)
+	case 2:
+		d.w("switch %s; %s {\ncase true:\n%s\n}", s, take, in)
+	case 3:
+		d.w("switch %s; {\ncase %s:\n%s\n}", s, take, in)
+	default:
+		d.w("for %s; %s; {\n%s\nbreak\n}", s, take, in)
+	}
+	d.probe(x)
 }
 
 // assigns is a statement for a head: to one or several places, which it returns too.
@@ -1032,6 +1086,15 @@ func (d *dice) head() {
 		}
 		return is
 	}
+	named := func(is string) string { // of a type of its own
+		switch d.IntN(4) {
+		case 0:
+			return "Yes(" + is + ")"
+		case 1:
+			return "Yes(" + is + ") && " + d.ptr() + ".more(" + d.e(2) + ")"
+		}
+		return is
+	}
 	label, leave := "", ""
 	if d.IntN(3) == 0 {
 		label = "L" + d.name()
@@ -1041,11 +1104,11 @@ func (d *dice) head() {
 	n := d.name()
 	switch d.IntN(7) {
 	case 0, 1:
-		d.w("if %s; %s {", s, asks(fmt.Sprintf("cond(%d)", d.IntN(2))))
+		d.w("if %s; %s {", s, named(asks(fmt.Sprintf("cond(%d)", d.IntN(2)))))
 		probe()
 		d.block(1)
 		if s, more := d.assigns(); d.IntN(2) == 0 {
-			d.w("} else if %s; %s {", s, asks(fmt.Sprintf("cond(%d)", d.IntN(2))))
+			d.w("} else if %s; %s {", s, named(asks(fmt.Sprintf("cond(%d)", d.IntN(2)))))
 			to = append(to, more...)
 			probe()
 			d.block(1)
@@ -1097,7 +1160,7 @@ func (d *dice) head() {
 			d.w("%sfor %s; ; %s {\nif %s++; %s > 2 {\nbreak\n}", label, s, step, n, n)
 		default:
 			d.w("%s := 0", n)
-			d.w("%sfor %s; %s; %s {\n%s++", label, s, asks(n+" < 3"), step, n)
+			d.w("%sfor %s; %s; %s {\n%s++", label, s, named(asks(n+" < 3")), step, n)
 		}
 		probe()
 		d.block(1)
@@ -1180,6 +1243,39 @@ func diceProgram(seed uint64, p string) string {
 	return s + "func Top() int {\n" + strings.Join(d.out, "\n") + "\nreturn r\n}\n"
 }
 
+// diceVault is what another goroutine writes to all the time, so whoever reads it without its lock ends the program.
+const diceVault = `// Code generated for a test. DO NOT EDIT.
+
+package %s
+
+import (
+	"sync"
+	"time"
+)
+
+type vault struct {
+	mu   sync.Mutex
+	tags map[int]string
+	n    int
+}
+
+var safe = &vault{tags: map[int]string{}}
+
+func init() {
+	go func() {
+		for {
+			safe.mu.Lock()
+			for i := 0; i < 200; i++ {
+				safe.tags[i%%50] = "a"
+				delete(safe.tags, i%%7)
+			}
+			safe.mu.Unlock()
+			time.Sleep(10 * time.Microsecond)
+		}
+	}()
+}
+`
+
 const (
 	diceMethods = 3
 	diceShared  = 2 // functions that get pointers to parts of what they also get, which only the test makes
@@ -1234,7 +1330,7 @@ func TestOriginRandom(t *testing.T) {
 		pkgs := map[string]map[string]string{}
 		for range min(n, 30) {
 			p := fmt.Sprint("p", first)
-			pkgs[p] = map[string]string{"cases.go": diceProgram(first, p), "calls_test.go": diceCalls(first, p)}
+			pkgs[p] = map[string]string{"cases.go": diceProgram(first, p), "vault_gen.go": fmt.Sprintf(diceVault, p), "calls_test.go": diceCalls(first, p)}
 			first++
 		}
 		dir, truth := truthModule(t, pkgs)

@@ -164,6 +164,7 @@ type origins struct {
 	holders map[int][]int
 	stepsOf map[int][]int    // sites that loops do after a round, by function
 	stepsAt map[[2]int][]def // when they did
+	vague   map[int]bool     // those whose event can be that of another site
 	got     string           // what the sources of the last expression give
 }
 
@@ -203,7 +204,7 @@ func (t *Trace) origins() *origins {
 		return nil
 	}
 	o := &origins{Trace: t, f: t.Flow, most: originWork, named: map[string][]int{}, ofVar: map[int][]int{}, ofClass: map[int][]int{}, calls: map[int][]int{}, rets: map[int][]int{}, nodes: map[int][]int{}, missing: map[int][][2]int{},
-		defs: map[[2]int][]def{}, writes: map[int][]write{}, args: map[[2]int]from{}, argWhy: map[[2]int]*ending{}, roots: map[rootKey]home{}, appends: map[[3]int]grown{}, params: map[[2]int]int{}, at: map[valueSpot]int{}, of: map[int]valueSpot{}, tidied: map[string]string{}, counts: map[string]int{}, lates: map[int]late{}, goals: map[int][]goal{}, byThing: map[int]map[thing][]write{}, maybes: map[int][]valueSpot{}, lens: map[rootKey]int{}, hosts: map[int][]int{}, stepsOf: map[int][]int{}, stepsAt: map[[2]int][]def{}, started: make([]map[int][]int, len(t.Nodes)), tops: make([]int, len(t.Nodes))}
+		defs: map[[2]int][]def{}, writes: map[int][]write{}, args: map[[2]int]from{}, argWhy: map[[2]int]*ending{}, roots: map[rootKey]home{}, appends: map[[3]int]grown{}, params: map[[2]int]int{}, at: map[valueSpot]int{}, of: map[int]valueSpot{}, tidied: map[string]string{}, counts: map[string]int{}, lates: map[int]late{}, goals: map[int][]goal{}, byThing: map[int]map[thing][]write{}, maybes: map[int][]valueSpot{}, lens: map[rootKey]int{}, hosts: map[int][]int{}, stepsOf: map[int][]int{}, stepsAt: map[[2]int][]def{}, vague: map[int]bool{}, started: make([]map[int][]int, len(t.Nodes)), tops: make([]int, len(t.Nodes))}
 	if t.known == nil { // it was read from a file, which doesn't have what left a line early
 		t.leave()
 	}
@@ -228,6 +229,12 @@ func (t *Trace) origins() *origins {
 		}
 		if s.Runs {
 			o.runs = append(o.runs, i)
+		}
+	}
+	for _, l := range o.stepsOf {
+		for _, i := range l {
+			s := o.f.Sites[i]
+			o.vague[i] = slices.ContainsFunc(o.named[siteKey(s.Fn, s.Line, s.Name)], func(k int) bool { return k != i && !o.sooner(k, s) })
 		}
 	}
 	for i, c := range o.f.Calls {
@@ -376,8 +383,14 @@ func (o *origins) stepped(node int, s FlowSite, q int) bool {
 	return o.began(node, o.Loops[s.Step-1].Seg, q) > o.began(node, s.Seg, q)
 }
 
+// sooner tells whether a site is surely done before all rounds of the loop that does step s, as what its head starts with is.
+func (o *origins) sooner(site int, s FlowSite) bool {
+	x := o.f.Sites[site]
+	return x.Step == 0 && x.Loop == 0 && x.Seg == s.Seg && !before([2]int{s.At[0], s.At[1]}, [2]int{x.At[0], x.At[1]})
+}
+
 // taken lists each time that a loop did such a site, by the events that tell it. After its last round there is none if that
-// left the loop.
+// left the loop. If the site is vague, some can be of another one.
 func (o *origins) taken(node, site int) []def {
 	k := [2]int{node, site}
 	ds, ok := o.stepsAt[k]
@@ -430,8 +443,8 @@ func (o *origins) tells(node, val, name int) (is []int) {
 			is = append(is, i)
 		}
 	}
-	if is != nil {
-		return is
+	if is != nil { // what else has that name on that line can be the one, too, unless the loop was after it
+		return append(is, slices.DeleteFunc(slices.Clone(all), func(i int) bool { return o.f.Sites[i].Step > 0 || o.sooner(i, o.f.Sites[is[0]]) })...)
 	}
 	return slices.DeleteFunc(slices.Clone(all), func(i int) bool { return o.f.Sites[i].Step > 0 })
 }
@@ -439,7 +452,7 @@ func (o *origins) tells(node, val, name int) (is []int) {
 // next is when a loop of a call, or any with 0, went on to its next round after event q, and last before it. Or it is 0.
 func (o *origins) next(node, loop, q int) (at int) {
 	for _, i := range o.stepsOf[o.Nodes[node].Fn] {
-		if ds := o.taken(node, i); loop == 0 || o.f.Sites[i].Step == loop {
+		if ds := o.taken(node, i); !o.vague[i] && (loop == 0 || o.f.Sites[i].Step == loop) {
 			if k, _ := slices.BinarySearchFunc(ds, q+1, func(d def, q int) int { return d.q - q }); k < len(ds) && (at == 0 || ds[k].q < at) {
 				at = ds[k].q
 			}
@@ -450,7 +463,7 @@ func (o *origins) next(node, loop, q int) (at int) {
 
 func (o *origins) last(node, loop, q int) (at int) {
 	for _, i := range o.stepsOf[o.Nodes[node].Fn] {
-		if ds := o.taken(node, i); loop == 0 || o.f.Sites[i].Step == loop {
+		if ds := o.taken(node, i); !o.vague[i] && (loop == 0 || o.f.Sites[i].Step == loop) {
 			if k, _ := slices.BinarySearchFunc(ds, q, func(d def, q int) int { return d.q - q }); k > 0 {
 				at = max(at, ds[k-1].q)
 			}
@@ -1868,7 +1881,7 @@ func (o *origins) written(i int) []write {
 			for _, d := range o.taken(node, i) {
 				ws = append(ws, write{site: i, node: node, lo: d.q, hi: d.q, def: d})
 			}
-			if s.Name != "" && n.Panic == 0 && !n.Open && len(n.Stops) == 0 {
+			if s.Name != "" && !s.Some && n.Panic == 0 && !n.Open && len(n.Stops) == 0 {
 				continue
 			}
 			for _, run := range o.starts(node, o.Loops[s.Step-1].Seg) {

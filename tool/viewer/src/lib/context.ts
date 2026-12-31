@@ -50,12 +50,26 @@ function source(M: Model, file: string, lines: number[], call = -1, lo?: number,
   return lines.map((L) => {
     let more = '';
     if (n && f && f.file === file && L >= f.line && L <= f.end) {
-      const st = M.status(call, L, from, to), o: Record<string, string> = {};
+      const st = M.status(call, L, from, to), o: Record<string, [string, number]> = {};
       if (st === 'no' && raw[L - 1].trim()) more = "didn't run in this call";
       else if (st === 'unknown' && raw[L - 1].trim()) more = 'may have run: the call never ended, and nothing tells how far it got';
       else if (st === 'lit') more = 'inner function, runs as a call of its own';
-      for (const v of n.vals) if (v.line === L && v.q >= from && v.q < to) v.n.forEach((k, j) => (o[k] = v.v[j]));
-      const set = Object.entries(o).map(([k, v]) => k + ' = ' + val(tidy(v), 200)).join('; '); if (set) more = 'then ' + set;
+      for (const v of n.vals) if (v.line === L && v.q >= from && v.q < to) v.n.forEach((k, j) => (o[k] = [v.v[j], v.q]));
+      // In the order that it happened: a value from before a call of the line isn't what is there after it.
+      const kids = M.kids[call].filter((k) => { const c = M.T.nodes[k]; return c.line === L && c.at >= from && c.at < to; }), said: string[] = [];
+      const vs = Object.entries(o), told = (l: typeof vs) => { if (l.length) said.push(l.map(([k, v]) => k + ' = ' + val(tidy(v[0]), 200)).join('; ')); };
+      let left = vs, run: number[] = [];
+      const called = () => { if (run.length) said.push('it called ' + run.slice(0, 3).map((k) => `#${k} ${M.full(k)}`).join(', ') + (run.length > 3 ? ` and ${run.length - 3} more` : '')); run = []; };
+      if (vs.some(([, v]) => kids.some((k) => v[1] < M.T.nodes[k].at))) { // else all came after the calls
+        for (const k of kids) {
+          const now = left.filter(([, v]) => v[1] < M.T.nodes[k].at); left = left.filter((x) => !now.includes(x));
+          if (now.length) { called(); told(now); }
+          run.push(k);
+        }
+        called();
+      }
+      told(left);
+      if (said.length) more = 'then ' + said.join(', then ');
     }
     const gap = last && L > last + 1 ? '     ...\n' : ''; last = L;
     return gap + String(L).padStart(5) + '  ' + (raw[L - 1] ?? '').replaceAll('\t', '  ') + (more ? '    <- ' + more : '');

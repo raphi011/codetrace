@@ -68,23 +68,32 @@ export function build(s: Reading): Row[] {
     let within: [number, number] = [n.from, n.to + 1];
     const raw = M.raw(f.file), base = M.indent(f.file, f.line) + 1, kids = M.kids[i], done = new Set<number>(), rest = n.rest || [], counted = new Set<Rest>();
     const status = (L: number, lo: number, hi: number) => M.status(i, L, lo, hi);
-    const vals = (L: number, lo: number, hi: number, last = L) => {
-      const o: Record<string, [string, string]> = {}; n.vals.forEach((v, x) => { if (v.line >= L && v.line <= last && v.q >= lo && v.q < hi) v.n.forEach((k, j) => { o[k] = [v.v[j], origin.set(i, x, j)]; }); });
-      return Object.entries(o).map(([k, [v, at]]): [string, string, string] => [k, v, at]);
+    const vals = (L: number, lo: number, hi: number, last = L, when?: number[]) => {
+      const o: Record<string, [string, string, number]> = {}; n.vals.forEach((v, x) => { if (v.line >= L && v.line <= last && v.q >= lo && v.q < hi) v.n.forEach((k, j) => { o[k] = [v.v[j], origin.set(i, x, j), v.q]; }); });
+      return Object.entries(o).map(([k, [v, at, q]]): [string, string, string] => { when?.push(q); return [k, v, at]; });
     };
     const telling = (vs: [string, string, string][]) => vs.filter((x) => !dull(tidy(x[1])));
     const line = (L: number, o: Partial<Code> = {}): Code => push(rs, 'code', { at: i + ':' + L, L, lo: within[0], hi: within[1], indent: Math.max(0, M.indent(f.file, L) - base), blank: false, dim: false, after: false, toks: null, vals: [], fold: null, hid: [], ...o });
-    const calls = (L: number, lo: number, hi: number) => {
+    // Between the calls stands what the line had assigned by then, up to till. What was before the first one stands on the line, which is host.
+    const calls = (L: number, lo: number, hi: number, till = lo, on: Row = rows[rows.length - 1]) => {
+      const when: number[] = []; let left = vals(L, lo, till, L, when).map((v, k) => ({ v, q: when[k] })), shown = false;
+      const until = (q: number) => {
+        const vs = telling(left.filter((x) => x.q < q).map((x) => x.v)); left = left.filter((x) => x.q >= q);
+        if (!vs.length) return;
+        if (!shown && on.t === 'code') on.vals = vs;
+        else line(L, { vals: vs, after: true, toks: [{ t: 'after the call', c: 't-com' }] }).at = '';
+      };
       const all = kids.filter((k) => T.nodes[k].line === L && T.nodes[k].at >= lo && T.nodes[k].at < hi), at = all.filter((k) => !s.hidden(k)), host = rows[rows.length - 1]; all.forEach((k) => done.add(k));
       if (host.t === 'code' && at.length < all.length) {
         const by: Record<string, number[]> = {}; all.filter((k) => s.hidden(k)).forEach((k) => (by[M.label(k)] ||= []).push(k));
         host.hid = Object.entries(by).map(([name, calls]) => ({ name: name.replace(/^\w+\.(?=\w+\.)/, ''), calls }));
       }
       const key = i + ':' + L, long = at.length > 5, many = long && !s.all[key];
-      (many ? at.slice(0, 1) : at).forEach((k) => frame(k, rs));
+      (many ? at.slice(0, 1) : at).forEach((k) => { until(T.nodes[k].at); shown = true; frame(k, rs); });
       if (long) push(rs, 'more', { text: many ? `Show ${at.length - 1} more calls from this line` : `Hide ${at.length - 1} of these calls`, act: { do: 'all', key, on: many } });
       const few = rest.filter((r) => r.by < 0 && r.line === L && r.q >= lo && r.q < hi && !counted.has(r)); few.forEach((r) => counted.add(r));
-      if (few.length) push(rs, 'rest', { texts: M.rest(few) });
+      if (few.length) { until(few[0].q); shown = true; push(rs, 'rest', { texts: M.rest(few) }); }
+      until(Infinity);
     };
     const body = (a: number, b: number, lo: number, hi: number, round?: number) => {
       const was = within; within = [lo, hi];
@@ -106,8 +115,9 @@ export function build(s: Reading): Row[] {
         const lp = M.loop(n.fn, L);
         if (lp) {
           const after = (k: string) => !!lp.after?.includes(k), shuts = lp.shuts, hits = n.segs.filter((x) => x[0] === lp.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]);
-          for (let j = L; j <= lp.body; j++) line(j, lp.after ? { vals: telling(vals(j, lo, hits[0] ?? hi)) } : {});
-          calls(L, lo, hi);
+          const till = lp.after ? hits[0] ?? hi : lo, first = line(L);
+          for (let j = L + 1; j <= lp.body; j++) line(j, { vals: telling(vals(j, lo, till)) });
+          calls(L, lo, hi, till, first);
           if (hits.length) {
             const key = i + ':' + L + ':' + lo, roll = hits.length > 3, cur = Math.min(s.iter[key] || 0, hits.length - 1);
             hits.forEach((h, x) => {
@@ -120,14 +130,12 @@ export function build(s: Reading): Row[] {
               const then = telling(vals(L, h, end, lp.body).filter(([k]) => after(k)));
               if (then.length) line(L, { lo: h, hi: end, vals: then, after: true, toks: [{ t: 'after the round', c: 't-com' }] }).at = '';
             });
-            if (shuts) { line(lp.end, { vals: telling(vals(lp.end, lo, hi)) }); calls(lp.end, lo, hi); }
+            if (shuts) { line(lp.end); calls(lp.end, lo, hi, hi); }
           } else { const p = rows[rows.length - 1]; if (p.t === 'code') p.fold = { text: 'never ran', close: shuts ? raw[lp.end - 1].trim() : '', act: { do: 'skip' } }; }
           tell(L); L = lp.end; continue;
         }
-        const vs = telling(vals(L, lo, hi)), row = line(L), size = rows.length;
-        calls(L, lo, hi);
-        if (rows.length === size) row.vals = vs;
-        else if (vs.length) line(L, { vals: vs, after: true, toks: [{ t: 'after the call', c: 't-com' }] }).at = '';
+        line(L);
+        calls(L, lo, hi, hi);
         tell(L, round);
       }
       within = was;
