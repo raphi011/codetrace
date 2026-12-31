@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
@@ -45,6 +48,10 @@ type surveyGroup struct {
 	Listing string          // of what tells which tests there are, if not Listed
 	Pkgs    map[string]bool // that its program is made of, or nil if nobody can say that
 	Plain   bool            // nothing of the language can be replaced in it
+
+	Both [2]string         // Shared without -short, and with it
+	Code string            // the part of Shared that is code. With none all of it is in Set
+	Set  map[string]string // the rest by name, such as a version or a variable that Go looks at, see setup
 }
 
 // checker is a measurer that can tell without running anything whether the tests of groups can be built. It says why not.
@@ -567,7 +574,7 @@ func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, t
 		g.Sum = sum
 	}
 	g.Touch, g.Open, g.Blind, g.Starts = x.touch, x.open, x.blind, x.starts
-	g.Start, g.Unsure, g.Inputs, g.Listing = x.ran, x.maybe, inputs, s.Listing
+	g.Start, g.Unsure, g.Inputs, g.Listing, g.Set = x.ran, x.maybe, inputs, s.Listing, s.Set
 	g.built("", "")
 	if !ix.survey.Listed {
 		ix.Notes, ix.Gaps = x.notes, x.gaps
@@ -659,7 +666,7 @@ func (ix *Index) keepRecording(t *Trace, test string, now bool) (int, error) {
 	}
 	if i := slices.IndexFunc(ix.Recordings, func(o Recording) bool { return o.Sum == r.Sum && o.Test == test }); !now && i >= 0 {
 		o := ix.Recordings[i]
-		r.Own, r.With, r.Reads, r.Cover, r.Left = o.Own, o.With, o.Reads, o.Cover, o.Left
+		r.Own, r.With, r.Code, r.Set, r.Reads, r.Cover, r.Start, r.Left = o.Own, o.With, o.Code, o.Set, o.Reads, o.Cover, o.Start, o.Left
 	} else if now {
 		ix.witness(&r)
 	}
@@ -690,12 +697,10 @@ func (ix *Index) keepRecording(t *Trace, test string, now bool) (int, error) {
 
 // witness notes what a recording that was just made can't tell itself: what its test is, what that read, and what it reached by the coverage.
 func (ix *Index) witness(r *Recording) {
-	if r.Skip != "" {
-		r.Left = map[string]string{}
-		if l, err := ix.leftBy(r.Skip); err == nil {
-			for _, f := range l {
-				r.Left[f] = hashFile(filepath.Join(ix.Dir, filepath.FromSlash(f)))
-			}
+	r.Left = map[string]string{}
+	if l, err := ix.leftBy(r.Skip); err == nil {
+		for _, f := range l {
+			r.Left[f] = hashFile(filepath.Join(ix.Dir, filepath.FromSlash(f)))
 		}
 	}
 	i := ix.test(cmp.Or(r.Test, r.Of))
@@ -703,7 +708,8 @@ func (ix *Index) witness(r *Recording) {
 		return
 	}
 	t := ix.Tests[i]
-	r.Own, r.With = t.own, ix.survey.Groups[t.Group].Shared
+	s := ix.survey.Groups[t.Group]
+	r.Own, r.With, r.Code, r.Set = t.own, s.Shared, s.Code, s.Set
 	g := ix.Groups[t.Group]
 	if !t.Told || t.State != fresh || g == nil {
 		return
@@ -721,13 +727,19 @@ func (ix *Index) witness(r *Recording) {
 	for _, p := range slices.Concat(t.Ran, t.Maybe) {
 		r.Cover[keys[p[0]]] = ix.Fns[p[0]].Hash
 	}
+	r.Start = map[string]string{}
+	for _, p := range g.Start {
+		r.Start[keys[p[0]]] = ix.Fns[p[0]].Hash
+	}
 }
 
-// leftBy lists the source files that an option -skip leaves out.
+// leftBy lists the source files that a recording with this option -skip leaves out. All leave out what a program wrote.
 func (ix *Index) leftBy(skip string) (out []string, err error) {
-	re, err := regexp.Compile(skip)
-	if err != nil {
-		return nil, err
+	var re *regexp.Regexp
+	if skip != "" {
+		if re, err = regexp.Compile(skip); err != nil {
+			return nil, err
+		}
 	}
 	a, err := pick(ix.Adapter, ix.Dir)
 	if err != nil {
@@ -737,8 +749,15 @@ func (ix *Index) leftBy(skip string) (out []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	all, err := l.sources(ix.Dir, nil)
-	return slices.DeleteFunc(all, func(f string) bool { return !re.MatchString(f) }), err
+	files, out, err := l.split(ix.Dir, re)
+	if l.ID == "go" { // the index does look at these, so nothing of the language says it
+		for _, f := range files {
+			if x, err := parser.ParseFile(token.NewFileSet(), filepath.Join(ix.Dir, filepath.FromSlash(f)), nil, parser.PackageClauseOnly|parser.ParseComments); err == nil && ast.IsGenerated(x) {
+				out = append(out, f)
+			}
+		}
+	}
+	return out, err
 }
 
 // digest is what the index keeps of a recording: the functions that were called, and from where.
@@ -841,7 +860,13 @@ func (ix *Index) place() error {
 		}
 		r.Since = Since{Unread: r.Reads == nil}
 		if t := ix.test(cmp.Or(r.Test, r.Of)); t >= 0 && r.With != "" && ix.survey != nil {
-			r.Since.Known, r.Since.Test, r.Since.With = true, r.Own != ix.Tests[t].own, r.With != ix.survey.Groups[ix.Tests[t].Group].Shared
+			s := ix.survey.Groups[ix.Tests[t].Group]
+			r.Since.Known, r.Since.Test, r.Since.With = true, r.Own != ix.Tests[t].own, !slices.Contains(s.Both[:], r.With)
+			r.Since.Short = r.With == s.Both[1] && r.With != s.Both[0]
+			if r.Since.With && r.Set != nil {
+				r.Since.Set = setupDiffers(r.Set, s.Set)
+				r.Since.Rest = r.Code != s.Code || r.Since.Set == nil
+			}
 		}
 		ix.since(r, at)
 		for _, f := range slices.Sorted(maps.Keys(r.Files)) {

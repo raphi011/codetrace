@@ -190,6 +190,12 @@ func exists(dir string, names ...string) bool {
 
 // sources lists the module's own files in the language, but not those that skip matches.
 func (l Language) sources(dir string, skip *regexp.Regexp) (files []string, err error) {
+	files, _, err = l.split(dir, skip)
+	return
+}
+
+// split also lists those that a recording with this skip leaves out: skipped or generated.
+func (l Language) split(dir string, skip *regexp.Regexp) (files, left []string, err error) {
 	var generated, made *regexp.Regexp
 	if l.MadeFiles != nil {
 		made = regexp.MustCompile("(?i)" + inPath(strings.Join(l.MadeFiles, "|")))
@@ -197,7 +203,7 @@ func (l Language) sources(dir string, skip *regexp.Regexp) (files []string, err 
 	if l.Generated != "" {
 		generated = regexp.MustCompile(l.Generated)
 	}
-	return files, filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -213,20 +219,28 @@ func (l Language) sources(dir string, skip *regexp.Regexp) (files []string, err 
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if _, ok := l.Syntax[strings.TrimPrefix(filepath.Ext(n), ".")]; !ok || strings.ContainsAny(p, "\n\t") || strings.Contains(rel, "\\") || skip != nil && skip.MatchString(rel) || made != nil && made.MatchString(rel) {
+		if _, ok := l.Syntax[strings.TrimPrefix(filepath.Ext(n), ".")]; !ok || strings.ContainsAny(p, "\n\t") || strings.Contains(rel, "\\") {
 			return nil
 		}
+		out := skip != nil && skip.MatchString(rel) || made != nil && made.MatchString(rel)
 		if i, err := os.Stat(p); err != nil || !i.Mode().IsRegular() {
 			return nil // a link that leads nowhere
 		}
-		if generated != nil {
-			if b, err := os.ReadFile(p); err != nil || generated.Match(b) {
+		if generated != nil && !out {
+			b, err := os.ReadFile(p)
+			if err != nil {
 				return err
 			}
+			out = generated.Match(b)
 		}
-		files = append(files, rel)
+		if out {
+			left = append(left, rel)
+		} else {
+			files = append(files, rel)
+		}
 		return nil
 	})
+	return files, left, err
 }
 
 // portable writes a regexp so that it means the same in Java, .NET, Python and JavaScript as it does here, where

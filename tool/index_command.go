@@ -205,6 +205,9 @@ func (ix *Index) summary() {
 		}
 		if len(old) > 0 {
 			fmt.Printf("%s to run: %s\n", count(len(old), "test", "tests"), oneLine(listed(old)))
+			if l := ix.set(); l != nil {
+				fmt.Printf("  since they ran, %s. That counts as a change for all tests\n", changedSay(l))
+			}
 		}
 		if ix.Unlisted {
 			fmt.Println("files with tests have changed, so there may be new tests")
@@ -232,7 +235,7 @@ func (ix *Index) summary() {
 	}
 	fmt.Printf("%s", count(len(ix.Recordings), "recording", "recordings"))
 	if lost > 0 {
-		fmt.Printf(", %d of code that has changed since", lost)
+		fmt.Printf(", %d to make again, as something has changed since", lost)
 	}
 	fmt.Printf(", with calls between %s\n", count(len(slices.DeleteFunc(ix.edges(), func(e Edge) bool { return e.From < 0 })), "pair of functions", "pairs of functions"))
 	for _, n := range ix.notes() {
@@ -240,6 +243,17 @@ func (ix *Index) summary() {
 	}
 	home, _ := indexHome(ix.Dir)
 	fmt.Println("->", home)
+}
+
+// set names the versions and settings that aren't what they were when tests ran.
+func (ix *Index) set() (l []string) {
+	for n, g := range ix.Groups {
+		if s, ok := ix.survey.Groups[n]; ok && g.Set != nil && g.Sum != "" {
+			l = append(l, setupDiffers(g.Set, s.Set)...)
+		}
+	}
+	slices.Sort(l)
+	return slices.Compact(l)
 }
 
 // dark lists the files that nothing is known of.

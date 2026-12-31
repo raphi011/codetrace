@@ -108,10 +108,16 @@ func (python) survey(ix *Index) (*survey, error) {
 		all = append(all, f+" "+x.Hash)
 		listing = append(listing, f+" "+x.Shared+" "+strings.Join(x.Tests, " "))
 	}
-	shared := append([]string{exe, said.Python}, said.Packages...)
+	var shared setup
+	set := func(name, text string) { shared = append(shared, [2]string{name, text}) }
+	set("the Python that runs", exe)
+	set("the version of Python", said.Python)
+	for _, p := range said.Packages {
+		set("the installed packages", p)
+	}
 	for _, n := range append(slices.Clone(pyFiles), ".python-version", ".pytest.ini", "pytest.toml", ".pytest.toml") {
 		for d := ix.Dir; ; d = filepath.Dir(d) { // pytest looks above, too
-			shared = append(shared, d+"/"+n+" "+hashFile(filepath.Join(d, n)))
+			set(n, d+"/"+n+" "+hashFile(filepath.Join(d, n)))
 			if d == ix.repository() || d == filepath.Dir(d) {
 				break
 			}
@@ -119,20 +125,19 @@ func (python) survey(ix *Index) (*survey, error) {
 	}
 	for _, v := range os.Environ() {
 		if strings.HasPrefix(v, "PYTHON") || strings.HasPrefix(v, "PYTEST") {
-			shared = append(shared, v)
+			name, _, _ := strings.Cut(v, "=")
+			set(name, v)
 		}
 	}
-	if ix.Options.Skip != "" { // nobody looks at which test runs what there
-		left, err := ix.leftBy(ix.Options.Skip)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range left {
-			shared = append(shared, f+" "+hashFile(filepath.Join(ix.Dir, filepath.FromSlash(f))))
-		}
+	left, err := ix.leftBy(ix.Options.Skip) // nobody looks at which test runs what there
+	if err != nil {
+		return nil, err
 	}
-	h := hash([]byte(strings.Join(shared, "\n")))
-	s.Groups[pythonGroup] = surveyGroup{Shared: h, All: hash([]byte(h + strings.Join(all, "\n"))), Listing: hash([]byte(h + strings.Join(listing, "\n")))}
+	for _, f := range left {
+		set("a file that is generated or that -skip leaves out", f+" "+hashFile(filepath.Join(ix.Dir, filepath.FromSlash(f))))
+	}
+	h := hash([]byte(strings.Join(shared.texts(), "\n")))
+	s.Groups[pythonGroup] = surveyGroup{Shared: h, Both: [2]string{h, h}, Set: ix.setup(shared), All: hash([]byte(h + strings.Join(all, "\n"))), Listing: hash([]byte(h + strings.Join(listing, "\n")))}
 	s.Gaps = ix.Gaps // the listing said it, and a survey can't know it
 	return s, nil
 }

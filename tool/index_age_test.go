@@ -124,6 +124,65 @@ func TestAges(t *testing.T) {
 	}
 }
 
+// A recording that was made before the index stays up to date when that is made, if nothing changed. What the coverage leaves out is no
+// difference, and one with -short tells nothing of what a test does without. A version or a setting that differs is named.
+func TestAgeBeforeIndex(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	code := "package mill\n\nvar table = build()\n\nfunc build() []int { return []int{0, 2} }\n\nfunc Grind(n int) int { return table[1] * n }\n\nfunc Long() int { return 3 }\n"
+	files := map[string]string{"go.mod": "module mill\n\ngo 1.25\n", "a.go": code, "help.go": "package mill\n\nfunc Help() int { return 1 }\n",
+		"a_test.go": "package mill\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { Grind(1); m.Run() }\n\nfunc TestLong(t *testing.T) {\n\tif !testing.Short() {\n\t\tLong()\n\t\tHelp()\n\t}\n}\n"}
+	record := []string{"-run", "^TestLong$", "-pkg", ".", "-skip", "help.go"}
+	t.Setenv("GOMAXPROCS", "")
+	for _, short := range []string{"-short=false", "-short"} {
+		for _, first := range []string{"record", "index"} {
+			dir := madeProject(t, files)
+			steps := []func(){func() { indexRecord(append([]string{"-dir", dir}, record...)) }, func() { indexCommand([]string{"-dir", dir, short}) }}
+			if first == "index" {
+				slices.Reverse(steps)
+			}
+			for _, f := range steps {
+				f()
+			}
+			age := func(what string, old bool, says string) {
+				t.Helper()
+				r := must1(openIndex(dir)).Recordings[0]
+				if s := strings.Join(r.Age.Says, ". "); r.Age.Old != old || !strings.Contains(s, says) {
+					t.Errorf("%s, %s first, %s: old is %v: %s", short, first, what, r.Age.Old, s)
+				}
+			}
+			none := ""
+			if short == "-short" || first == "record" {
+				none = "files or variables that its test read have changed since isn't known"
+			}
+			age("nothing changed", false, none)
+			if short == "-short" && first == "record" {
+				age("nothing changed", false, "the index runs the tests with -short")
+			}
+			put1(dir, "a.go", strings.Replace(code, "return 3", "return 4", 1))
+			age("a function changed", true, "mill.Long has changed")
+			put1(dir, "a.go", code)
+			put1(dir, "help.go", strings.Replace(files["help.go"], "return 1", "return 2", 1))
+			age("one that was left out changed", true, "which the recording left out, has changed")
+			put1(dir, "help.go", files["help.go"])
+
+			t.Setenv("GOMAXPROCS", "3")
+			age("a setting changed", true, "since it was recorded, GOMAXPROCS has changed")
+			if says := printed(t, func() { indexStatus([]string{"-dir", dir}) }); !strings.Contains(says, "since they ran, GOMAXPROCS has changed") || strings.Contains(says, "a type, a variable") {
+				t.Error(says)
+			}
+			put1(dir, "a.go", strings.Replace(code, "package mill", "package mill\n\ntype Mill struct{}", 1))
+			age("and a type", true, "GOMAXPROCS has changed, and so has something outside of the functions that ran")
+			t.Setenv("GOMAXPROCS", "")
+			age("only the type", true, "a type, a variable")
+			put1(dir, "a.go", code)
+			indexCommand([]string{"-dir", dir, "-short=" + fmt.Sprint(short != "-short")}) // the other way
+			age("the index with and without -short", false, "")
+		}
+	}
+}
+
 // What the index keeps of who ran below whom is what a look at each call finds.
 func TestBelow(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))

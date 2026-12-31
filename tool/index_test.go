@@ -680,6 +680,8 @@ func TestIndexPython(t *testing.T) {
 		{"nothing", "src/shop/stock.py", stock, nil},
 		{"a comment", "src/shop/stock.py", "# more\n" + stock, nil},
 		{"what is outside of functions", "src/shop/stock.py", stock + "\nLIMIT = 3\n", all},
+		{"a generated file", "src/shop/made.py", "# made by hand, do not edit\nLIMIT = 3\n", all},
+		{"a change in it", "src/shop/made.py", "# made by hand, do not edit\nLIMIT = 4\n", all},
 		{"a new test", "tests/test_checkout.py", strings.Replace(tests, "    def test_pays(", "    def test_new(self):\n        pass\n\n    def test_pays(", 1), []string{"test_new"}},
 	} {
 		put1(dir, c.file, c.text)

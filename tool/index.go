@@ -116,6 +116,8 @@ type TestGroup struct {
 	Broke   string `json:"broke,omitempty"` // the code that this was of, see codeOf
 	Built   string `json:"built,omitempty"` // the code that is known to build
 
+	Set map[string]string `json:"set,omitempty"` // see surveyGroup, when it was measured
+
 	Starts []Start `json:"programs,omitempty"` // that it starts, whatever test runs
 	Blind  bool    `json:"blind,omitempty"`    // it isn't known what it reads before its tests
 }
@@ -222,6 +224,8 @@ type Recording struct {
 	Files   map[string]string `json:"files"`             // hashes of those with a recorded call
 	Own     string            `json:"own,omitempty"`     // hash of the test's own code then, where no recording has that, as in Go
 	With    string            `json:"with,omitempty"`    // of what all tests of its group depend on, see surveyGroup. Empty if it isn't known
+	Code    string            `json:"code,omitempty"`    // these two are what With is of, so that it can be told what differs
+	Set     map[string]string `json:"set,omitempty"`
 	Fns     []RecordedFn      `json:"fns"`
 	Edges   []recordedEdge    `json:"edges"`
 	Flows   []recordedFlow    `json:"flows"`            // null if it was taken in before they were written down
@@ -231,7 +235,8 @@ type Recording struct {
 	Hidden  bool              `json:"hidden,omitempty"` // with Unsaid: some values were redacted
 	Reads   map[string]string `json:"reads"`            // what its test read, see input, and the hash of it then. Null if that isn't known
 	Cover   map[string]string `json:"cover"`            // all functions that its test reached then by the coverage, by their key, with their hash. Null if that isn't known
-	Left    map[string]string `json:"left,omitempty"`   // hashes of the files that Skip left out
+	Start   map[string]string `json:"start,omitempty"`  // with Cover: those that run without any test, such as init, which Cover doesn't have
+	Left    map[string]string `json:"left,omitempty"`   // hashes of the files that it left out, by Skip or as a program wrote them
 	Changed []string          `json:"-"`                // those files that aren't as recorded any more
 	Lost    int               `json:"-"`                // functions that aren't there any more. Their edges are left out
 	Since   Since             `json:"-"`                // what else has changed
@@ -248,6 +253,11 @@ type Since struct {
 	Known bool // or nobody can tell
 	Test  bool // the test's own code
 	With  bool // a type, a variable or a helper of the tests, or the version of the language or a library
+
+	Set   []string // with With: the versions and settings that aren't what they were, if that is known
+	Rest  bool     // with Set: code has changed, too, or can have
+	Short bool     // the coverage of then was one with -short, and no recording is
+	Apart bool     // the coverage of now is one with -short, so it doesn't tell what the test reaches without
 
 	Unread bool     // nobody knows what the test read
 	Reads  []string // what it read and what is something else now

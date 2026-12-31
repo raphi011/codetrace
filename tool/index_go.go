@@ -215,19 +215,20 @@ func (golang) survey(ix *Index) (*survey, error) {
 		known[path] = sums{hash([]byte(strings.Join(l, "\n"))), hash([]byte(strings.Join(x, "\n")))}
 		return known[path]
 	}
-	base := []string{fmt.Sprint(ix.Options.Short)}
+	var base setup
+	set := func(name, text string) { base = append(base, [2]string{name, text}) }
 	for _, k := range []string{"GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOWORK", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOARM", "CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS", "GODEBUG"} {
-		base = append(base, k+"="+env[k])
+		set(k, k+"="+env[k])
 	}
 	for _, k := range []string{"GODEBUG", "GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GOTRACEBACK"} { // which a program looks at on its own
-		base = append(base, k+"="+os.Getenv(k))
+		set(k, k+"="+os.Getenv(k))
 	}
 	var replaced map[string]string
 	if user := userOverlay(env["GOFLAGS"]); user != "" {
 		replaced, _ = overlaid(user, ix.Dir)
 		var own []string
 		for _, n := range slices.Sorted(maps.Keys(replaced)) {
-			base = append(base, n+" "+hashFile(replaced[n]))
+			set("the -overlay in GOFLAGS", n+" "+hashFile(replaced[n]))
 			if r, err := filepath.Rel(ix.Dir, n); err == nil && filepath.IsLocal(r) {
 				own = append(own, oneLine(filepath.ToSlash(r)))
 			}
@@ -237,7 +238,9 @@ func (golang) survey(ix *Index) (*survey, error) {
 		}
 	}
 	if b, err := os.ReadFile(filepath.Join(filepath.Dir(ours[0].Module.GoMod), "go.mod")); err == nil {
-		base = append(base, godebugLines.FindAllString(string(b), -1)...)
+		for _, l := range godebugLines.FindAllString(string(b), -1) {
+			set("the godebug lines of go.mod", l)
+		}
 	}
 	from, can := goFrom(all, s.Module), &goStarters{all: all, replaced: replaced, seen: map[string]bool{}}
 	s.Links = func(dir, what string) []string {
@@ -302,7 +305,7 @@ func (golang) survey(ix *Index) (*survey, error) {
 		if len(tests) == 0 {
 			continue
 		}
-		l := append(slices.Clone(base), shared...)
+		l := slices.Clone(shared)
 		for _, n := range slices.Concat(p.TestEmbedFiles, p.XTestEmbedFiles) {
 			l = append(l, raw(p, n))
 		}
@@ -316,7 +319,10 @@ func (golang) survey(ix *Index) (*survey, error) {
 				l, more = append(l, x.shared), append(more, x.shared, x.all)
 			}
 		}
-		s.Groups[p.ImportPath] = surveyGroup{Shared: hash([]byte(strings.Join(l, "\n"))), All: hash([]byte(strings.Join(more, "\n"))), Pkgs: pkgs, Plain: plain}
+		sum := func(short bool, l []string) string {
+			return hash([]byte(strings.Join(slices.Concat([]string{fmt.Sprint(short)}, base.texts(), l), "\n")))
+		}
+		s.Groups[p.ImportPath] = surveyGroup{Shared: sum(ix.Options.Short, l), Both: [2]string{sum(false, l), sum(true, l)}, Code: hash([]byte(strings.Join(l, "\n"))), Set: ix.setup(base), All: sum(ix.Options.Short, more), Pkgs: pkgs, Plain: plain}
 		at := "."
 		if r := rel(p, p.Dir); r != "." && r != "" {
 			at = "./" + r

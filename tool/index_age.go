@@ -69,13 +69,19 @@ func (ix *Index) since(r *Recording, at map[string]int) {
 		_, s, _ := strings.Cut(key, "|")
 		return s
 	}
-	for _, k := range slices.Sorted(maps.Keys(r.Cover)) {
-		if n, ok := at[k]; !has[k] && (!ok || ix.Fns[n].Hash != r.Cover[k]) {
-			x.Left = append(x.Left, name(k))
+	for _, m := range []map[string]string{r.Cover, r.Start} {
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			if n, ok := at[k]; !has[k] && (!ok || ix.Fns[n].Hash != m[k]) && !slices.Contains(x.Left, name(k)) {
+				x.Left = append(x.Left, name(k))
+			}
 		}
 	}
-	if r.Cover == nil {
+	if r.Cover == nil || x.Short { // with -short a test can reach less than it did in the recording
+		x.Unread = true
 		for _, f := range slices.Sorted(maps.Keys(r.Left)) {
+			if r.Cover != nil && ix.Lang.tests(f) { // Own and With tell of these
+				continue
+			}
 			if hashFile(filepath.Join(ix.Dir, filepath.FromSlash(f))) != r.Left[f] {
 				x.Left = append(x.Left, f)
 			}
@@ -85,6 +91,14 @@ func (ix *Index) since(r *Recording, at map[string]int) {
 	// What the test reaches by a coverage of the code as it is now.
 	i := ix.test(cmp.Or(r.Test, r.Of))
 	if i < 0 || !ix.Tests[i].Told || ix.Tests[i].State != fresh || ix.Groups[ix.Tests[i].Group] == nil {
+		return
+	}
+	cover := r.Cover // only a coverage that was made in the same way can tell a difference
+	if x.Short != ix.Options.Short {
+		cover = nil
+	}
+	if cover == nil && ix.Options.Short {
+		x.Apart = true
 		return
 	}
 	t, keys := ix.Tests[i], ix.keyed
@@ -99,8 +113,8 @@ func (ix *Index) since(r *Recording, at map[string]int) {
 		unsure[keys[f]] = true
 	}
 	was := map[string]bool{}
-	if r.Cover != nil {
-		for k := range r.Cover {
+	if cover != nil {
+		for k := range cover {
 			was[k] = true
 		}
 		for k := range now {
@@ -109,6 +123,9 @@ func (ix *Index) since(r *Recording, at map[string]int) {
 			}
 		}
 	} else {
+		for _, p := range ix.Groups[t.Group].Start { // the coverage leaves out what also runs without the test, and a recording has it
+			unsure[keys[p[0]]] = true
+		}
 		for _, f := range r.Fns {
 			if n, ok := at[f.Key]; ok && f.Calls+f.Counted > 0 && len(ix.Fns[n].Pieces) > 0 {
 				was[f.Key] = true
@@ -121,6 +138,62 @@ func (ix *Index) since(r *Recording, at map[string]int) {
 		}
 	}
 	slices.Sort(x.Other)
+}
+
+// setup is what tests depend on besides code, such as versions and variables that a language looks at on its own: a name for the
+// reader, and the text that counts.
+type setup [][2]string
+
+func (s setup) texts() (l []string) {
+	for _, x := range s {
+		l = append(l, x[1])
+	}
+	return
+}
+
+const indexSkip = "the -skip of the index" // what it leaves out is only known as a whole file, so its functions can't be told apart
+
+// setup gives them as the index keeps them: with a hash, as a value can be anything.
+func (ix *Index) setup(s setup) map[string]string {
+	by := map[string]string{indexSkip: ix.Options.Skip}
+	for _, x := range s {
+		by[x[0]] += x[1] + "\n"
+	}
+	for k, v := range by {
+		by[k] = hash([]byte(v))
+	}
+	return by
+}
+
+// setupDiffers names what isn't the same in both.
+func setupDiffers(a, b map[string]string) (l []string) {
+	for k := range a {
+		if a[k] != b[k] {
+			l = append(l, k)
+		}
+	}
+	for k := range b {
+		if _, ok := a[k]; !ok {
+			l = append(l, k)
+		}
+	}
+	slices.Sort(l)
+	return l
+}
+
+// settings says what has changed, with Set.
+func (s Since) settings() string {
+	say := changedSay(s.Set)
+	if slices.Contains(s.Set, indexSkip) {
+		say += ", so nobody can tell whether code outside of functions has, too"
+	} else if s.Rest {
+		say += ", and so has something outside of the functions that ran: a type, a variable or a helper of the tests"
+	}
+	return say
+}
+
+func changedSay(l []string) string {
+	return oneLine(listed(l)) + map[bool]string{true: " has changed", false: " have changed"}[len(l) == 1]
 }
 
 // ages works out all of this, once the functions of the recordings have their place.
@@ -160,7 +233,11 @@ func (ix *Index) ages() {
 				r.was[k] = lapse{"left " + strings.Join(r.Since.Left, "\n"), "the function was as it is now, but the recording left out something that has changed, and nobody can tell whether the function depends on it: " + oneLine(listed(r.Since.Left))}
 			}
 			if r.was[k].key == "" && r.Since.With {
-				r.was[k] = lapse{"with", "the function was as it is now, but a type, a variable, a helper of the tests, the language or a library has changed, which it can depend on"}
+				why := "a type, a variable, a helper of the tests, the language or a library has changed"
+				if r.Since.Set != nil {
+					why = r.Since.settings()
+				}
+				r.was[k] = lapse{"with", "the function was as it is now, but " + why + ", which it can depend on"}
 			}
 		}
 		r.Age = ix.age(*r)
@@ -214,8 +291,10 @@ func (ix *Index) age(r Recording) (a Age) {
 	if more == nil && !r.Since.Known && len(r.Changed) > 0 { // else it's other functions in these files, which didn't run
 		more = append(more, "none of the functions that ran has changed, but something else in "+listed(r.Changed)+" has")
 	}
-	if more == nil && r.Since.With {
-		more = append(more, "something that it depends on has changed outside of the functions that ran: a type, a variable, a helper of the tests, or a version")
+	if r.Since.Set != nil {
+		more = append(more, r.Since.settings())
+	} else if more == nil && r.Since.With {
+		more = append(more, "something that it depends on has changed outside of the functions that ran: a type, a variable, a helper of the tests, a version, or a setting such as GOFLAGS")
 	}
 	if l := r.Since.Left; l != nil {
 		more = append(more, listed(l)+map[bool]string{true: ", which the recording left out, has changed", false: ", which the recording left out, have changed"}[len(l) == 1])
@@ -231,6 +310,9 @@ func (ix *Index) age(r Recording) (a Age) {
 	}
 	if i := ix.test(cmp.Or(r.Test, r.Of)); i >= 0 && ix.broken(ix.Tests[i].Group) != "" {
 		a.Says = append(a.Says, "its test can't be built or can't run with the code as it is now, so nobody knows whether it still does this")
+	}
+	if r.Since.Apart {
+		a.Says = append(a.Says, "whether its test still reaches the same functions isn't known: the index runs the tests with -short, and a recording is without")
 	}
 	switch {
 	case !r.Since.Known:
