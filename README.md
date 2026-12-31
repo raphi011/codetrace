@@ -17,6 +17,7 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 | `view` | writes and opens the page |
 | `serve` | all recordings and reviews of a folder as a list, each with a chat, see below |
 | `outline`, `show ID` | the trace as text, for an agent or the terminal |
+| `history`, `history ID` | the objects that changed, and what happened to one of them, see below |
 | `annotate FILE` | checks notes against the recording and adds the valid ones |
 | `notes` | lists the notes, `annotate -drop ID` removes one |
 | `guide` | the skill for agents, `guide notes` one part of it |
@@ -93,7 +94,7 @@ The page has the stops with what each teaches, what to know before it and why it
     ln -s "$PWD/tool/skill" ~/.claude/skills/codetrace
 
 ## Reading the page
-The sidebar beside the code has a tab for each thing it can show, and they stay in reach when it's collapsed. **Values** has the arguments and results of the call you are reading, and follows it. **Code** is the file or definition you opened last, by a click on a name, or else the current function in its file. **Calls** lists all calls of the current function with what they were given and returned, and each leads to its place in **Read**. **Hidden** lists the functions to hide. A press on the open tab collapses the sidebar, and `v` shows or hides the values.
+The sidebar beside the code has a tab for each thing it can show, and they stay in reach when it's collapsed. **Values** has the arguments and results of the call you are reading, and follows it. **Code** is the file or definition you opened last, by a click on a name, or else the current function in its file. **Calls** lists all calls of the current function with what they were given and returned, and each leads to its place in **Read**. **Objects** follows one object through the run, see below. **Hidden** lists the functions to hide. A press on the open tab collapses the sidebar, and `v` shows or hides the values.
 
 The agent's notes also say which functions are noise, such as id parsing, and the page hides their calls. Hover a call and press **Hide**, or press `h`, to hide more; **Options** lists every function. A hidden call leaves a small link on its line. Your choices stay in the browser.
 
@@ -114,6 +115,37 @@ A run of the test is stopped after 10 minutes, with the build that runs it. `rec
 The regexp is one of [Go's](https://pkg.go.dev/regexp/syntax), ignores case and means the same in every language: `\w`, `\d` and `\b` are about ASCII, and `$` is the very end. `record` refuses what can take forever: a repeat within a repeat, such as `(a+)+`, and two that can match the same characters, such as `\w*\w*`. A `.*` at its start or end says nothing and is dropped. It also refuses signs above U+FFFF.
 
 It goes by names, so the same value stays readable under another one: in an argument of such a function or in what it stores elsewhere, in another function's parameter or result, inside a longer string, or in a recovered panic that became another error. Go hides it in the variable that a call's result or a `recover` is assigned to, but not if the function was called through a variable with another name. Use test data.
+
+## Follow an object
+The tab **Objects** and `codetrace history` list the objects that were seen to change, such as `Order #12`. Pick one, there or below the values of a call, and read what happened to it from `new` to `paid`: where it was seen first, each field that changed, with the old and the new value, and which calls got or returned it. Each entry leads to its place in **Read**, in the right round of a loop.
+
+    codetrace history -type Order
+    codetrace history 12
+
+Two orders with equal fields are two objects. The number is the object's own for all of the recording. An address that is used again isn't taken for the old object, no `equals`, `GetHashCode` or `__eq__` is called, and nothing is kept alive.
+
+An object is only seen where a call begins or ends and where a line sets a variable. So there are two kinds of changes:
+
+- **Set by line 50**: the line is an assignment to that field of that object. Only Go tells this.
+- **Changed by unknown code between** two places: something in between did it. That can be a line of yours, a library, code that isn't recorded, or another thread. It is never put down to the line that saw it next. A change that was undone before anyone looked again isn't seen at all.
+
+What it can't know, it says:
+
+- Two threads looked at the same time: then which value came first is unknown. In a program with a data race, the value beside a line that set a field can be one that another thread wrote right then.
+- A value is cut, redacted or a function: then that nothing changed isn't known either, and the history names those fields. A cut list or map can hide changes.
+- An object inside another one is only named there: a change of `order.Customer` to another customer is the order's, and a new name of that customer is the customer's.
+- Of the places where it was only a part of what was passed, the first 30 are kept. Its changes are all there.
+- A recording keeps the histories of 20,000 objects. The page and `history` say how many more there were, and nothing of whether they changed.
+- A process numbers about a million objects at once, in C# two million in all. After the first one that is too many, no new one gets a number, so those have no history, and nothing counts them. The page and `history` say when that happened.
+
+| Language | What has a history |
+|---|---|
+| Go | structs of your module behind a pointer, variables with such a struct that a pointer or a closure shares, and maps. It needs Go 1.26. A struct that is passed or stored by value is a copy, so it has none, and neither has a slice |
+| Java, Kotlin | objects of your classes. Collections, arrays, lambdas and Kotlin's value classes have none |
+| Python | objects of your classes. A `dict`, a `list`, named tuples and classes with `__slots__` but no `__weakref__` have none |
+| C# | objects of your classes and record classes. Structs, collections and anonymous types have none |
+
+Others need an adapter that numbers objects. A recording without them, also an older one, says so.
 
 ## Ask an agent
     codetrace serve

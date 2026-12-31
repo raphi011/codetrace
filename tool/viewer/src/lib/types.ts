@@ -48,6 +48,16 @@ export interface Syntax {
   strings?: { open: string; close: string; escape?: boolean; lines?: boolean; char?: boolean; holes?: [string, string][] }[];
 }
 export interface Lang { id: string; name: string; pkgSep: string; task: string; panicked: string; /** Its words for no value. */ nothing?: string[]; syntax: Record<string, Syntax> }
+/** Where an object was seen, at `q`. in: when the call began, after: when it ended, out: as its result, at: on a line. */
+export interface Place { q: number; call: number; how: 'in' | 'after' | 'out' | 'at'; line?: number; name?: string }
+/**
+ * One thing in the history of an object. set: the line did it. changed: something did, between `from` and here.
+ * Without `old` or `new` a field wasn't there. `mixed`: another thread looked at the same time, so nobody knows which value came first.
+ * `blind`: it was set, but what is cut or redacted leaves open whether it changed.
+ */
+export interface Happened extends Place { kind: 'first' | 'passed' | 'returned' | 'inside' | 'set' | 'changed' | 'last'; field?: string; old?: string; new?: string; from?: Place; mixed?: boolean; blind?: boolean }
+/** See ../../../history.go. `blind`: fields that can't be compared. `more`: entries that were left out. */
+export interface Thing { id: number; type: string; seen: number; blind?: string[]; more?: number; entries: Happened[] }
 /** What an independent tool says of the recording, and what it can't say. */
 export interface Verdict { is: 'good' | 'part' | 'none' | 'vary' | 'bad'; short: string; name: string; tip: string; list: string[]; more: string[] }
 export interface Trace {
@@ -62,4 +72,5 @@ export interface Trace {
   /** Files that this machine doesn't have like this. */ disk?: Record<string, 'changed' | 'gone'>;
   /** Calls that took the path of an earlier one, and functions that the notes hide. */ same: number[]; hides: number[];
   said: Verdict;
+  /** Missing if the recording can't tell objects apart. `more` were only seen inside others and never seen to change, `over` aren't in the list only because it is full. `full` had a number when the recorder gave no more, and nobody counts those that came later. */ objects?: { list: Thing[]; more?: number; over?: number; full?: number };
 }

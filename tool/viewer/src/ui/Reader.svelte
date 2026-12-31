@@ -24,7 +24,7 @@
   const keys = new Set(['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' ']);
 
   const top = (k: number) => list!.getItemOffset(k);
-  const find = (at: string, i: number) => { const k = viewer.rows.findIndex((r) => r.at === at); return k >= 0 ? k : viewer.rows.findIndex((r) => r.at === i + ':head'); };
+  const find = (at: string, i: number) => { const k = viewer.rows.findIndex((r) => r.key === at || r.at === at); return k >= 0 ? k : viewer.rows.findIndex((r) => r.at === i + ':head'); };
   onMount(() => {
     const me: Reader = {
       jump(at, i, near) {

@@ -107,7 +107,7 @@ class Job:
             self.counter = trace.Trace(count=1, trace=0)
             return
         rt.ours = self.files
-        rt.setup(os.path.join(self.out, "events", f"{time.time_ns()}-{self.pid}.ndjson"), os.path.join(self.work, "program.ndjson"), os.path.join(self.work, "late.ndjson"), self.calls)
+        rt.setup(os.path.join(self.out, "events", f"{time.time_ns()}-{self.pid}.ndjson"), os.path.join(self.work, "program.ndjson"), os.path.join(self.work, "late.ndjson"), self.calls, getattr(self, "objects", 0))
         plain = importlib.machinery.SourceFileLoader.get_code
         files = self.files
 

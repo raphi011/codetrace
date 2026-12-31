@@ -23,7 +23,7 @@
   // One row of the Read view, with a rail for every call around it.
   let { row, rail }: { row: Row; rail: number } = $props();
   const M = $derived(viewer.M!), i = $derived(row.i), n = $derived(M.T.nodes[i]), f = $derived(i < 0 ? null! : M.fn(i));
-  const here = $derived(i >= 0 && i === viewer.act), flash = $derived(!!row.at && row.at === viewer.flash);
+  const here = $derived(i >= 0 && i === viewer.act), flash = $derived(!!row.at && row.key === viewer.flash);
   const line = $derived(row.t === 'code' && !row.blank && !row.after ? row.L : undefined);
   const fresh = $derived(viewer.fresh >= 0 && row.path.includes(viewer.fresh) && !(row.t === 'head' && i === viewer.fresh));
   const open = $derived(row.t === 'head' && row.open), bad = $derived(i >= 0 && M.failed(i));

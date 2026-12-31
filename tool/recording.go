@@ -27,6 +27,9 @@ const format = 2
 // callLimit is how many calls of one function a test records.
 const callLimit = 1000
 
+// objectLimit is how many objects a process of the test numbers. With 0, which only tests change, each recorder has its own.
+var objectLimit = 0
+
 // logLimit is how much one process may log. An adapter stops there, and the core says what it was.
 const logLimit = 500 << 20
 
@@ -62,13 +65,14 @@ type Request struct {
 	Files   []string `json:"files"` // the module's own source, without what -skip leaves out
 	Pkg     string   `json:"pkg"`
 	Run     string   `json:"run"`
-	Redact  string   `json:"redact"`  // see portable
-	RE2     string   `json:"re2"`     // the same for engines without lookarounds, as the user wrote it. Case doesn't matter
-	Timeout int      `json:"timeout"` // seconds, for each run of the test
-	Calls   int      `json:"calls"`   // how many calls of a function to record
-	Check   bool     `json:"check"`   // for finish: whether both runs came to their end, so that a comparison makes sense
-	Out     string   `json:"out"`     // for the recording
-	Work    string   `json:"work"`    // for whatever the adapter needs
+	Redact  string   `json:"redact"`            // see portable
+	RE2     string   `json:"re2"`               // the same for engines without lookarounds, as the user wrote it. Case doesn't matter
+	Timeout int      `json:"timeout"`           // seconds, for each run of the test
+	Calls   int      `json:"calls"`             // how many calls of a function to record
+	Objects int      `json:"objects,omitempty"` // how many objects to number, if it isn't as many as the adapter can
+	Check   bool     `json:"check"`             // for finish: whether both runs came to their end, so that a comparison makes sense
+	Out     string   `json:"out"`               // for the recording
+	Work    string   `json:"work"`              // for whatever the adapter needs
 }
 
 // hiding is the request with what the user gave as -redact.
@@ -250,7 +254,10 @@ type Program struct {
 	Fns     []Fn                `json:"fns"`
 	Segs    []Seg               `json:"segs"`
 	Loops   []Loop              `json:"loops"`
-	Notes   []string            `json:"notes,omitempty"` // what else a reader should know, in sentences
+	Notes   []string            `json:"notes,omitempty"`   // what else a reader should know, in sentences
+	Objects bool                `json:"objects,omitempty"` // values have the numbers of their objects
+
+	full int // so many objects had a number when a process gave no more, or 0
 }
 type Lang struct {
 	ID       string            `json:"id"`
@@ -298,8 +305,10 @@ type event struct {
 	K, Via        string
 	In, Out, N    []string
 	CS            []string
-	To, Col, Last int // of what left a statement early
-	Of, By, Count int // of an o. By is -1 for the recorded call itself
+	To, Col, Last int      // of what left a statement early
+	Of, By, Count int      // of an o. By is -1 for the recorded call itself
+	Set           []string // for each of N the object and its field that the line set, as 12.status, or nothing
+	Lag           int      // events that others logged while the values were read
 }
 
 // word is a value in events.ndjson: as it is, or the id of an earlier t event that has it.
@@ -576,6 +585,7 @@ func (p *Program) events(x *recording, dir string) error {
 		return err
 	}
 	slices.Sort(files)
+	var pastObject, mostObject int
 	var past, most event // the largest numbers of the files before, and of all so far
 	for _, name := range files {
 		i, err := os.Stat(name)
@@ -614,11 +624,18 @@ func (p *Program) events(x *recording, dir string) error {
 			if e.K == "t" {
 				continue
 			}
+			if e.K == "u" {
+				p.full = cmp.Or(p.full, e.ID)
+				continue
+			}
 			if e.Q, e.G = e.Q+past.Q, e.G+past.G; e.Tok > 0 {
 				e.Tok += past.Tok
 			}
 			if e.Of > 0 {
 				e.Of += past.Q
+			}
+			if p.Objects && len(files) > 1 {
+				e.shift(pastObject, &mostObject)
 			}
 			most.Q, most.G, most.Tok = max(most.Q, e.Q), max(most.G, e.G), max(most.Tok, e.Tok)
 			x.events = append(x.events, e)
@@ -627,7 +644,7 @@ func (p *Program) events(x *recording, dir string) error {
 		if err != nil && err != io.EOF {
 			return err
 		}
-		past = most
+		past, pastObject = most, mostObject
 	}
 	if len(x.events) == 0 {
 		return errNothing
@@ -639,13 +656,18 @@ func (p *Program) events(x *recording, dir string) error {
 func (p *Program) event(line []byte, known texts) (event, error) {
 	var x struct {
 		Q, G, ID, Tok, To, Col, Of, Last int
+		Lag                              int
+		Set                              []string
 		K, Via                           string
 		In, Out, N, CS                   []word
 		Count                            int
 		By                               *int
 	}
 	err := json.Unmarshal(line, &x)
-	e := event{Q: x.Q, G: x.G, ID: x.ID, Tok: x.Tok, K: x.K, Via: x.Via, To: x.To, Col: x.Col, Last: x.Last, Of: x.Of, By: -1, Count: x.Count}
+	if x.Lag < 0 || x.Lag >= max(x.Q, 1) {
+		return event{Q: x.Q, K: x.K}, fmt.Errorf("lag %d is no number of events before it", x.Lag)
+	}
+	e := event{Q: x.Q, G: x.G, ID: x.ID, Tok: x.Tok, K: x.K, Via: x.Via, To: x.To, Col: x.Col, Last: x.Last, Of: x.Of, By: -1, Count: x.Count, Set: x.Set, Lag: x.Lag}
 	if err != nil {
 		return e, err
 	}
@@ -690,6 +712,9 @@ func (p *Program) event(line []byte, known texts) (event, error) {
 		if len(e.N) != len(e.In) {
 			return e, fmt.Errorf("%d names for %d values", len(e.N), len(e.In))
 		}
+		if err := setsFields(e); err != nil {
+			return e, err
+		}
 	case "g":
 		if e.Tok <= 0 {
 			return e, fmt.Errorf("it needs a tok above 0")
@@ -699,6 +724,10 @@ func (p *Program) event(line []byte, known texts) (event, error) {
 			return e, fmt.Errorf("it needs an id above 0 and one text")
 		}
 		known[e.ID] = e.In[0]
+	case "u":
+		if e.ID <= 0 || !p.Objects {
+			return e, fmt.Errorf("it needs an id above 0, how many objects have a number, and objects in program.json")
+		}
 	default:
 		return e, fmt.Errorf("unknown kind")
 	}

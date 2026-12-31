@@ -491,6 +491,9 @@ func prove(root, path, id string, o Options, changes []Change) Proof {
 					die("the recording has another %s than the code. The %s adapter is wrong", name, p.Adapter)
 				}
 			}
+			if i > 0 { // it only counts, and nobody reads it
+				t.Objects = nil
+			}
 			ts, said = append(ts, t), append(said, t.Test)
 			if null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); i == 0 && err == nil {
 				os.Stderr = null // the test says the same again

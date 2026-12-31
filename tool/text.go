@@ -100,6 +100,7 @@ func (t *Trace) calm() {
 		t.Check.Causes[i].Why = oneLine(t.Check.Causes[i].Why)
 	}
 	t.Git.calm()
+	t.Objects.calm()
 	for i := range t.Nodes {
 		n := &t.Nodes[i]
 		n.Via, n.Threw = oneLine(n.Via), calm(n.Threw)

@@ -27,6 +27,7 @@ def everything():
     asyncio.run(waiting())
     list(given(3))
     values(Order("A-1", [1, 2]), None)
+    objects()
     guarded()
     for i in range(1500):
         tiny(i)
@@ -237,6 +238,34 @@ def values(o, none):  # want: o={id: "A-1", rows: [1, 2]}; none=None; returns=ma
     if ok and none is None and pair:
         return {"rows": rows}
     return None
+
+
+# scenario: objects
+class Parcel:
+    def __init__(self):
+        self.state = "new"
+
+    def __eq__(self, other):
+        raise RuntimeError("nobody may ask")
+
+    def __hash__(self):
+        raise RuntimeError("nobody may ask")
+
+
+def alias(p, q):  # want: same=p,q
+    pass
+
+
+def apart(p, q):  # want: other=p,q; between=state="sent"
+    pass
+
+
+def objects():
+    a, b = Parcel(), Parcel()
+    alias(a, a)
+    apart(a, b)
+    a.state = "sent"
+    apart(a, b)
 
 
 # scenario: redaction

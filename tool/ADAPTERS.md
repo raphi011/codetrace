@@ -20,6 +20,7 @@ The core lets the test run twice, untouched and then recorded, and says all that
 - `files` are the module's own sources, by the extensions in `syntax`, without generated ones and without what `-skip` leaves out. Record these and no others.
 - `pkg` is empty unless given. `run` is as the user wrote it, in your language's way.
 - `timeout` is in seconds for one run. When it is over, stop the test with all it started, keep what was recorded and set `late`. The core stops a step that takes a minute longer. `calls` is explained under events.
+- `objects` is only there to test the limit of [Objects](#objects-optional): number no more than so many.
 - `check` is for `finish`: false when a run was stopped, since a comparison would make no sense.
 - `redact` and `re2` are the same regexp for different engines, see Redaction.
 - `work` is yours, from the first step to the last. The core deletes both directories, and everything that a step started has to be gone when it ends.
@@ -53,6 +54,7 @@ A new built-in language is one `Language` value and its adapter, no other file o
   Lines of the head, or of the expression around the loop, belong to the segment that the loop is in. Within a round the core shows such a line as run when the call got that far, not as skipped.
 - `defs[]`: `kind` (type, func, field, const, var, param or package, for the colours), `sig`, and `file` + `line` in the module or `url` of its docs. `name` is a short title. `refs[file][]`: [line, column, length, index in defs], at the start of the name.
 - `notes[]`: what else a reader should know, in full sentences, such as which code was left out.
+- `objects`: true if values have the numbers of their objects, see Objects. Leave it out otherwise.
 
 ## events/*.ndjson: what happened
 One file for each process that recorded, with one object per line. The files are read in the order of their names, so begin these with the time the process started. In each, `q` rises from line to line. `g` is the thread or task it happened on, `id` a function, segment or line. The core gives `q`, `g`, `tok` and `t` new numbers, so processes need to know nothing of each other. Write each line at once: a process can end in the middle of one, which the reader is told.
@@ -71,6 +73,7 @@ One file for each process that recorded, with one object per line. The files are
 | d | dropped: suspended, and will never resume, such as a cancelled task | id fn, tok |
 | o | calls that were counted, not recorded. Several for the same place are added up | id fn, count, of the `q` of the recorded `e` they happened in (none for calls from outside), cs where that call made them itself, else by: the fn that isn't recorded and did |
 | h | a segment ran in calls that aren't recorded | id seg, count how often, or none if you don't know |
+| u | objects that come now have no number, since there are too many, see Objects. Optional | id how many have one |
 | t | a text that is used more than once | id above 0, in the text |
 
 **What ran.** A segment that started ran to its end, unless an event says where it was left: `j`, `p`, `x` with cs, or `s`. What lies between the line that was left and the one it went on at didn't run. So when a call throws:
@@ -97,6 +100,20 @@ When a dropped call was itself waiting for others, these are dropped with it. Ca
 
 ## Values
 Text in one grammar, whatever the language: `true`, `12`, `"quoted, with JSON escapes"`, `[a, b]`, `map{k: v}`, `pkg.Type{field: value}`, `error("message")`, `func`, and the language's own word for nothing. Type names are dropped when shown and compared, so `{` must follow them directly. Where only its type tells a value from another, name that as a field: `{tuple: [1, 2]}` isn't `[1, 2]`. A result that starts with `error(` counts as a failure. Cut values end in `…`. Equal neighbours in a list can be written once, `[7 ×5, 8]`. Library objects give their name and what identifies them, `lib.Type{ID: "x", …}`. Never call the traced code to print a value.
+
+## Objects, optional
+With `"objects": true` in `program.json`, a value names its object: `shop.Order#12{status: "new"}`, `map#4{"a": 1}`. The number stands right before the `{`. From these the core makes the history of each object: where it was, and between which places its fields changed. It takes the numbers out before it shows or compares anything, and gives those of each process new ones.
+
+A wrong history looks right, so leave out what you can't tell. A value without a number just has no history.
+
+- One object has one number for the whole process, above 0, and no other object ever has it, also not one that gets its address later. An address or an identity hash alone doesn't tell that: keep a weak reference beside it and compare the references. Nothing may be kept alive.
+- Never ask `equals`, `hashCode`, `__eq__` or the like of the traced code.
+- If you stop at some number of objects, no new one gets a number from then on, also when others are gone: it can have been seen before without one, and would look like a new object. Say so with one `u` in each process where that happens, before the first event with a value that lacks a number. The reader is told that objects are missing, which nobody could know otherwise.
+- No number for a copy: a struct that is passed or stored by value, or a box that is made where one is needed.
+- The numbers don't count for the limits on the length of a value, or what is cut depends on them. Don't sort by them.
+- A value has to be of the moment where its event stands. If it was read earlier, such as a result before a `finally` ran, or later than the events that follow it, write it without numbers.
+- `lag` in `e`, `x`, `p` and `v`: how many lines were logged since its values began to be read, the ones for its own texts too. If other threads can log in between, the core needs this to tell that nobody knows who looked first. Leave it out if it is 0.
+- `set` in `v`: for each of `n` the object and field that this line set, as `12.status`, or `""`. Only where it is certain: the line is an assignment to that field, the value was read right after it, and the statement can't have changed which object the name means. Without it, the change is told as one between two places, and that is never wrong.
 
 ## Redaction
 `redact` is a regexp that is searched for anywhere in a name. The core has written it out so that it means the same in Java, .NET, Python and JavaScript: compile it as it is, without flags. JavaScript and .NET take a sign above U+FFFF, such as an emoji, for two, and would hide less: there, replace each such pair in the name with U+FFFD before you search. It has both cases of each letter, and lookarounds in place of `^ $ \b`. For engines without these, such as RE2, `re2` has what the user wrote: add `(?i)`, and take care that `$` is the very end and `\w` is ASCII. Both are empty when nothing is to be hidden. The core refuses what can take forever: a repeat within a repeat, such as `(a+)+`, and two that can match the same characters with nothing between that parts them, such as `\w*\w*-key` or `a.*b.*c`. A `.*` at the start or the end says nothing, so it is left out.
@@ -129,10 +146,11 @@ It records a project of yours and compares the recording with the comments in it
         return "late"  # want: no
 
 - `record:` has the options of the recording that the scenarios after it share, up to the next one: `-run`, `-pkg`, `-redact`, `-timeout`.
-- `scenario:` begins one of early return, branches, loop rounds, nested loops, loop in an expression, recursion, closures, thrown, caught, swallowed by a library, cleanup, tasks, async, values, redaction, names to redact, call limits, process exit, timeout, failed test, speed. Each has to be there, and asks for certain wants, which the test names if they are missing. In async, something is called after it resumed. `without: async, tasks: why` is for what the language doesn't have.
+- `scenario:` begins one of early return, branches, loop rounds, nested loops, loop in an expression, recursion, closures, thrown, caught, swallowed by a library, cleanup, tasks, async, values, redaction, names to redact, call limits, process exit, timeout, failed test, objects, speed. Each has to be there, but objects only if you number them, and asks for certain wants, which the test names if they are missing. In async, something is called after it resumed. `without: async, tasks: why` is for what the language doesn't have.
 - `want:` is about its line, several are parted by `; `.
   About the line: `yes` and `no` (some call ran it, or none did for sure), `unknown` (nobody can say, such as after the end of a process), `each` (it ran in every round of the loop around it, and can be asked for in each, so no part of what a `while` asks. If an expression can stand before its loop, as in `[n + 1 for n in ns]`, ask it of such a line, too), `makes=Type.name` (a call of that was made there), `left` (a call was left there by an exception), `waits`, `rounds=N` of the loop that starts there, in each call, or `rounds=2,0,1` for each in their order, `name=value` of a variable or a parameter.
   About the function that starts there: `calls=N` with those that are only counted, `recorded=N`, `under=Type.name` (all its calls are made by that one), `task`, `returns=value`, `throws` or `throws="IOError: text"`. Values are as the page shows them, without type names.
+  About objects: `same=p,q` and `other=p,q` of two parameters of the function that starts there, in each call, `between=state="sent"` (a call of it saw that new value first, and nobody knows what set it), `sets=state="sent"` (this line did, for an adapter that gives `set`).
   About the recording: `late`, `test=failed`, `fast`, and `secret=KIT-+SECRET`: neither the trace nor any file in `out` or `work` has this text. The first + is left out, so that the source doesn't have it, and the code has to put the text together when it runs.
   Ask `yes`, `no`, `unknown` and `each` only of lines with code of their own, not of a `}`.
 - `fast` fails when the recorded run took longer than 3 times the untouched one plus 10 seconds, twice in a row. Both times are with the build, and the test prints them. Give it a `record:` of its own with the calls of `busy` in `testdata/kit`: 100,000, of which most are only counted.

@@ -1,0 +1,64 @@
+//go:build go1.26
+
+package zztrace
+
+import (
+	"os"
+	"reflect"
+	"strconv"
+	"sync"
+	"unsafe"
+	"weak"
+)
+
+// object is what tells one from another: a weak pointer, which stays unlike all others when the object is gone and its
+// address is used again, and doesn't keep it. The type tells a struct from its first field.
+type object struct {
+	p weak.Pointer[byte]
+	t reflect.Type
+}
+
+var (
+	objects  = map[object]int{}
+	objectMu sync.Mutex
+	objectNo int
+	sweepAt  = 1 << 16
+
+	mostObjects = 1 << 20 // at once
+)
+
+func init() {
+	if n, _ := strconv.Atoi(os.Getenv("ZZOBJECTS")); n > 0 {
+		mostObjects = n
+	}
+}
+
+// numberOf is the number of the object at an address, the same for all of the run. 0 is unknown. After the first one without
+// a number no other gets one, also when there is room again: it can have been seen before, and would look like a new one.
+func numberOf(p unsafe.Pointer, t reflect.Type) int {
+	if p == nil || t.Kind() == reflect.Struct && t.Size() == 0 { // all that take no room can share one address
+		return 0
+	}
+	k := object{weak.Make((*byte)(p)), t}
+	objectMu.Lock()
+	defer objectMu.Unlock()
+	n, ok := objects[k]
+	if ok || numbered.Load() > 0 {
+		return n
+	}
+	if len(objects) >= sweepAt {
+		for o := range objects { // one that is gone never comes back
+			if o.p.Value() == nil {
+				delete(objects, o)
+			}
+		}
+		sweepAt = max(sweepAt, 2*len(objects))
+	}
+	if len(objects) >= mostObjects {
+		numbered.Store(int64(objectNo))
+		return 0
+	}
+	objectNo++
+	objects[k] = objectNo
+	return objectNo
+}

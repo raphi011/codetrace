@@ -81,6 +81,7 @@ type Node struct {
 	Vals    []Val    `json:"vals"`
 	Rest    []Rest   `json:"rest,omitempty"` // calls that were counted, not recorded
 
+	saw  []sighting        // objects in its values, until their history is known
 	left map[int][]leaving // by when a segment started: how it was left early
 	made [][2]int          // where it made calls, and when
 	past bool              // code that isn't recorded is between its caller and it, and may have caught what it threw
@@ -130,6 +131,7 @@ type Trace struct {
 	Nodes   []Node              `json:"nodes"`
 	Rest    []Rest              `json:"rest,omitempty"`      // calls from outside that were counted, not recorded
 	Unknown []string            `json:"uncounted,omitempty"` // functions with calls that weren't even counted
+	Objects *Objects            `json:"objects,omitempty"`   // nil if nothing tells them apart
 	Notes   Notes               `json:"notes"`
 	Test    string              `json:"test,omitempty"` // passed or failed, if the adapter tells
 	Why     string              `json:"why,omitempty"`  // what a failed test said
@@ -289,7 +291,7 @@ func (k take) trace() (*Trace, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := Request{Format: format, Dir: abs, Home: cmp.Or(k.home, abs), Pkg: k.pkg, Run: k.run, Redact: ask.Redact, RE2: ask.RE2, Timeout: seconds(k.timeout), Calls: callLimit,
+	r := Request{Format: format, Dir: abs, Home: cmp.Or(k.home, abs), Pkg: k.pkg, Run: k.run, Redact: ask.Redact, RE2: ask.RE2, Timeout: seconds(k.timeout), Calls: callLimit, Objects: objectLimit,
 		Out: filepath.Join(tmp, "out"), Work: filepath.Join(tmp, "work")}
 	if err := errors.Join(os.Mkdir(r.Out, 0o700), os.Mkdir(r.Work, 0o700)); err != nil {
 		return nil, err
@@ -318,6 +320,10 @@ func (k take) trace() (*Trace, error) {
 		}
 	}
 	t.renumber()
+	if x.Objects {
+		t.follow()
+		t.Objects.Full = x.full
+	}
 	t.Version, t.Root, t.Date, t.Title, t.Git = version, abs, time.Now().Format("2006-01-02 15:04"), k.title, k.git
 	if k.root != "" {
 		t.Root = k.root
@@ -372,6 +378,7 @@ For an agent that explains the trace:
   codetrace guide              what to do, from start to end
   codetrace outline            the call tree with IDs
   codetrace show ID...         one call: lines that ran, values, results
+  codetrace history [ID]       the objects that changed, or what is known of one from first to last
   codetrace annotate FILE      check notes and add the valid ones ("-" reads stdin)
   codetrace notes              list the notes in the trace
   codetrace guide WHAT         more of the skill: record, evidence, notes, story, path, review or copy
@@ -409,6 +416,8 @@ func main() {
 		outline(a)
 	case "show":
 		show(a)
+	case "history":
+		history(a)
 	case "review":
 		review(a)
 	case "index":

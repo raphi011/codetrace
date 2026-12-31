@@ -266,7 +266,7 @@ final class Dump {
                     String k = part(e.getKey(), d + 1);
                     es.add(new String[]{k, Rt.hide(k) ? REDACTED : part(e.getValue(), d + 1)});
                 }
-                if (sort) es.sort((x, y) -> x[0].compareTo(y[0]));
+                if (sort) es.sort((x, y) -> { int k = Things.plain(x[0]).compareTo(Things.plain(y[0])); return k != 0 ? k : x[0].compareTo(y[0]); });
                 b.append("map{");
                 for (int i = 0; i < es.size(); i++) { if (i > 0) b.append(", "); b.append(es.get(i)[0]).append(": ").append(es.get(i)[1]); }
                 if (size > ITEMS) b.append(", … ").append(size - ITEMS).append(" more");
@@ -357,7 +357,10 @@ final class Dump {
     }
 
     private void fields(Object v, Class<?> c, int d) {
-        b.append(short_(c.getName())).append('{');
+        b.append(short_(c.getName()));
+        int no = Rt.ours.contains(c.getName()) && !Things.box(c) ? Things.number(v) : 0;
+        if (no > 0) { int at = b.length(); b.append('#').append(no); length += b.length() - at; } // which takes no room from the value
+        b.append('{');
         List<Class<?>> up = new ArrayList<>();
         for (Class<?> x = c; x != null && (x == c || Rt.ours.contains(x.getName())); x = x.getSuperclass()) up.add(0, x);
         boolean first = true;

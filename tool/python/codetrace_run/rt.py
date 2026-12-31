@@ -52,6 +52,7 @@ program = None
 late = None  # the log of marks for calls that others were called from since
 size, behind, lates = 0, 0, 0  # bytes in both logs, and the marks in the late one
 short = False
+noted = False  # the log has that objects have no number any more
 
 
 class Call:
@@ -168,10 +169,22 @@ def unknown(segs):
                     put(f'{{"q":{q},"g":0,"k":"h","id":{s}}}\n')
 
 
-def emit(t, k, id, more=""):
-    """Writes an event of the call at the top of a thread."""
+def note_full():
+    """Says once that objects have no number any more, before the first value that lacks one."""
+    global q, noted
+    if dump.full and not noted:
+        noted = True
+        q += 1
+        put(f'{{"q":{q},"g":0,"k":"u","id":{dump.full}}}\n')
+
+
+def emit(t, k, id, more="", read=None):
+    """Writes an event of the call at the top of a thread. read is what the log had when its values were read: what came since may have changed them."""
     global q
     with lock:
+        note_full()
+        if read is not None and q > read:
+            more += f',"lag":{q - read}'
         q += 1
         put(f'{{"q":{q},"g":{t.g},"k":"{k}","id":{id}{more}}}\n')
         return q
@@ -197,20 +210,26 @@ def place_of():
         return q
 
 
-def note(t, c, k, id, more=None, gen=None):
+def at_once(t, c, gen):
+    """Whether a mark of a call stands where the log is now."""
+    return not (gen is not None and gen.looped and c.last > gen.at[0]) and bool(t.stack) and t.stack[-1] is c
+
+
+def note(t, c, k, id, more=None, gen=None, read=None):
     """Writes a mark of a call, and returns what names it. more makes the rest of it. When others were called since, it belongs before
     them, and that of a generator expression into the round that made it: the log is put in order at the end."""
     at = c.before if gen is None else max(c.before, gen.at)  # the call may have gone on without a word since the first
     if gen is not None and gen.looped and c.last > gen.at[0]:
         at = gen.at
     elif t.stack and t.stack[-1] is c:
-        return emit(t, k, id, more(word) if more else "")
+        return emit(t, k, id, more(word) if more else "", read)
     return late_mark(at, k, id, more(enc) if more else "")
 
 
 def late_mark(at, k, id, more=""):
     global lates
     with lock:
+        note_full()
         put_late(f'{at[0]} "g":{at[1]},"k":"{k}","id":{id}{more}}}')
         lates += 1
         return f"L{lates}"
@@ -222,8 +241,8 @@ def item(k, v):
 
 # ---- values
 
-def shown(v, receiver=False):
-    return dump.show(v, 60 if short else dump.LENGTH, receiver)
+def shown(v, receiver=False, tell=True):
+    return dump.show(v, 60 if short else dump.LENGTH, receiver, tell)
 
 
 def given(e, t):
@@ -469,10 +488,11 @@ def start(t, fn, frame, off):
             c.root = up.q
             again((c.root, fn, -1, cs[-1] if cs else ""))
     else:
+        read = q
         has = params(fn, frame)
         with lock:
             more = has + (f',"tok":{tok}' if tok else "") + words("cs", cs) + (f',"via":{enc(via)}' if via else "")
-            c.q = emit(t, "e", fn, more)
+            c.q = emit(t, "e", fn, more, read)
             c.before = c.q + 1, t.g
             if up is not None:
                 up.before = c.q, t.g
@@ -486,11 +506,11 @@ def ret(t, fn, frame, off, value):
     wake(t)
     if not c.quiet:
         settle(c)
-        f = fns[fn]
+        f, read = fns[fn], q
         res = [dump.REDACTED if dump.secret(f["name"]) else shown(value)] if f["results"] or value is not None else []
         now = params(fn, frame)
         with lock:
-            c.before = emit(t, "x", fn, now + words("out", res)), t.g
+            c.before = emit(t, "x", fn, now + words("out", res), read), t.g
     pop(t)
 
 
@@ -512,7 +532,8 @@ def suspend(t, fn, frame, off, value):
                 if s is not None:
                     emit(t, "b", s)
                 with lock:
-                    emit(t, "v", line, ',"n":["yield"]' + words("in", [dump.REDACTED if dump.secret(fns[fn]["name"]) else shown(value)]))
+                    read = q
+                    emit(t, "v", line, ',"n":["yield"]' + words("in", [dump.REDACTED if dump.secret(fns[fn]["name"]) else shown(value)]), read)
             with lock:
                 toks += 1
                 c.tok = toks
@@ -564,12 +585,13 @@ def unwind(t, fn, frame, off, exc):
     if not c.quiet:
         settle(c)
         at = left_in(frame, exc)
+        read = q
         now = params(fn, frame)
         with lock:
             if c.closing and type(exc) is GeneratorExit:
-                c.before = emit(t, "x", fn, now + at), t.g
+                c.before = emit(t, "x", fn, now + at, read), t.g
             else:
-                c.before = emit(t, "p", fn, now + at + words("out", [given(exc, t)])), t.g
+                c.before = emit(t, "p", fn, now + at + words("out", [given(exc, t)]), read), t.g
     pop(t)
     up = t.stack[-1] if t.stack else None
     if up is not None and c.line and not c.tok and not c.quiet and not up.quiet:  # one that was suspended may have gone on for another
@@ -775,15 +797,15 @@ def v(fn, line, names, *values):
         c, gen = call_of(t, f if f.f_code is not w.__code__ else f.f_back)
         if c is None or c.quiet:
             return
-        n, has = [], []
+        n, has, read, tell = [], [], q, at_once(t, c, gen)
         for (name, path), x in zip(names, values):
             if path:
                 x = dump.follow(x, path)
             if x is not dump.MISSING:
                 n.append(name)
-                has.append(dump.REDACTED if dump.secret(name) or name == "yield" and dump.secret(fns[fn]["name"]) else shown(x))
+                has.append(dump.REDACTED if dump.secret(name) or name == "yield" and dump.secret(fns[fn]["name"]) else shown(x, tell=tell))
         if n:
-            at = note(t, c, "v", line, lambda word: words("n", n, enc) + words("in", has, word), gen)
+            at = note(t, c, "v", line, lambda word: words("n", n, enc) + words("in", has, word), gen, read)
             if c.test and c.test.line <= line <= c.test.end:
                 c.test.vals.append(at)
     except Exception as e:
@@ -942,12 +964,13 @@ def bind(code, x):
     return code
 
 
-def setup(log, items, more, most):
-    """Gets ready to record. The logs are open from here on. most is how many calls of a function to record."""
+def setup(log, items, more, most, objects):
+    """Gets ready to record. The logs are open from here on. most is how many calls of a function to record, and objects how many to number, or 0."""
     global out, program, late, here, calls
     flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0)
     out, program, late = (open_(p, flags, 0o600) for p in (log, items, more))
     here, calls = Thread(), most
+    dump.most = objects or dump.most
     builtins.__codetrace_b__, builtins.__codetrace_t__, builtins.__codetrace_v__, builtins.__codetrace_w__, builtins.__codetrace_x__ = b, u, v, w, x
     mon.use_tool_id(TOOL, "codetrace")
     for e, f, *at in ((E.PY_START, start, 0), (E.PY_RETURN, ret, 1), (E.PY_YIELD, suspend), (E.PY_RESUME, resume), (E.PY_THROW, throw), (E.PY_UNWIND, unwind), (E.RAISE, raised), (E.EXCEPTION_HANDLED, handled)):

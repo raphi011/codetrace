@@ -20,6 +20,7 @@ const count = (s: string | undefined, end: number) => { const n = /^\d+$/.test(s
 export function sayPanel(M: Model, p: Panel): string {
   if ('hiding' in p) return 'hiding';
   if ('calls' in p) return 'calls';
+  if ('objects' in p) { const o = M.T.objects?.list.find((x) => x.id === p.object); return 'objects' + (o ? `.${o.id}.${o.entries[0].call}.${o.entries.length}` : ''); } // another recording can have the same calls and other numbers
   if ('text' in p) return '';
   if ('value' in p) {
     const n = p.call === undefined ? undefined : M.T.nodes[p.call]; if (!n) return '';
@@ -33,6 +34,7 @@ export function readPanel(M: Model, s: string): Panel | null {
   const [kind, a, b, c] = s.split('.'), T = M.T;
   if (kind === 'hiding') return { hiding: true };
   if (kind === 'calls') return { calls: true };
+  if (kind === 'objects') { const o = T.objects?.list.find((x) => String(x.id) === a && String(x.entries[0].call) === b && String(x.entries.length) === c); return o ? { objects: true, object: o.id } : { objects: true }; }
   if (kind === 'def') { const k = count(a, T.defs.length); return k < 0 ? null : defPanel(M, k); }
   if (kind === 'file') { const file = mark(M).files[count(a, Infinity)], line = file ? count(b, M.raw(file).length + 1) : -1; return line < 1 ? null : { file, line }; }
   if (kind === 'value') {

@@ -27,6 +27,12 @@ import (
 //go:embed rt.go.txt
 var runtimeSrc []byte
 
+//go:embed rt_objects.go.txt
+var objectsSrc []byte
+
+//go:embed rt_noobjects.go.txt
+var noObjectsSrc []byte
+
 // golang rewrites the source of a module. The copies go through -overlay.
 type golang struct{}
 
@@ -120,7 +126,7 @@ func (s *goSession) test(record bool) (x said, err error) {
 	how, env := []string{"-covermode=atomic", "-coverpkg=./...", "-coverprofile=" + s.cover}, os.Environ()
 	if record {
 		how = []string{"-vet=off", "-p=1", "-overlay", s.overlay}
-		env = append(env, "ZZTRACE="+filepath.Join(r.Out, "events"), "ZZMOD="+s.Module, "ZZPATH="+s.path, "ZZDIR="+r.Dir, "ZZREDACT="+r.RE2, "ZZCALLS="+strconv.Itoa(r.Calls))
+		env = append(env, "ZZTRACE="+filepath.Join(r.Out, "events"), "ZZMOD="+s.Module, "ZZPATH="+s.path, "ZZDIR="+r.Dir, "ZZREDACT="+r.RE2, "ZZCALLS="+strconv.Itoa(r.Calls), "ZZOBJECTS="+strconv.Itoa(r.Objects))
 	}
 	c := exec.Command("go", slices.Concat([]string{"test", "-timeout", r.limit().String(), "-count=1", "-run", r.Run}, how, s.pkgs)...)
 	var out bytes.Buffer
@@ -321,6 +327,14 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 		return nil, err
 	}
 	ov[filepath.Join(root, "zztrace", "rt.go")] = rt
+	for name, src := range map[string][]byte{"objects.go": objectsSrc, "noobjects.go": noObjectsSrc} {
+		f := filepath.Join(tmp, "zz_"+name)
+		if err := os.WriteFile(f, src, 0o600); err != nil {
+			return nil, err
+		}
+		ov[filepath.Join(root, "zztrace", name)] = f
+	}
+	t.Objects = tellsObjects(abs)
 	b, _ := json.Marshal(map[string]any{"Replace": ov})
 	m.overlay = filepath.Join(tmp, "overlay.json")
 	return m, os.WriteFile(m.overlay, b, 0o600)
@@ -575,6 +589,8 @@ func kind(o types.Object) string {
 func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byte, hide *regexp.Regexp) []byte {
 	fset := p.Fset
 	kept := givenOut(p.TypesInfo, f, hide)
+	held := holdersOf(p, f)
+	var set ast.Stmt // whose values are logged right after it
 	off := func(x token.Pos) int { return fset.PositionFor(x, false).Offset }
 	lc := func(x token.Pos) [2]int { q := fset.PositionFor(x, false); return [2]int{q.Line, q.Column} }
 	line := func(x token.Pos) int { return fset.PositionFor(x, false).Line }
@@ -619,6 +635,14 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 					v = "zz_.Hidden{}"
 				} else if caught {
 					v = "zz_.Caught(" + n + ")"
+				} else if held.shared(e) {
+					v = "zz_.At{&" + n + "}"
+				}
+				if of, path := held.set(set, e); of != "" && !caught {
+					if v == n {
+						v = "&" + n
+					}
+					v = fmt.Sprintf("zz_.Set{%s, %s, %q}", v, of, path)
 				}
 				a = append(a, strconv.Quote(n)+", "+v)
 			}
@@ -699,7 +723,9 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 			if _, ok := inner.(*ast.DeferStmt); ok {
 				add(s.End(), "; defer zz_.D(zzf)")
 			}
-			if v := stmtVals(s); v != "" {
+			set = s
+			v := stmtVals(s)
+			if set = nil; v != "" {
 				add(s.End(), "; "+strings.TrimSuffix(v, "; "))
 			}
 		}

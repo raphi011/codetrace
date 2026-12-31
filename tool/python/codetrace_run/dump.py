@@ -13,7 +13,7 @@ import sys
 import types
 import uuid
 import weakref
-from itertools import islice
+from itertools import count, islice
 
 # Tests patch builtins. This module keeps the real ones.
 globals().update({k: v for k, v in vars(builtins).items() if k[0] != "_"})
@@ -134,9 +134,41 @@ def follow(v, path):
     return v
 
 
+numbers = {}  # by the id of an object: its number, and what tells when it is gone
+number_of = count(1)
+most = 1 << 20  # at once
+full = 0  # how many had a number when there were too many
+
+
+def object_number(v):
+    """What tells an object of the project from all others, or 0. Its __eq__ and __hash__ aren't asked, and it isn't kept alive.
+    After the first one without a number no other gets one, also when there is room again: it can have been seen before, and
+    would look like a new one."""
+    global full
+    i = id(v)
+    x = numbers.get(i)
+    if x is not None and x[1]() is v:
+        return x[0]
+    if full:
+        return 0
+    try:
+        r = weakref.ref(v, lambda r: numbers.pop(i) if numbers.get(i, (0, None))[1] is r else None)
+    except TypeError:  # it has slots, and none for that
+        return 0
+    n = next(number_of)
+    if len(numbers) >= most:
+        full = n - 1
+        return 0
+    numbers[i] = n, r
+    return n
+
+
+NUMBER = re.compile(r"#\d+\{")
+
+
 class Dump:
-    def __init__(self, length, receiver=False):
-        self.length, self.receiver = length, receiver
+    def __init__(self, length, receiver=False, tell=True):
+        self.length, self.receiver, self.tell = length, receiver, tell
         self.path = []
         self.size = 0
 
@@ -201,7 +233,10 @@ class Dump:
         if s.module in ours:
             has, more = self.own(v, s)
             t = self.fields(has.items(), d, more)
-            return s.full + (typed(s, t) if clash(has) else t)
+            if clash(has):
+                return s.full + typed(s, t)
+            n = self.tell and object_number(v)
+            return f"{s.full}#{n}{t}" if n else s.full + t
         t = self.known(v, c, d)
         return t if t is not None else self.library(v, s, d)
 
@@ -319,7 +354,7 @@ class Dump:
             last, times = s, 1
         repeat(out, last, times)
         if sort:
-            out.sort()
+            out.sort(key=lambda s: (NUMBER.sub("{", s), s))
         if seen < n:
             out.append(f"… {n - seen} more")
         return "[" + ", ".join(out) + "]"
@@ -411,8 +446,9 @@ def error(e, hush=False):
     return name + ": " + str.__str__(m) if m else name
 
 
-def show(v, length=LENGTH, receiver=False):
+def show(v, length=LENGTH, receiver=False, tell=True):
+    """Without tell, objects have no number: it is for a value that stands before what was logged since."""
     try:
-        return Dump(RECEIVER if receiver and length > RECEIVER else length, receiver).show(v)
+        return Dump(RECEIVER if receiver and length > RECEIVER else length, receiver, tell).show(v)
     except RecursionError:
         return "…"

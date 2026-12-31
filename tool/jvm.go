@@ -100,7 +100,7 @@ func (jvm) begin(r Request) (session, error) {
 		fmt.Fprintf(os.Stderr, "note: the recording won't be checked against JaCoCo: %v\n", err)
 	}
 	return s, errors.Join(os.WriteFile(s.at("agent.jar"), agentJar, 0o600), os.Mkdir(s.at("raw"), 0o700),
-		os.WriteFile(s.at("options"), []byte(fmt.Sprintf("dir=%s\nout=%s\nredact=%s\ncalls=%d\n%s", r.Dir, s.at("raw"), r.Redact, r.Calls, index)), 0o600))
+		os.WriteFile(s.at("options"), []byte(fmt.Sprintf("dir=%s\nout=%s\nredact=%s\ncalls=%d\nobjects=%d\n%s", r.Dir, s.at("raw"), r.Redact, r.Calls, r.Objects, index)), 0o600))
 }
 
 func (s *jvmSession) test(record bool) (x said, err error) {
@@ -120,7 +120,7 @@ func (s *jvmSession) test(record bool) (x said, err error) {
 }
 
 func (s *jvmSession) finish(check bool) (*Program, *Coverage, error) {
-	p := &Program{Module: filepath.Base(s.r.Dir), Command: s.shown(), Files: s.files, Refs: map[string][][4]int{}}
+	p := &Program{Objects: true, Module: filepath.Base(s.r.Dir), Command: s.shown(), Files: s.files, Refs: map[string][][4]int{}}
 	left, err := join(p, s.at("raw"), filepath.Join(s.r.Out, "events"))
 	if err != nil || !check || s.jars == nil {
 		return p, nil, err
@@ -641,6 +641,7 @@ type jvmEvent struct {
 	Count int  `json:"count,omitempty"`
 	To    int  `json:"to,omitempty"`
 	Last  int  `json:"last,omitempty"`
+	Lag   int  `json:"lag,omitempty"`
 }
 
 // place is a line of a file.

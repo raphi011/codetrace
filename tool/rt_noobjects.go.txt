@@ -1,0 +1,11 @@
+//go:build !go1.26
+
+package zztrace
+
+import (
+	"reflect"
+	"unsafe"
+)
+
+// Without weak pointers nothing tells whether an address is still the same object's.
+func numberOf(unsafe.Pointer, reflect.Type) int { return 0 }

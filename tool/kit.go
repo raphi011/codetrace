@@ -23,28 +23,30 @@ import (
 var scenarios = []struct {
 	name  string
 	needs []string
+	ifOne string // the adapter can leave it out unless it says that it does this
 }{
-	{"early return", []string{"yes", "no"}},
-	{"branches", []string{"yes", "no"}},
-	{"loop rounds", []string{"rounds", "each"}},
-	{"nested loops", []string{"rounds"}},
-	{"loop in an expression", []string{"rounds", "each"}},
-	{"recursion", []string{"calls", "makes"}},
-	{"closures", []string{"calls", "under", "makes"}},
-	{"thrown", []string{"throws", "left", "no"}},
-	{"caught", []string{"yes"}},
-	{"swallowed by a library", []string{"throws", "yes"}},
-	{"cleanup", []string{"yes", "no"}},
-	{"tasks", []string{"task"}},
-	{"async", []string{"waits", "yes", "under"}},
-	{"values", []string{"value", "returns"}},
-	{"redaction", []string{"secret", "returns"}},
-	{"names to redact", []string{"value"}},
-	{"call limits", []string{"calls", "recorded"}},
-	{"process exit", []string{"calls", "recorded", "no"}},
-	{"timeout", []string{"late", "calls", "no"}},
-	{"failed test", []string{"test"}},
-	{"speed", []string{"fast", "calls", "recorded"}},
+	{"early return", []string{"yes", "no"}, ""},
+	{"branches", []string{"yes", "no"}, ""},
+	{"loop rounds", []string{"rounds", "each"}, ""},
+	{"nested loops", []string{"rounds"}, ""},
+	{"loop in an expression", []string{"rounds", "each"}, ""},
+	{"recursion", []string{"calls", "makes"}, ""},
+	{"closures", []string{"calls", "under", "makes"}, ""},
+	{"thrown", []string{"throws", "left", "no"}, ""},
+	{"caught", []string{"yes"}, ""},
+	{"swallowed by a library", []string{"throws", "yes"}, ""},
+	{"cleanup", []string{"yes", "no"}, ""},
+	{"tasks", []string{"task"}, ""},
+	{"async", []string{"waits", "yes", "under"}, ""},
+	{"values", []string{"value", "returns"}, ""},
+	{"redaction", []string{"secret", "returns"}, ""},
+	{"names to redact", []string{"value"}, ""},
+	{"call limits", []string{"calls", "recorded"}, ""},
+	{"process exit", []string{"calls", "recorded", "no"}, ""},
+	{"timeout", []string{"late", "calls", "no"}, ""},
+	{"failed test", []string{"test"}, ""},
+	{"objects", []string{"same", "other", "between"}, "objects"},
+	{"speed", []string{"fast", "calls", "recorded"}, ""},
 }
 
 // want is one thing that a comment asks for.
@@ -57,9 +59,10 @@ type want struct {
 
 // kitRun is a recording that some scenarios share.
 type kitRun struct {
-	opts  string
-	wants []want
-	speed string // how long it took, if a comment asks for that
+	opts    string
+	wants   []want
+	objects bool   // it tells them apart
+	speed   string // how long it took, if a comment asks for that
 }
 
 // outcome is how a scenario went.
@@ -119,6 +122,7 @@ func conform(lang, dir, raw string) (out []outcome, notes []string, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	tells := false
 	wrong, asked := map[string][]string{}, map[string]map[string]bool{}
 	for i, r := range runs {
 		at := raw
@@ -126,6 +130,7 @@ func conform(lang, dir, raw string) (out []outcome, notes []string, err error) {
 			at = filepath.Join(raw, strconv.Itoa(i+1))
 		}
 		bad, checked, err := r.check(a.name(), dir, at)
+		tells = tells || r.objects
 		all := bad[want{}]
 		if r.speed != "" {
 			notes = append(notes, "record: "+r.opts+": "+r.speed)
@@ -152,6 +157,12 @@ func conform(lang, dir, raw string) (out []outcome, notes []string, err error) {
 	}
 	for _, s := range scenarios {
 		o := outcome{s.name, without[s.name], wrong[s.name]}
+		if s.ifOne == "objects" && asked[s.name] == nil && o.without == "" {
+			if tells {
+				notes = append(notes, "the adapter says that it tells "+s.name+" apart, but no comment has that scenario")
+			}
+			continue
+		}
 		for _, n := range s.needs {
 			if o.without == "" && !asked[s.name][n] {
 				o.wrong = append(o.wrong, "no comment asks for "+n+". Without this in the language, say so: without: "+s.name+": why")
@@ -176,6 +187,7 @@ func kitComments(l Language, dir string) (runs []*kitRun, without map[string]str
 		if !slices.ContainsFunc(scenarios, func(s struct {
 			name  string
 			needs []string
+			ifOne string
 		}) bool {
 			return s.name == n
 		}) {
@@ -238,7 +250,7 @@ func kitComments(l Language, dir string) (runs []*kitRun, without map[string]str
 						if v := kitValue.FindStringSubmatch(x); v != nil {
 							w.kind, w.is = v[1], v[2]
 						}
-						if !slices.Contains([]string{"yes", "no", "unknown", "each", "left", "task", "waits", "late", "throws", "rounds", "calls", "recorded", "under", "makes", "returns", "secret", "test", "fast"}, w.kind) {
+						if !slices.Contains([]string{"yes", "no", "unknown", "each", "left", "task", "waits", "late", "throws", "rounds", "calls", "recorded", "under", "makes", "returns", "secret", "test", "fast", "same", "other", "sets", "between"}, w.kind) {
 							if w.is == "" {
 								return nil, nil, fail(fmt.Errorf("want: %s isn't known", x))
 							}
@@ -312,6 +324,7 @@ func (r *kitRun) check(lang, dir, raw string) (map[want]string, bool, error) {
 			bad[w] = s
 		}
 	}
+	r.objects = t.Objects != nil
 	if t.odd != nil {
 		bad[want{}] = "the recording contradicts itself: " + strings.Join(few(t.odd), "; ")
 	} else if m := t.Check.Mismatches; len(m) > 0 {
@@ -391,6 +404,9 @@ func (t *Trace) lacks(w want) string {
 			}
 		}
 		return one(all)
+	}
+	if slices.Contains([]string{"same", "other", "sets", "between"}, w.kind) {
+		return t.lacksObject(w)
 	}
 	fn := t.fnAt(w)
 	if fn < 0 {
@@ -534,4 +550,47 @@ func (t *Trace) fnAt(w want) int {
 		}
 	}
 	return best
+}
+
+// lacksObject tells what is wrong with what is known of objects.
+func (t *Trace) lacksObject(w want) string {
+	if t.Objects == nil {
+		return "the recording doesn't tell objects apart: program.json has no objects"
+	}
+	in := func(call int) bool { f := t.Fns[t.Nodes[call].Fn]; return f.File == w.file && f.Line == w.line }
+	var all []string
+	switch w.kind {
+	case "same", "other": // two parameters
+		a, b, _ := strings.Cut(w.is, ",")
+		for i := range t.Nodes {
+			if !in(i) {
+				continue
+			}
+			x, y := t.objectOf(i, "in", a), t.objectOf(i, "in", b)
+			if x == "" || y == "" {
+				return fmt.Sprintf("%s or %s has no object", a, b)
+			}
+			if (x == y) != (w.kind == "same") {
+				return fmt.Sprintf("want %s=%s, but they are%s and%s", w.kind, w.is, strings.TrimPrefix(x, "    //"), strings.TrimPrefix(y, "    //"))
+			}
+			all = append(all, "")
+		}
+		if all == nil {
+			return "no call of a function that starts here is recorded"
+		}
+		return ""
+	}
+	for _, o := range t.Objects.List {
+		for _, e := range o.Entries {
+			switch s := e.Field + "=" + tidy(e.New); {
+			case w.kind == "sets" && e.Kind == "set" && e.Line == w.line && t.Fns[t.Nodes[e.Call].Fn].File == w.file, // by this line
+				w.kind == "between" && e.Kind == "changed" && in(e.Call): // seen in a call of this function, and nobody knows what did it
+				all = append(all, s)
+			}
+		}
+	}
+	if slices.Contains(all, w.is) {
+		return ""
+	}
+	return fmt.Sprintf("want %s=%s, but the recording has %s", w.kind, w.is, strings.Join(append(few(slices.Compact(all)), "nothing else"), ", "))
 }

@@ -26,6 +26,7 @@ func all() {
 	cleanup(true)
 	tasks()
 	values(order{"A-1", []int{1, 2}}, nil)
+	objects()
 	guarded()
 	for i := range 1500 {
 		tiny(i)
@@ -211,6 +212,20 @@ func values(o order, none *order) map[string]int { // want: o={ID: "A-1", Rows: 
 	}
 	return nil
 }
+
+// scenario: objects
+type parcel struct{ State string }
+
+func objects() {
+	a, b := &parcel{"new"}, &parcel{"new"}
+	alias(a, a)
+	apart(a, b)
+	a.State = "sent"            // want: sets=State="sent"
+	fmt.Sscan("lost", &a.State) // a library sets it
+	apart(a, b)
+}
+func alias(p, q *parcel) {} // want: same=p,q
+func apart(p, q *parcel) {} // want: other=p,q; between=State="lost"
 
 // scenario: redaction
 func token() string { // want: returns=‹redacted›

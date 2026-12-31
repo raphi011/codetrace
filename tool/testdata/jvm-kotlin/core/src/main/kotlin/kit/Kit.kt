@@ -31,6 +31,7 @@ class Kit {
         tasks()
         async()
         values(Order("A-1", listOf(1, 2)), null)
+        objects()
         guarded()
         for (i in 0 until 1500) tiny(i)
     }
@@ -273,6 +274,19 @@ class Kit {
         val ok = text != o.id // want: ok=true
         return if (ok && none == null) mapOf("rows" to rows) else null
     }
+
+    // scenario: objects
+    data class Parcel(var state: String)
+    fun objects() {
+        val a = Parcel("new")
+        val b = Parcel("new")
+        alias(a, a)
+        apart(a, b)
+        a.state = "sent"
+        apart(a, b)
+    }
+    fun alias(p: Parcel, q: Parcel) {} // want: same=p,q
+    fun apart(p: Parcel, q: Parcel) {} // want: other=p,q; between=state="sent"
 
     // scenario: redaction
     fun token(): String { // want: returns=‹redacted›

@@ -31,6 +31,8 @@ public final class Boot {
         Rt.out = Paths.get(o.get("out"));
         if (!o.getOrDefault("redact", "").isEmpty()) Rt.redact = Pattern.compile(o.get("redact"));
         Rt.CALLS = Integer.parseInt(o.get("calls"));
+        int most = Integer.parseInt(o.getOrDefault("objects", "0"));
+        if (most > 0) Things.most = most;
         Index index = new Index(dir, files);
         Weaver weaver = new Weaver(index);
         Rt.program = () -> new Program(index, weaver).write();

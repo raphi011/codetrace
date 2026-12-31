@@ -18,7 +18,7 @@ export type Row = Base & (
   | { t: 'intro' }
   | { t: 'gap' }
   | { t: 'head'; open: boolean; note: string }
-  | { t: 'code'; L: number; indent: number; blank: boolean; dim: boolean; after: boolean; toks: Tok[] | null; vals: [string, string][]; fold: Fold | null; hid: { name: string; calls: number[] }[] }
+  | { t: 'code'; L: number; /** The round that it's in. */ lo: number; hi: number; indent: number; blank: boolean; dim: boolean; after: boolean; toks: Tok[] | null; vals: [string, string][]; fold: Fold | null; hid: { name: string; calls: number[] }[] }
   | { t: 'note'; note: Note }
   | { t: 'round'; L: number; lo: number; hi: number; n: number; of: number; vals: string; prev: Turn | null; next: Turn | null }
   | { t: 'more'; text: string; act: Act }
@@ -27,6 +27,9 @@ export type Row = Base & (
 );
 export type RowOf<K extends Row['t']> = Extract<Row, { t: K }>;
 type Code = RowOf<'code'>;
+
+/** The key of the row that a jump looks for. A line can be there in several rounds of a loop, so `q` picks the one in which it ran then. */
+export const rowAt = (rows: Row[], at: string, q?: number) => (q === undefined ? undefined : rows.find((r) => r.t === 'code' && r.at === at && q >= r.lo && q < r.hi)?.key) ?? at;
 
 /** The main call as one text: each call's code sits where it was called, with only what ran. */
 export function build(s: Reading): Row[] {
@@ -49,6 +52,7 @@ export function build(s: Reading): Row[] {
       }
     };
     tell(0);
+    let within: [number, number] = [n.from, n.to + 1];
     const raw = M.raw(f.file), base = M.indent(f.file, f.line) + 1, kids = M.kids[i], done = new Set<number>(), rest = n.rest || [], counted = new Set<Rest>();
     const status = (L: number, lo: number, hi: number) => M.status(i, L, lo, hi);
     const vals = (L: number, lo: number, hi: number) => {
@@ -56,7 +60,7 @@ export function build(s: Reading): Row[] {
       return Object.entries(o);
     };
     const telling = (vs: [string, string][]) => vs.filter((x) => !dull(tidy(x[1])));
-    const line = (L: number, o: Partial<Code> = {}): Code => push(rs, 'code', { at: i + ':' + L, L, indent: Math.max(0, M.indent(f.file, L) - base), blank: false, dim: false, after: false, toks: null, vals: [], fold: null, hid: [], ...o });
+    const line = (L: number, o: Partial<Code> = {}): Code => push(rs, 'code', { at: i + ':' + L, L, lo: within[0], hi: within[1], indent: Math.max(0, M.indent(f.file, L) - base), blank: false, dim: false, after: false, toks: null, vals: [], fold: null, hid: [], ...o });
     const calls = (L: number, lo: number, hi: number) => {
       const all = kids.filter((k) => T.nodes[k].line === L && T.nodes[k].at >= lo && T.nodes[k].at < hi), at = all.filter((k) => !s.hidden(k)), host = rows[rows.length - 1]; all.forEach((k) => done.add(k));
       if (host.t === 'code' && at.length < all.length) {
@@ -70,6 +74,7 @@ export function build(s: Reading): Row[] {
       if (few.length) push(rs, 'rest', { texts: M.rest(few) });
     };
     const body = (a: number, b: number, lo: number, hi: number, round?: number) => {
+      const was = within; within = [lo, hi];
       for (let L = a; L <= b; L++) {
         if (!raw[L - 1].trim()) { if (L > a && L < b && raw[L - 2].trim()) push(rs, 'gap', {}); continue; }
         const st = status(L, lo, hi);
@@ -110,6 +115,7 @@ export function build(s: Reading): Row[] {
         else if (vs.length) line(L, { vals: vs, after: true, toks: [{ t: 'after the call', c: 't-com' }] }).at = '';
         tell(L, round);
       }
+      within = was;
     };
     // The heading stands for the signature, and the panel shows what the call was given and returned.
     const mine = M.segs[n.fn] || [], sort = (a: [number, number][]) => a.sort((a, b) => a[0] - b[0] || a[1] - b[1]), span: [number, number] = [n.from, n.to + 1];

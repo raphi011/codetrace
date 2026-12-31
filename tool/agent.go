@@ -688,7 +688,7 @@ func (t *Trace) print(i, pick int, full bool) {
 	}
 	for j, v := range n.In {
 		if j < len(f.Params) && !dull(tidy(v)) {
-			fmt.Printf("  %s = %s\n", f.Params[j], short(tidy(v)))
+			fmt.Printf("  %s = %s%s\n", f.Params[j], short(tidy(v)), t.objectOf(i, "in", f.Params[j]))
 		}
 	}
 	kids, used := t.kids(i), map[int]bool{}
@@ -851,7 +851,11 @@ func (t *Trace) print(i, pick int, full bool) {
 		if len(n.Out) > 1 {
 			nm = fmt.Sprintf("return.%d", j)
 		}
-		fmt.Printf("  %s = %s\n", nm, short(tidy(v)))
+		as := nm
+		if j < len(f.Results) && f.Results[j] != "" {
+			as = f.Results[j]
+		}
+		fmt.Printf("  %s = %s%s\n", nm, short(tidy(v)), t.objectOf(i, "out", as))
 	}
 	for j, v := range n.Post {
 		if j < len(f.Params) && j < len(n.In) && tidy(v) != tidy(n.In[j]) {

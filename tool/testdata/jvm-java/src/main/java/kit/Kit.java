@@ -36,6 +36,7 @@ class Kit {
         cleanup();
         tasks();
         values(new Order("A-1", List.of(1, 2)), null);
+        objects();
         guarded();
         for (int i = 0; i < 1500; i++) tiny(i);
     }
@@ -300,6 +301,22 @@ class Kit {
         boolean ok = !text.equals(o.id); // want: ok=true
         return ok && none == null ? Map.of("rows", rows) : null;
     }
+
+    // scenario: objects
+    static class Parcel {
+        String state = "new";
+        @Override public boolean equals(Object o) { throw new IllegalStateException("nobody may ask"); }
+        @Override public int hashCode() { throw new IllegalStateException("nobody may ask"); }
+    }
+    void objects() {
+        Parcel a = new Parcel(), b = new Parcel();
+        alias(a, a);
+        apart(a, b);
+        a.state = "sent";
+        apart(a, b);
+    }
+    void alias(Parcel p, Parcel q) {} // want: same=p,q
+    void apart(Parcel p, Parcel q) {} // want: other=p,q; between=state="sent"
 
     // scenario: redaction
     String token() { // want: returns=‹redacted›

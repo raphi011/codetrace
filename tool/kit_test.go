@@ -303,6 +303,11 @@ func TestKitFindsMistakes(t *testing.T) {
 				l.es[i]["in"] = []string{"\"ab\""}
 			}
 		},
+		"objects": func(l *kitLog) { // the number of another one that is equal
+			if i := l.find("e", l.of("apart")); i >= 0 {
+				l.es[i]["in"].([]any)[1] = l.es[i]["in"].([]any)[0]
+			}
+		},
 		"redaction": func(l *kitLog) { // the core hides it in the trace, but it was on the disk
 			if i := l.find("x", l.of("token")); i >= 0 {
 				l.es[i]["out"] = []string{"\"KIT-SECRET\""}

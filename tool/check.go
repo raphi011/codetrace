@@ -195,6 +195,9 @@ func (t *Trace) check(left *budget) error {
 	if len(found) < len(t.Nodes) {
 		return fmt.Errorf("nodes: some calls were made by each other")
 	}
+	if err := t.checkObjects(n); err != nil {
+		return err
+	}
 	return t.placed(n)
 }
 

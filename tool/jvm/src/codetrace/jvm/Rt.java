@@ -91,7 +91,7 @@ public final class Rt {
         long[] did = new long[1]; byte[] level = new byte[2]; boolean fresh; // segments of this round, the loop that has another one, and whether the last one was new
     }
     private static final class Ctx { int tok; /* below 0: started by a call that isn't recorded */ Frame creator; final ArrayList<Frame> stack = new ArrayList<>(); Frame top() { return stack.isEmpty() ? null : stack.get(stack.size() - 1); } }
-    private static final class State { boolean busy; int g; final ArrayDeque<Ctx> ctx = new ArrayDeque<>(); }
+    private static final class State { boolean busy; int g; long read = -1; /* what the log had when the values of the next event were read */ final ArrayDeque<Ctx> ctx = new ArrayDeque<>(); }
 
     private static final ThreadLocal<State> STATE = new ThreadLocal<>();
     private static int threads, toks;
@@ -324,6 +324,7 @@ public final class Rt {
             fn.kept.incrementAndGet();
             if (by == null) f.root.of(id).incrementAndGet(); // it is one of those in it as well
             StringBuilder b = new StringBuilder();
+            s.read = seq;
             values(b, "in", args, fn.hide, fn, f.most = most());
             f.in = b.toString();
             if (tok > 0) { b.append(",\"tok\":").append(tok); f.task = true; }
@@ -462,6 +463,7 @@ public final class Rt {
         done(f);
         if (f.quiet) { if (c.stack.isEmpty()) flush(); return; }
         StringBuilder b = new StringBuilder();
+        s.read = seq;
         if (result && !(value != null && value.getClass().getName().equals("kotlin.Unit"))) values(b, "out", new Object[]{value}, new boolean[]{f.fn.secret}, f.fn, most());
         after(b, f);
         emit(s, f, "x", f.id, b);
@@ -499,7 +501,7 @@ public final class Rt {
         line &= 0xffff;
         if (span != null && span[1] > span[0] && !f.quiet) emit(s, f, "j", span[0], ",\"to\":-1");
         StringBuilder b = new StringBuilder();
-        if (!f.quiet) after(b, f);
+        if (!f.quiet) { s.read = seq; after(b, f); }
         if (span != null && span[1] != line) b.append(",\"last\":").append(span[1]);
         if (line > 0) b.append(",\"cs\":[").append(quoted(f.fn.file + ":" + line)).append(']');
         b.append(",\"out\":[");
@@ -594,6 +596,7 @@ public final class Rt {
             goesOn(f);
             f.last = line;
             StringBuilder b = new StringBuilder(",\"n\":[");
+            s.read = seq;
             Dump.quote(b, name);
             b.append(']');
             values(b, "in", new Object[]{value}, new boolean[]{f.fn.secret || hide(name)}, f.fn, most());
@@ -662,24 +665,32 @@ public final class Rt {
     private static final Object LOG = new Object();
     private static final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
     private static OutputStream file;
-    private static long seq;
+    private static volatile long seq;
     static int faults;
     private static long size;
+    private static boolean noted; // the log has that objects have no number any more
     private static final long LIMIT = 500L << 20;
 
     private static long emit(State s, Frame f, String k, int id, CharSequence more) {
-        if (f.quiet) return 0;
+        if (f.quiet) { s.read = -1; return 0; }
         rest(s, f);
         if (k.equals("x") || k.equals("p") || k.equals("d")) f.ended = true;
-        return log(",\"g\":" + s.g + ",\"k\":\"" + k + "\",\"id\":" + id + more + "}\n");
+        long read = s.read;
+        s.read = -1;
+        return log(",\"g\":" + s.g + ",\"k\":\"" + k + "\",\"id\":" + id + more, read);
     }
-    private static long log(CharSequence line) {
+    private static long log(CharSequence line) { return log(line.subSequence(0, line.length() - 2), -1); }
+    /** read is what the log had when the values were read. What came since may have changed them. */
+    private static long log(CharSequence line, long read) {
         byte[] b = line.toString().getBytes(StandardCharsets.UTF_8);
         synchronized (LOG) {
+            if (Things.full > 0 && !noted) { noted = true; log(",\"g\":0,\"k\":\"u\",\"id\":" + Things.full, -1); } // before the first value that lacks a number
             byte[] q = ("{\"q\":" + ++seq).getBytes(StandardCharsets.US_ASCII);
             buffer.write(q, 0, q.length);
             buffer.write(b, 0, b.length);
-            if ((size += q.length + b.length) > LIMIT) on = false; // codetrace says what filled it
+            byte[] end = (read >= 0 && seq - 1 > read ? ",\"lag\":" + (seq - 1 - read) + "}\n" : "}\n").getBytes(StandardCharsets.US_ASCII);
+            buffer.write(end, 0, end.length);
+            if ((size += q.length + b.length + end.length) > LIMIT) on = false; // codetrace says what filled it
             if (buffer.size() > 1 << 16) flush();
             return seq;
         }

@@ -268,7 +268,10 @@ namespace Codetrace
                 var e = t.Name.IndexOf(">d__", StringComparison.Ordinal); // an iterator
                 name = t.Name.IndexOf("AnonymousType", StringComparison.Ordinal) >= 0 ? "new" : e > 1 ? t.Name.Substring(1, e - 1) : "closure";
             }
-            b.Append(name).Append('{');
+            b.Append(name);
+            var no = t.IsValueType || Made(t) ? 0 : Things.Of(v);
+            if (no > 0) { var at = b.Length; b.Append('#').Append(no); length += b.Length - at; } // which takes no room from the value
+            b.Append('{');
             var n = 0;
             var fs = FieldsOf(t);
             if (receiver && d == 0) { fs = (KeyValuePair<string, FieldInfo>[])fs.Clone(); Array.Sort(fs, (p, q) => Heavy(p.Value.FieldType).CompareTo(Heavy(q.Value.FieldType)) is var c && c != 0 ? c : Array.IndexOf(FieldsOf(t), p).CompareTo(Array.IndexOf(FieldsOf(t), q))); }
@@ -376,7 +379,7 @@ namespace Codetrace
                     var k = Part(e.Key, d + 1);
                     es.Add(new KeyValuePair<string, string>(k, Hide(k) ? Redacted : Part(e.Value, d + 1)));
                 }
-                if (sort) es.Sort((x, y) => string.CompareOrdinal(x.Key, y.Key));
+                if (sort) es.Sort((x, y) => string.CompareOrdinal(Things.Plain(x.Key), Things.Plain(y.Key)) is var c && c != 0 ? c : string.CompareOrdinal(x.Key, y.Key));
                 b.Append("map{");
                 for (var i = 0; i < es.Count; i++) b.Append(i > 0 ? ", " : "").Append(es[i].Key).Append(": ").Append(es[i].Value);
                 if (m.Count > es.Count) b.Append(", … ").Append(m.Count - es.Count).Append(" more");

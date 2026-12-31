@@ -32,17 +32,19 @@ type builder struct {
 	left   map[string]int  // s and g events still to come, by kind and tok
 	held   map[int][]event // threads that are ahead of an s or g of another one
 	wait   map[string][]int
-	until  map[int][2]int  // the line that a suspended call got to
-	early  map[int]int     // when the call of a tok resumed, before its s
-	rest   []event         // calls that were only counted
-	flying map[int]bool    // threads where what a function that is to be redacted threw goes from call to call
-	thrown map[string]bool // all that such functions threw
+	until  map[int][2]int     // the line that a suspended call got to
+	early  map[int]int        // when the call of a tok resumed, before its s
+	rest   []event            // calls that were only counted
+	flying map[int]bool       // threads where what a function that is to be redacted threw goes from call to call
+	thrown map[string]bool    // all that such functions threw
+	read   map[string]*seenIn // values with the numbers of objects
+	marks  []*seenIn          // what those say that mask had last
 }
 type spawn struct{ node, line, q int }
 
 func build(p *Program, es []event, hide *regexp.Regexp) (*Trace, error) {
 	b := &builder{&Trace{Module: p.Module, Command: p.Command, Lang: p.Lang, Files: p.Files, Refs: p.Refs, Defs: p.Defs, Fns: p.Fns, Segs: p.Segs, Loops: p.Loops, Nodes: []Node{}, quiet: map[int]int{}, jumps: map[int][]int{}},
-		p, hide, map[int][]int{}, map[int]spawn{}, map[int]int{}, map[string]int{}, map[int][]event{}, map[string][]int{}, map[int][2]int{}, map[int]int{}, nil, map[int]bool{}, map[string]bool{}}
+		p, hide, map[int][]int{}, map[int]spawn{}, map[int]int{}, map[string]int{}, map[int][]event{}, map[string][]int{}, map[int][2]int{}, map[int]int{}, nil, map[int]bool{}, map[string]bool{}, map[string]*seenIn{}, nil}
 	for _, e := range es {
 		if e.K == "s" || e.K == "g" {
 			b.left[e.K+fmt.Sprint(e.Tok)]++
@@ -121,15 +123,17 @@ func (b *builder) unbalanced(e event, f string, a ...any) error {
 }
 
 func (b *builder) mask(names, v []string) []string {
-	if v == nil {
+	if b.marks = b.marks[:0]; v == nil {
 		return []string{}
 	}
 	for i := range v {
+		var in *seenIn
 		if i < len(names) && secret(b.hide, names[i]) {
 			v[i] = redacted
 		} else {
-			v[i] = conceal(v[i], b.hide)
+			v[i], in = b.numbers(conceal(v[i], b.hide))
 		}
+		b.marks = append(b.marks, in)
 	}
 	return v
 }
@@ -222,13 +226,16 @@ func (b *builder) take(e event) error {
 		}
 		b.open[e.G] = append(s, len(b.Nodes))
 		b.Nodes = append(b.Nodes, n)
+		b.saw(len(b.Nodes)-1, e, "in", fn.Params, n.In)
 	case "x", "p":
 		b.Check.Exits++
 		n := &b.Nodes[top]
 		fn := b.Fns[n.Fn]
 		n.To, n.Post = e.Q, b.mask(fn.Params, e.In)
+		b.saw(top, e, "after", fn.Params, n.Post)
 		if e.K == "x" {
 			n.Out = b.mask(fn.Results, e.Out)
+			b.saw(top, e, "out", fn.Results, n.Out)
 			for i := range n.Out {
 				if b.hushed(fn) {
 					n.Out[i] = redacted
@@ -244,7 +251,7 @@ func (b *builder) take(e event) error {
 		}
 		n.Stops = append(n.Stops, stop{e.Q, cmp.Or(e.Last, n.Panic), 0, e.Col})
 		if len(e.Out) > 0 {
-			n.Threw = conceal(e.Out[0], b.hide)
+			n.Threw, _ = b.numbers(conceal(e.Out[0], b.hide))
 		}
 		for i := top; i >= 0 && !flying; i = b.Nodes[i].Up { // what such a function calls may throw it, too
 			flying = b.hushed(b.Fns[b.Nodes[i].Fn])
@@ -290,6 +297,7 @@ func (b *builder) take(e event) error {
 					v[i] = redacted
 				}
 			}
+			b.saw(top, e, "at", e.N, v)
 			b.Nodes[top].Vals = append(b.Nodes[top].Vals, Val{e.Q, e.ID, e.N, v})
 		}
 	case "j":

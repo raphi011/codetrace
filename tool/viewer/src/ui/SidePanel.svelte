@@ -8,6 +8,7 @@
   import { fn } from '../lib/context';
   import { enlarge } from '../lib/enlarge.svelte';
   import { nav } from '../lib/history.svelte';
+  import { objectTitle } from '../lib/objects';
   import { diff, dull, isError, tidy } from '../lib/values';
   import { viewer } from '../lib/viewer.svelte';
   import { failedAt } from '../lib/words';
@@ -16,13 +17,15 @@
   import CallList from './CallList.svelte';
   import Enlarge from './Enlarge.svelte';
   import Foreign from './Foreign.svelte';
+  import ObjectHistory from './ObjectHistory.svelte';
+  import ObjectsHere from './ObjectsHere.svelte';
   import OpenIn from './OpenIn.svelte';
   import Source from './Source.svelte';
   import Value from './Value.svelte';
 
   // What the reader opened. With nothing open it follows the current call.
   const M = $derived(viewer.M!), p = $derived(viewer.panel), a = $derived(viewer.act);
-  const title = $derived(!p ? M.label(a) : 'calls' in p ? M.label(viewer.about) : 'hiding' in p ? 'Hide functions' : 'file' in p ? `${p.file.split('/').pop()}:${p.line}` : p.name);
+  const title = $derived(!p ? M.label(a) : 'calls' in p ? M.label(viewer.about) : 'hiding' in p ? 'Hide functions' : 'objects' in p ? objectTitle(M, p.object) : 'file' in p ? `${p.file.split('/').pop()}:${p.line}` : p.name);
 
   const now = $derived.by(() => {
     if (p) return null;
@@ -58,7 +61,7 @@
 <aside aria-label={title} class="flex h-full flex-col bg-bg" {@attach enlarge.pane({ name: 'Panel', shows: () => (viewer.panel ? ['panel'] : ['panel', 'at']) })}>
   <header class="flex h-11 shrink-0 items-center gap-1 border-b pr-1.5 pl-4">
     {#if viewer.panels.length > 1}<button class="-ml-2 grid size-8 shrink-0 place-items-center rounded-md text-mut hover:bg-raised hover:text-ink" title="Back" aria-label="Back" onclick={() => viewer.panelBack()}><ArrowLeft size={16} aria-hidden="true" /></button>{/if}
-    <h2 bind:this={heading} tabindex="-1" class="min-w-0 outline-none flex-1 truncate text-sm font-semibold {p && ('hiding' in p || 'text' in p) ? '' : 'font-mono text-[13px]'}" title={p && 'file' in p ? `${p.file}:${p.line}` : title}>{#if p}{title}{:else}<button class="max-w-full truncate align-bottom decoration-1 underline-offset-3 -outline-offset-2 hover:underline" title="Show the function in its file" onclick={() => viewer.code(a)}>{title}</button>{/if}</h2>
+    <h2 bind:this={heading} tabindex="-1" class="min-w-0 outline-none flex-1 truncate text-sm font-semibold {p && ('hiding' in p || 'text' in p || ('objects' in p && !p.object)) ? '' : 'font-mono text-[13px]'}" title={p && 'file' in p ? `${p.file}:${p.line}` : title}>{#if p}{title}{:else}<button class="max-w-full truncate align-bottom decoration-1 underline-offset-3 -outline-offset-2 hover:underline" title="Show the function in its file" onclick={() => viewer.code(a)}>{title}</button>{/if}</h2>
     {#if p && 'file' in p && M.T.fns.some((f) => f.file === p.file && f.line === p.line)}<Add what={() => fn(p.file, p.line)} name="this function" class="size-8!" />{/if}
     <Enlarge />
     <!-- The tab collapses it. What has none needs a button. -->
@@ -97,6 +100,7 @@
           </section>
         {/if}
         {#if now.recv.length}{@render group('Called on', now.recv, 'on')}{/if}
+        <ObjectsHere call={a} />
       {:else if p && 'hiding' in p}
         <div class="border-b px-4 py-3.5">
           <p class="leading-normal text-mut">A hidden call leaves a small link on its line. Calls that failed or have a note stay, unless you hide the function yourself. Press h to hide the current one.</p>
@@ -118,6 +122,8 @@
         {const all = $derived(alike(M, viewer.about))}
         <p class="border-b px-4 py-3 text-[13px] text-mut">{times(M, all)}</p>
         {#key M.T.nodes[viewer.about].fn}<div class="p-2"><CallList calls={all} at={viewer.about} /></div>{/key}
+      {:else if p && 'objects' in p}
+        <ObjectHistory id={p.object} />
       {:else if p && 'sig' in p}
         <p class="border-b px-4 py-3 font-mono text-[13px] leading-normal wrap-anywhere">{p.sig}</p>
         <p class="px-4 py-3.5 leading-relaxed">This lives outside your module, so it isn't in the trace.{#if p.url.startsWith('https://')}<br><a class="inline-flex items-center gap-1.5 font-medium text-accent hover:underline" href={p.url} target="_blank" rel="noopener noreferrer">Read the docs on {new URL(p.url).host.replace(/^www\./, '')}<ExternalLink size={13} aria-hidden="true" /></a>{/if}</p>

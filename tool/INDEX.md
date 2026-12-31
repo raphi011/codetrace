@@ -53,7 +53,7 @@ To bring it up to date from code, do as `indexRefresh` does: `changing`, `ix.com
 ## Where it is
 In the user's cache, never in the project: `~/.cache/codetrace/index/NAME-HASH/`, by the path of the module. With `CODETRACE_CACHE` it is next to that file. `index.json` has names, paths and what failing tests said, `recordings/*.json` source and real values. All files can only be read by the user. `codetrace index remove` deletes them. `codetrace serve` lists the recordings when it is given that folder.
 
-A recording that is added is copied, so an edge still has its proof when `trace.json` is written anew. One recording is kept for each test, the last. Notes can be added to it with `annotate -t`. If its calls are others than the index knows, `ix.trace` refuses it.
+A recording that is added is copied, so an edge still has its proof when `trace.json` is written anew. One recording is kept for each test, the last. Notes can be added to it with `annotate -t`. The histories of its objects are in it, too. The number of an object says nothing outside of its recording: in another one of the same test it can be another object's. So compare values, which have no numbers, and never the numbers. If its calls are others than the index knows, `ix.trace` refuses it.
 
 ## index.json
 `index` is the version, now 1. Another one is refused, and `codetrace index -all` starts anew.

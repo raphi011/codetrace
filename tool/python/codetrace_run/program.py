@@ -1,5 +1,6 @@
 """Writes program.json and coverage.json after the test, from the source and what the runs left."""
 import ast
+import bisect
 import builtins
 import dis
 import glob
@@ -352,6 +353,9 @@ def ended(s):
     return re.sub(r'"n":\[[^\]]*\]', lambda m: re.sub(r'"([^":]+)"(?!:)', r'"\1 at the end"', m[0]), s, count=1)
 
 
+LAG = re.compile(r',"lag":(\d+)}\n$')
+
+
 def merge(log, late):
     """Puts the marks that were logged late before the event that each names, and numbers all events again. A ~ names
     variables that were set by the last test of a loop."""
@@ -368,7 +372,7 @@ def merge(log, late):
     if not todo and not ends:
         return
     todo = [(n, ended(s) if key in ends else s) for n, key, s in sorted(todo, key=lambda x: x[0])][::-1]
-    q, now = 0, {}
+    q, now, was, new = 0, {}, [0], [0]  # the last two: the numbers of the events here, and there
     with open(log, encoding="utf-8") as f, open(log + ".new", "w", encoding="utf-8") as out:
         for l in f:
             if not l.endswith("\n"):
@@ -384,6 +388,11 @@ def merge(log, late):
                 now[n] = q
             elif '"k":"o"' in rest:
                 rest = re.sub(r'"of":(\d+)', lambda m: f'"of":{now[m[1]]}', rest, count=1)
+            m = LAG.search(rest)
+            if m:  # what is put in between counts, too
+                rest = rest[:m.start()] + f',"lag":{q - 1 - new[bisect.bisect_right(was, int(n) - 1 - int(m[1])) - 1]}}}\n'
+            was.append(int(n))
+            new.append(q)
             out.write(f'{{"q":{q},{rest}')
         for i, (_, s) in enumerate(reversed(todo)):
             out.write(f'{{"q":{q + 1 + i},{s}')
@@ -413,7 +422,7 @@ def command(job, framework):
 
 def write(job):
     count, recorded = said(job, "count"), said(job, "record")
-    p = {"format": 2, "module": os.path.basename(job.home or job.dir), "command": command(job, count.get("framework") or recorded.get("framework")),
+    p = {"format": 2, "objects": True, "module": os.path.basename(job.home or job.dir), "command": command(job, count.get("framework") or recorded.get("framework")),
          "files": {}, "fns": [], "segs": [], "loops": [], "refs": {}, "defs": [], "notes": []}
     files, hits, blocks, items = [], None, [], []
     if job.check and os.path.exists(os.path.join(job.work, "hits.json")):

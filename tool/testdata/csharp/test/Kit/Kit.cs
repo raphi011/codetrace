@@ -27,6 +27,7 @@ class Kit
         Tasks();
         await Fetch();
         Values(new Order("A-1", [1, 2]), null);
+        Objects();
         Guarded();
         for (var i = 0; i < 1500; i++) Tiny(i);
     }
@@ -373,6 +374,24 @@ class Kit
         var ok = text != o.Id; // want: ok=true
         return ok && none == null ? new() { ["rows"] = rows } : null;
     }
+
+    // scenario: objects
+    class Parcel
+    {
+        public string State = "new";
+        public override bool Equals(object? o) => throw new InvalidOperationException("nobody may ask");
+        public override int GetHashCode() => throw new InvalidOperationException("nobody may ask");
+    }
+    void Objects()
+    {
+        Parcel a = new(), b = new();
+        Alias(a, a);
+        Apart(a, b);
+        a.State = "sent";
+        Apart(a, b);
+    }
+    void Alias(Parcel p, Parcel q) { } // want: same=p,q
+    void Apart(Parcel p, Parcel q) { } // want: other=p,q; between=State="sent"
 
     // scenario: redaction
     string Token() // want: returns=‹redacted›

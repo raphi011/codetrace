@@ -36,9 +36,9 @@ type asking struct {
 // tools are those that every agent gets for the recording.
 func (a asking) tools() []string {
 	if a.review {
-		return []string{"outline", "show", "findings"}
+		return []string{"outline", "show", "history", "findings"}
 	}
-	return []string{"outline", "show"}
+	return []string{"outline", "show", "history"}
 }
 func (a asking) runs() string {
 	if a.review {
@@ -100,7 +100,7 @@ func (claude) command(a asking) ([]string, string) {
 	return args, a.prompt
 }
 func (claude) help(a asking) string {
-	return a.runs() + "The tools outline and show of the MCP server codetrace give the whole recording: the call tree, and one call with the lines that ran and all its values."
+	return a.runs() + "The tools outline and show of the MCP server codetrace give the whole recording: the call tree, and one call with the lines that ran and all its values. Its tool history follows one object through it."
 }
 func (claude) events(line []byte, emit func(answer)) {
 	var e struct {
@@ -202,7 +202,7 @@ func (antigravity) command(a asking) ([]string, string) {
 	return args, jsonText(map[string]any{"event": "user", "message": map[string]any{"content": a.prompt}}) + "\n"
 }
 func (antigravity) help(a asking) string {
-	return a.runs() + "Your current folder is empty. Read the project only with the tools list, read and grep of the MCP server codetrace, with paths from the project's top. Its tools outline and show give the whole recording: the call tree, and one call with the lines that ran and all its values. Your own tools for files, commands and web pages are denied."
+	return a.runs() + "Your current folder is empty. Read the project only with the tools list, read and grep of the MCP server codetrace, with paths from the project's top. Its tools outline and show give the whole recording: the call tree, and one call with the lines that ran and all its values. Its tool history follows one object through it. Your own tools for files, commands and web pages are denied."
 }
 func (antigravity) events(line []byte, emit func(answer)) {
 	var e struct {
@@ -284,7 +284,7 @@ func (codex) help(a asking) string {
 	if a.review {
 		at += "#ID" // or #ID/after
 	}
-	return a.runs() + "These commands show the whole recording: " + strconv.Quote(a.self) + " outline -t " + strconv.Quote(at) + " for the call tree, and the same with show ID for one call."
+	return a.runs() + "These commands show the whole recording: " + strconv.Quote(a.self) + " outline -t " + strconv.Quote(at) + " for the call tree, the same with show ID for one call, and with history for the objects that changed or history ID for one of them."
 }
 func (codex) events(line []byte, emit func(answer)) {
 	var e struct {

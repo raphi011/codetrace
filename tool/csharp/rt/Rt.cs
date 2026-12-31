@@ -36,6 +36,7 @@ namespace Codetrace
         internal int Id, Flags, Fork, Forked, Site, Tok, Hang;
         internal bool Dead, Quiet, Hush, Task, Parked, Resumed, Ended, Pre;
         internal string In = "", Result, Fail;
+        internal object Value; // the result itself, if it has objects with numbers, until the call is over
         internal string[] Outs;
         internal long Q;
         internal Root Root;
@@ -169,6 +170,7 @@ namespace Codetrace
                     if (l.StartsWith("out=", StringComparison.Ordinal)) dir = l.Substring(4);
                     if (l.StartsWith("redact=", StringComparison.Ordinal) && l.Length > 7) Redact = new Regex(l.Substring(7));
                     if (l.StartsWith("calls=", StringComparison.Ordinal)) Calls = int.Parse(l.Substring(6));
+                    if (l.StartsWith("objects=", StringComparison.Ordinal) && int.Parse(l.Substring(8)) is var most && most > 0) Things.Most = most;
                 }
                 if (dir == null) return;
                 segs = new Cells(Path.Combine(dir, name + ".segs"));
@@ -263,6 +265,7 @@ namespace Codetrace
                 var begun = top != null && top.Pre && top.Id == id; // its base came first
                 var more = by != null && by.Quiet;
                 if (!more && !begun && by != null) lock (log) more = by.Root.Kept.TryGetValue(id, out var k) && k >= Calls;
+                var read = Volatile.Read(ref seq);
                 var given = args == null || more ? new string[0] : Values(args);
                 var walk = s.Walk;
                 s.Walk = false;
@@ -294,12 +297,12 @@ namespace Codetrace
                         f.Pre = false;
                         f.L = 0;
                         f.In = string.Join("\n", given);
-                        if (f.On) { var b = new StringBuilder(",\"of\":").Append(f.Q); List(b, "in", given, id); Log(s.G, "a", id, b); }
+                        if (f.On) { var b = new StringBuilder(",\"of\":").Append(f.Q); List(b, "in", Array.ConvertAll(given, Things.Plain), id); Log(s.G, "a", id, b); } // they stand where the call began, and were seen later
                         return f;
                     }
                     var first = true;
                     for (var i = (before?.Count ?? 0) - 1; i >= 0; i--, first = false) Before(s, before[i], first ? via : null);
-                    return Enter(s, id, flags, given, first ? via : null, wide);
+                    return Enter(s, id, flags, given, first ? via : null, wide, read);
                 }
             }
             catch (Exception e) { Fault(e); return dead; }
@@ -400,7 +403,7 @@ namespace Codetrace
             return p.Fork;
         }
 
-        static Frame Enter(Stack s, int id, int flags, string[] given, string via, bool wide = false)
+        static Frame Enter(Stack s, int id, int flags, string[] given, string via, bool wide = false, long read = -1)
         {
             var top = s.Top;
             var c = context.Value;
@@ -462,7 +465,7 @@ namespace Codetrace
                     b.Append(",\"line\":").Append(top.L & Line).Append(",\"up\":").Append(top.Id);
                     if (via != null) { b.Append(",\"via\":"); Dump.Quote(b, via); }
                 }
-                f.Q = Emit(s.G, f, "e", id, b);
+                f.Q = Emit(s.G, f, "e", id, b, read);
                 if (by == null) f.Root.Q = f.Q;
             }
             s.L.Add(f);
@@ -544,10 +547,14 @@ namespace Codetrace
             s.Busy = true;
             try
             {
+                var read = Volatile.Read(ref seq);
                 var then = after == null || !f.On ? null : Values(after);
+                // A finally may have changed the result since it was kept. Then it says what the call gave, but not how that object is now.
+                if (f.Value != null && f.On && Print(f.Value, false, Most()) != f.Result) f.Result = Things.Plain(f.Result);
+                f.Value = null;
                 if (then != null)
                 {
-                    if (f.Outs != null) for (var i = 0; i < f.Outs.Length && i < then.Length; i++) if (f.Outs[i] != null) then[i] = f.Outs[i];
+                    if (f.Outs != null) for (var i = 0; i < f.Outs.Length && i < then.Length; i++) if (f.Outs[i] != null) then[i] = Things.Plain(f.Outs[i]);
                     var was = f.In.Split('\n');
                     for (var i = 0; i < then.Length; i++) if (then[i] == null) then[i] = i < was.Length ? was[i] : "…";
                 }
@@ -564,14 +571,14 @@ namespace Codetrace
                     }
                     if (!Settle(s, f)) return;
                     if (f.Iterator && !f.Ok) Fails(s, f);
-                    Leave(s, f, then);
+                    Leave(s, f, then, read);
                 }
             }
             catch (Exception x) { Fault(x); }
             finally { s.Busy = false; }
         }
 
-        static void Leave(Stack s, Frame f, string[] then)
+        static void Leave(Stack s, Frame f, string[] then, long read = -1)
         {
             s.L.RemoveAt(s.L.Count - 1);
             if (f.Cx.F == f) context.Value = f.Prev;
@@ -584,14 +591,14 @@ namespace Codetrace
                 {
                     if (f.Result != null) List(b, "out", new[] { f.Result }, f.Id);
                     if (f.Disposed && f.L > 0) At(b, f.L, f.Got);
-                    Emit(s.G, f, "x", f.Id, b);
+                    Emit(s.G, f, "x", f.Id, b, read);
                 }
                 else
                 {
                     List(b, "out", new[] { f.Fail }, f.Id);
                     Dims(s, f);
                     if (f.L > 0) At(b, f.L, f.Dim > 0 ? f.Dim : f.Got);
-                    Emit(s.G, f, "p", f.Id, b);
+                    Emit(s.G, f, "p", f.Id, b, read);
                 }
             }
             f.Ended = true;
@@ -612,6 +619,7 @@ namespace Codetrace
             try
             {
                 f.Result = Print(value, false, Most());
+                f.Value = f.Result.IndexOf('#') >= 0 ? value : null;
             }
             catch (Exception x) { Fault(x); }
             finally { s.Busy = false; }
@@ -800,6 +808,7 @@ namespace Codetrace
             s.Busy = true;
             try
             {
+                var read = Volatile.Read(ref seq);
                 var t = Print(value, false, Most());
                 lock (log)
                 {
@@ -808,7 +817,7 @@ namespace Codetrace
                     List(b, "in", new[] { t }, f.Id);
                     b.Append(",\"n\":[");
                     Dump.Quote(b, name);
-                    Emit(s.G, f, "v", line & Line, b.Append(']'));
+                    Emit(s.G, f, "v", line & Line, b.Append(']'), read);
                 }
             }
             catch (Exception x) { Fault(x); }
@@ -1088,9 +1097,13 @@ namespace Codetrace
         }
         static long textSize;
 
-        static long Emit(int g, Frame f, string k, int id, StringBuilder more)
+        static bool noted; // the log has that objects have no number any more
+        /// <summary>read is what the log had when the values were read. What others logged since may have changed them.</summary>
+        static long Emit(int g, Frame f, string k, int id, StringBuilder more, long read = -1)
         {
             if (!f.On) return 0;
+            if (Things.Full > 0 && !noted) { noted = true; Log(0, "u", Things.Full, null); } // before the first value that lacks a number
+            if (read >= 0 && seq > read) (more = more ?? new StringBuilder()).Append(",\"lag\":").Append(seq - read);
             if (!f.Root.Apart) return Log(g, k, id, more);
             var was = size;
             var q = Log(g, k, id, (more ?? new StringBuilder()).Append(",\"root\":").Append(f.Root.Q));

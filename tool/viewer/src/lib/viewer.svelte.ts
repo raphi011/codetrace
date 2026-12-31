@@ -5,16 +5,16 @@ import { enlarge } from './enlarge.svelte';
 import { nav, PRIVATE } from './history.svelte';
 import { Model } from './model';
 import { Desk } from './review.svelte';
-import { build, type Act, type Row, type Turn } from './rows';
+import { build, rowAt, type Act, type Row, type Turn } from './rows';
 import type { Evidence } from './types';
 import { bare } from './values';
 
 export type View = 'finding' | 'story' | 'read' | 'calls';
 export type Theme = 'system' | 'light' | 'dark';
 /** What the side panel shows. With none open it follows the current call. */
-export type Panel = { file: string; line: number; sig?: string; def?: number } | { name: string; sig: string; url: string; def?: number } | { name: string; value: string; call?: number } | { name: string; text: string } | { hiding: true } | { calls: true };
+export type Panel = { file: string; line: number; sig?: string; def?: number } | { name: string; sig: string; url: string; def?: number } | { name: string; value: string; call?: number } | { name: string; text: string } | { hiding: true } | { calls: true } | { objects: true; object?: number };
 /** The tabs of the sidebar. */
-export type Tab = 'values' | 'code' | 'calls' | 'hiding';
+export type Tab = 'values' | 'code' | 'calls' | 'hiding' | 'objects';
 export interface Part { t: string; v?: string; go?: () => void }
 /** The Read view registers itself here, so a jump can scroll it. */
 export interface Reader {
@@ -31,7 +31,7 @@ const UI = 'codetrace-ui';
 const load = (k: string) => { try { return JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch { return {}; } };
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* not kept then */ } };
 
-const tabOf = (p?: Panel): Tab | null => (!p || 'text' in p ? null : 'hiding' in p ? 'hiding' : 'calls' in p ? 'calls' : 'value' in p ? 'values' : 'code');
+const tabOf = (p?: Panel): Tab | null => (!p || 'text' in p ? null : 'hiding' in p ? 'hiding' : 'calls' in p ? 'calls' : 'objects' in p ? 'objects' : 'value' in p ? 'values' : 'code');
 
 /** The state of the page, and everything a reader can do to it. */
 export class Viewer {
@@ -54,7 +54,7 @@ export class Viewer {
   get panels() { return this.stack; }
   set panels(to: Panel[]) { this.stack = to; if (tabOf(to[to.length - 1]) === 'code') this.opened = to; }
   vals = $state<boolean | null>(null);
-  /** The row a jump went to, as in Row.at, for a moment. */
+  /** The row a jump went to, as in Row.at or by its key, for a moment. */
   flash = $state('');
   /** The call that was just expanded, for a moment: its rows slide in. */
   fresh = $state(-1);
@@ -63,7 +63,7 @@ export class Viewer {
   copied = $state(''); palette = $state(false);
   q = $state(''); hits = $state.raw<number[]>([]); hit = $state(-1);
   /** The line that the last jump went to, and its call. */
-  private spot = $state.raw<{ i: number; line: number | 'ret' } | null>(null);
+  private spot = $state.raw<{ i: number; line: number | 'ret'; q?: number } | null>(null);
   w = $state(1320);
   theme = $state<Theme>('system'); night = $state(false); editor = $state('');
   sizes = $state.raw<Record<string, number>>({});
@@ -164,28 +164,31 @@ export class Viewer {
     return this.steady(() => { this.open = open; this.folded = { ...this.folded, [pkg]: !this.folded[pkg] }; });
   }
   /** Opens a call in Read, with everything on the way to it, and scrolls to it or to one of its lines. */
-  go(i: number, line?: number | 'ret') { return nav.visit(() => this.jump(i, line)); }
-  private async jump(i: number, line?: number | 'ret') {
+  go(i: number, line?: number | 'ret', q?: number) { return nav.visit(() => this.jump(i, line, q)); }
+  private async jump(i: number, line?: number | 'ret', q?: number) {
     const M = this.M!, near = this.view === 'read';
-    this.reach(i); this.view = 'read'; this.spot = line ? { i, line } : null;
-    const at = i + ':' + (line || 'head'); this.flash = at; this.after('flash', 1800, () => (this.flash = ''));
+    this.reach(i, typeof line === 'number' ? line : undefined, q); this.view = 'read'; this.spot = line ? { i, line, q } : null;
+    const at = rowAt(this.rows, i + ':' + (line || 'head'), q); this.flash = at; this.after('flash', 1800, () => (this.flash = ''));
     await tick(); if (this.M === M) this.reader?.jump(at, i, near);
   }
   /** The line of the current call that the last jump went to. */
   get jumped() { return this.spot?.i === this.act ? this.spot.line : undefined; }
+  private get when() { return this.spot?.i === this.act ? this.spot.q : undefined; }
+  /** The same for the address: a line, and when it ran if that matters. */
+  get place() { return [this.jumped, this.when].filter(Boolean).join('.'); }
   /** Puts the current call, or the line that was jumped to, on the screen. */
-  scroll() { this.reader?.jump(this.act + ':' + (this.jumped || 'head'), this.act, false); }
+  scroll() { this.reader?.jump(rowAt(this.rows, this.act + ':' + (this.jumped || 'head'), this.when), this.act, false); }
   /** What a return needs besides the address. */
   kept() { return { iter: this.iter, peek: this.peek, open: this.open, all: this.all, unf: this.unf, shut: this.shut, vals: this.vals, setup: this.setup, skip: this.skip }; }
   /** Shows a place from the address. What makes no sense in this trace becomes its first page. */
-  recall(view: string, n: number, line: number | 'ret' | undefined, panels: string[], saved: (name: string) => unknown) {
+  recall(view: string, n: number, line: number | 'ret' | undefined, panels: string[], saved: (name: string) => unknown, q?: number) {
     const M = this.M!, st = M.notes.story, was = saved('viewer') as ReturnType<Viewer['kept']> | undefined, call = n >= 0 && n < M.T.nodes.length; this.flash = ''; this.palette = false;
     if (was && this.vals === null) this.vals = was.vals;
     // After a reload, or from the other run of a finding, nothing is opened. Else what was opened since stays open.
     if (was && ![this.open, this.all, this.unf, this.shut].some((o) => Object.keys(o).length)) { this.open = was.open; this.all = was.all; this.unf = was.unf; this.shut = was.shut; this.setup ||= was.setup; this.skip ||= was.skip; }
     if (view === 'read' && call) {
-      if (was) this.peek = was.peek; this.reach(n); if (was) this.iter = was.iter;
-      this.view = 'read'; this.spot = line === 'ret' || (line && line <= M.raw(M.fn(n).file).length) ? { i: n, line } : null;
+      if (was) this.peek = was.peek; this.reach(n, typeof line === 'number' ? line : undefined, q); if (was) this.iter = was.iter;
+      this.view = 'read'; this.spot = line === 'ret' || (line && line <= M.raw(M.fn(n).file).length) ? { i: n, line, q } : null;
     } else if (view === 'calls' && call) { this.view = 'calls'; this.sel = this.act = n; }
     else if (view === 'story' && n > 0 && n <= st.length) this.tell(n - 1);
     else if (this.review) this.view = 'finding';
@@ -193,17 +196,22 @@ export class Viewer {
     else { this.view = 'read'; this.act = M.main; this.spot = null; }
     this.panels = (saved(PRIVATE) as Panel[] | undefined) ?? panels.map((s) => readPanel(M, s)).filter((p) => p !== null);
   }
-  /** Makes a call the current one, and opens everything on the way to it. */
-  private reach(i: number) {
+  /** Makes a call the current one, and opens everything on the way to it, also to the round in which a line of it ran at `q`. */
+  private reach(i: number, line?: number, q?: number) {
     const M = this.M!, T = M.T, open = { ...this.open }, all = { ...this.all }, iter = { ...this.iter }, peek = { ...this.peek };
     for (const u of M.chain(i)) { if (!this.isOpen(u)) open[u] = true; if (this.off(u)) peek[u] = true; }
     // Turn every loop on the way to the round that holds this call.
-    for (let u = i; T.nodes[u].up >= 0; u = T.nodes[u].up) {
-      const n = T.nodes[u], p = T.nodes[n.up]; let lo = p.from, hi = p.to + 1; if (this.M!.kids[n.up].filter((k) => T.nodes[k].line === n.line).length > 5) all[n.up + ':' + n.line] = true;
-      for (const l of T.loops.filter((x) => x.fn === p.fn && n.line! > x.body && n.line! <= x.end).sort((a, b) => a.line - b.line)) {
-        const h = p.segs.filter((x) => x[0] === l.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]); let k = 0; while (k + 1 < h.length && h[k + 1] <= n.at) k++;
-        if (!h.length) break; const key = n.up + ':' + l.line + ':' + lo; if ((iter[key] || 0) !== k) iter[key] = k; lo = h[k]; hi = h[k + 1] ?? hi;
+    const turn = (c: number, line: number, at: number) => {
+      const p = T.nodes[c]; let lo = p.from, hi = p.to + 1;
+      for (const l of T.loops.filter((x) => x.fn === p.fn && line > x.body && line <= x.end).sort((a, b) => a.line - b.line)) {
+        const h = p.segs.filter((x) => x[0] === l.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]); let k = 0; while (k + 1 < h.length && h[k + 1] <= at) k++;
+        if (!h.length) break; const key = c + ':' + l.line + ':' + lo; if ((iter[key] || 0) !== k) iter[key] = k; lo = h[k]; hi = h[k + 1] ?? hi;
       }
+    };
+    if (line && q !== undefined) turn(i, line, q);
+    for (let u = i; T.nodes[u].up >= 0; u = T.nodes[u].up) {
+      const n = T.nodes[u]; if (this.M!.kids[n.up].filter((k) => T.nodes[k].line === n.line).length > 5) all[n.up + ':' + n.line] = true;
+      turn(n.up, n.line!, n.at);
     }
     // Only what changed, so that most jumps leave the rows as they are.
     const same = (a: object, b: object) => { const x = a as Record<string, unknown>, y = b as Record<string, unknown>, k = Object.keys(y); return k.length === Object.keys(x).length && k.every((j) => x[j] === y[j]); };
@@ -262,6 +270,7 @@ export class Viewer {
       if (!this.panels.length) this.opener = document.activeElement;
       if (t === 'hiding') this.panels = [{ hiding: true }];
       else if (t === 'calls') this.panels = [{ calls: true }];
+      else if (t === 'objects') this.panels = [{ objects: true }];
       else if (this.opened.length) this.panels = this.opened;
       // Nobody opened this one, so the tab doesn't come back to it from another call.
       else { const f = this.M!.fn(this.about); this.panels = [{ file: f.file, line: f.line }]; this.opened = []; }
@@ -314,14 +323,14 @@ export const viewer = new Viewer();
 nav.part({
   read() {
     const v = viewer, M = v.M; if (!M || v.review?.closed) return {};
-    const { act, view, panels } = v, line = v.jumped;
+    const { act, view, panels } = v, line = v.place;
     const at = view === 'story' ? `story.${v.step + 1}` : view === 'read' ? `read.${act}` + (line ? '.' + line : '') : view === 'calls' ? `calls.${v.sel < 0 ? act : v.sel}` : '';
     return { at, panel: panels.slice(-5).map((p) => sayPanel(M, p)).filter(Boolean).join('_'), t: mark(M).id };
   },
   write(get, saved) {
     const v = viewer, M = v.M; if (!M || v.review?.closed) return;
-    const same = get('t') === mark(M).id, [view, n, line] = same ? get('at').split('.') : [''];
-    v.recall(view, /^\d+$/.test(n) ? +n : -1, line === 'ret' ? line : +line || undefined, same ? get('panel').split('_') : [], saved);
+    const same = get('t') === mark(M).id, [view, n, line, q] = same ? get('at').split('.') : [''];
+    v.recall(view, /^\d+$/.test(n) ? +n : -1, line === 'ret' ? line : +line || undefined, same ? get('panel').split('_') : [], saved, +q || undefined);
     return () => { if (v.view === 'read' && !saved('read')) v.scroll(); };
   },
 });

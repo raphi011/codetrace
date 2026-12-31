@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,8 @@ type ev struct {
 	Count int      `json:"count,omitempty"`
 	To    int      `json:"to,omitempty"`
 	Last  int      `json:"last,omitempty"`
+	Set   []string `json:"set,omitempty"`
+	Lag   int      `json:"lag,omitempty"` // until write, what the log had when the values were read
 }
 
 // task is what is known of a goroutine.
@@ -88,6 +91,7 @@ type pending struct {
 var (
 	mu       sync.Mutex
 	seq      int
+	logged   atomic.Int64 // the same, for who doesn't have the lock
 	toks     int
 	w        *os.File
 	tasks    = map[int]*task{}
@@ -98,6 +102,8 @@ var (
 	joins    = map[int]int{}
 	heard    = map[counted]*cell{} // of segments, of which only the number matters
 	limit, _ = strconv.Atoi(os.Getenv("ZZCALLS"))
+	numbered atomic.Int64 // how many objects had a number when there were too many, or 0
+	noted    bool         // the log has that
 	size     int
 	pend     []pending
 	mod      = os.Getenv("ZZMOD")
@@ -242,7 +248,17 @@ func name(pc uintptr) string {
 }
 
 func write(g int, e ev) int {
+	if n := numbered.Load(); n > 0 && !noted { // before the first value that lacks a number
+		noted = true
+		write(0, ev{K: "u", ID: int(n)})
+	}
+	if e.K != "e" && e.K != "x" && e.K != "p" && e.K != "v" || len(e.In)+len(e.Out) == 0 {
+		e.Lag = 0
+	} else {
+		e.Lag = seq - e.Lag // what others logged while the values were read
+	}
 	seq++
+	logged.Store(int64(seq))
 	e.G, e.Q = g, seq
 	if w == nil || size > most {
 		return seq
@@ -275,6 +291,7 @@ func (t *task) count(g int, c counted) {
 		}
 		if w != nil && size <= most {
 			seq++
+			logged.Store(int64(seq))
 			e.G, e.Q = g, seq
 			b, _ := json.Marshal(e)
 			x.at = int64(size + len(b) - 2) // of the 1 in 1}
@@ -394,7 +411,8 @@ func Enter(id int, in ...any) int {
 	mu.Unlock()
 	pc := stack(0)
 	cs, via, _, by := frames(pc[1:])
-	e := ev{K: "e", ID: id, In: mask(in, secrets[id][0]), CS: cs, Via: via}
+	e := ev{K: "e", ID: id, Lag: int(logged.Load()), CS: cs, Via: via}
+	e.In = mask(in, secrets[id][0])
 	g, t = here()
 	if i := t.maker(pc[1:], by); i >= 0 {
 		if i < len(t.open)-1 {
@@ -444,7 +462,8 @@ func Exit(call int, res []any, in []any) {
 		t.flying = true
 	}
 	mu.Unlock()
-	e := ev{K: "x", ID: id, CS: c.left, In: mask(in, secrets[id][0])}
+	e := ev{K: "x", ID: id, CS: c.left, Lag: int(logged.Load())}
+	e.In = mask(in, secrets[id][0])
 	if (by == panicking || by == exiting) && c.left == nil {
 		e.CS = t.from(c, pc)
 	}
@@ -536,6 +555,15 @@ func R(call, id int) {
 // Hidden stands for a value that is not to be logged.
 type Hidden struct{}
 
+// At is a variable that holds a struct which others have a pointer to.
+type At struct{ P any }
+
+// Set is a field that the statement before set: where it is, the object that has it, and its path in there.
+type Set struct {
+	P, Of any
+	Path  string
+}
+
 // Caught is what a recover gave, unless it came from a function that is to be redacted.
 func Caught(v any) any {
 	_, t := here()
@@ -551,10 +579,22 @@ func V(call, line int, kv ...any) {
 	if call < 0 {
 		return
 	}
-	e := ev{K: "v", ID: line}
+	e := ev{K: "v", ID: line, Lag: int(logged.Load())}
 	for i := 0; i+1 < len(kv); i += 2 {
 		n := kv[i].(string)
 		e.N = append(e.N, n)
+		if s, ok := kv[i+1].(Set); ok {
+			kv[i+1] = s.P
+			if _, hidden := s.P.(Hidden); !hidden {
+				kv[i+1] = field{s.P}
+			}
+			if no := s.object(); no > 0 {
+				for len(e.Set) < i/2 {
+					e.Set = append(e.Set, "")
+				}
+				e.Set = append(e.Set, strconv.Itoa(no)+"."+s.Path)
+			}
+		}
 		if _, hidden := kv[i+1].(Hidden); hidden || hide(n) {
 			e.In = append(e.In, "‹redacted›")
 			continue
@@ -627,6 +667,39 @@ func snap(v []any) (out []string) {
 	return
 }
 
+// field is a pointer to what is to be printed.
+type field struct{ p any }
+
+func (s Set) object() int {
+	v := reflect.ValueOf(s.Of)
+	if v.Kind() != reflect.Pointer || v.IsNil() || v.Type().Elem().Kind() != reflect.Struct || !ours(v.Type().Elem()) {
+		return 0
+	}
+	return numberOf(v.UnsafePointer(), v.Type().Elem())
+}
+
+// buf is a value's text. An object has its number in there, before the { of its fields.
+type buf struct {
+	strings.Builder
+	no    int // of the object that comes next
+	extra int // what the numbers take. A value is as long as it would be without
+}
+
+func (b *buf) open(name string) {
+	b.WriteString(name)
+	if b.no > 0 {
+		s := "#" + strconv.Itoa(b.no)
+		b.WriteString(s)
+		b.no, b.extra = 0, b.extra+len(s)
+	}
+	b.WriteByte('{')
+}
+
+func (b *buf) add(x *buf) {
+	b.WriteString(x.String())
+	b.extra += x.extra
+}
+
 // text prints a value. Another goroutine can change it meanwhile, so that it is no value at all, and the test must not notice.
 func text(x any) (s string) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
@@ -635,19 +708,28 @@ func text(x any) (s string) {
 			s = "‹unreadable›"
 		}
 	}()
-	var b strings.Builder
-	dump(&b, reflect.ValueOf(x), 0)
+	var b buf
+	v := reflect.ValueOf(x)
+	switch p := x.(type) {
+	case field:
+		v = reflect.ValueOf(p.p).Elem()
+	case At:
+		v = reflect.ValueOf(p.P)
+		b.no, v = numberOf(v.UnsafePointer(), v.Type().Elem()), v.Elem()
+	}
+	dump(&b, v, 0)
 	return b.String()
 }
 
 var errT = reflect.TypeOf((*error)(nil)).Elem()
 
-func dump(b *strings.Builder, v reflect.Value, d int) {
+func dump(b *buf, v reflect.Value, d int) {
 	if !v.IsValid() {
 		b.WriteString("nil")
 		return
 	}
-	if d > 6 || b.Len() > 4000 {
+	if d > 6 || b.Len()-b.extra > 4000 {
+		b.no = 0
 		b.WriteString("…")
 		return
 	}
@@ -663,6 +745,9 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 			return
 		}
 		b.WriteByte('&')
+		if t := v.Elem().Type(); t.Kind() == reflect.Struct && ours(t) {
+			b.no = numberOf(v.UnsafePointer(), t)
+		}
 		dump(b, v.Elem(), d)
 	case reflect.Interface:
 		dump(b, v.Elem(), d)
@@ -671,7 +756,7 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 			opaque(b, v, t.Implements(errT), d)
 			return
 		}
-		b.WriteString(short(t) + "{")
+		b.open(short(t))
 		_, proto := reflect.PointerTo(t).MethodByName("ProtoReflect")
 		first := true
 		for i := 0; i < v.NumField(); i++ {
@@ -721,28 +806,37 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 			b.WriteString("nil")
 			return
 		}
-		var ks [][2]string
-		for it := v.MapRange(); it.Next(); {
-			var k, x strings.Builder
-			dump(&k, it.Key(), d+1)
-			if hide(k.String()) {
-				x.WriteString("‹redacted›")
-			} else {
-				dump(&x, it.Value(), d+1)
-			}
-			ks = append(ks, [2]string{k.String(), x.String()})
+		no := numberOf(v.UnsafePointer(), t)
+		type entry struct {
+			k *buf
+			v reflect.Value
 		}
-		sort.Slice(ks, func(i, j int) bool { return ks[i][0] < ks[j][0] })
-		b.WriteString("map{")
-		for i, k := range ks {
+		var es []entry
+		for it := v.MapRange(); it.Next(); {
+			k := &buf{}
+			dump(k, it.Key(), d+1)
+			es = append(es, entry{k, it.Value()})
+		}
+		sort.Slice(es, func(i, j int) bool { return es[i].k.String() < es[j].k.String() })
+		b.no = no
+		b.open("map")
+		for i, e := range es {
 			if i > 0 {
 				b.WriteString(", ")
 			}
 			if i == 50 {
-				fmt.Fprintf(b, "… %d more", len(ks)-i)
+				fmt.Fprintf(b, "… %d more", len(es)-i)
 				break
 			}
-			b.WriteString(k[0] + ": " + k[1])
+			var x buf // as long as if it were alone
+			if hide(e.k.String()) {
+				x.WriteString("‹redacted›")
+			} else {
+				dump(&x, e.v, d+1)
+			}
+			b.add(e.k)
+			b.WriteString(": ")
+			b.add(&x)
 		}
 		b.WriteByte('}')
 	case reflect.String:
@@ -781,7 +875,7 @@ func dump(b *strings.Builder, v reflect.Value, d int) {
 }
 
 // raw prints few bytes in hex, and 16 as a UUID.
-func raw(b *strings.Builder, v reflect.Value) {
+func raw(b *buf, v reflect.Value) {
 	for i := 0; i < v.Len(); i++ {
 		if v.Len() == 16 && (i == 4 || i == 6 || i == 8 || i == 10) {
 			b.WriteByte('-')
@@ -791,7 +885,7 @@ func raw(b *strings.Builder, v reflect.Value) {
 }
 
 // number prints a big.Int from its fields: one in an unexported field has no usable methods.
-func number(b *strings.Builder, v reflect.Value) {
+func number(b *buf, v reflect.Value) {
 	abs := v.FieldByName("abs")
 	if !abs.IsValid() || abs.Len() > 64 {
 		b.WriteString("big.Int{…}")
@@ -829,7 +923,7 @@ func ours(t reflect.Type) bool {
 
 // opaque prints library structs by name only, plus what identifies them and what they
 // carry of the module, such as the message in a connect.Request.
-func opaque(b *strings.Builder, v reflect.Value, isErr bool, d int) {
+func opaque(b *buf, v reflect.Value, isErr bool, d int) {
 	t := v.Type()
 	if t.PkgPath() == "google.golang.org/protobuf/types/known/timestamppb" && t.Name() == "Timestamp" {
 		b.WriteString(time.Unix(v.FieldByName("Seconds").Int(), v.FieldByName("Nanos").Int()).UTC().Format(time.RFC3339Nano))
@@ -862,13 +956,13 @@ func opaque(b *strings.Builder, v reflect.Value, isErr bool, d int) {
 	}
 	for i := 0; i < v.NumField(); i++ {
 		if f := t.Field(i); f.IsExported() && ours(f.Type) {
-			var x strings.Builder
+			var x buf
 			if hide(f.Name) {
 				x.WriteString("‹redacted›")
 			} else {
 				dump(&x, v.Field(i), d+1)
 			}
-			parts = append(parts, f.Name+": "+x.String())
+			parts, b.extra = append(parts, f.Name+": "+x.String()), b.extra+x.extra
 		}
 	}
 	b.WriteString(short(t) + "{" + strings.Join(append(parts, "…"), ", ") + "}")

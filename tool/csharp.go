@@ -88,7 +88,7 @@ type csharpSession struct {
 func (csharp) begin(r Request) (session, error) {
 	s := &csharpSession{r: r}
 	raw := filepath.Join(r.Work, "raw")
-	s.opts = fmt.Sprintf("dir=%s\nout=%s\nredact=%s\ncalls=%d\n", r.Dir, raw, r.Redact, r.Calls)
+	s.opts = fmt.Sprintf("dir=%s\nout=%s\nredact=%s\ncalls=%d\nobjects=%d\n", r.Dir, raw, r.Redact, r.Calls, r.Objects)
 	for _, f := range r.Files {
 		b, err := os.ReadFile(filepath.Join(r.Dir, filepath.FromSlash(f)))
 		if err != nil {
@@ -153,7 +153,7 @@ func (s *csharpSession) test(record bool) (x said, err error) {
 
 func (s *csharpSession) finish(check bool) (*Program, *Coverage, error) {
 	defer s.unlock()
-	j := &csharpLog{p: &Program{Module: filepath.Base(s.r.Dir), Command: s.shown(), Files: map[string]string{}, Refs: map[string][][4]int{}}, fns: map[int]int{}, segs: map[int]int{}, points: map[csharpPoint]int{}}
+	j := &csharpLog{p: &Program{Objects: true, Module: filepath.Base(s.r.Dir), Command: s.shown(), Files: map[string]string{}, Refs: map[string][][4]int{}}, fns: map[int]int{}, segs: map[int]int{}, points: map[csharpPoint]int{}}
 	for _, f := range s.r.Files {
 		j.p.Files[f] = ""
 	}
