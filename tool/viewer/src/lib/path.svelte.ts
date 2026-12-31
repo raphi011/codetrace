@@ -5,7 +5,7 @@ import { viewer } from './viewer.svelte';
 
 export interface Stop {
   key: string; title: string; teaches: string; before: string; why: string; test: string; href: string; date: string;
-  state: 'ready' | 'stale' | /** A later run doesn't bear out the story. */ 'doubt' | 'untold' | 'wrong' | 'none' | 'lost'; /** Why it's in this state, and what else to know of the recording. */ say: string[] | null;
+  state: 'ready' | 'stale' | /** A later run doesn't bear out the story. */ 'doubt' | /** It can be about other calls than its author meant. */ 'look' | 'untold' | 'wrong' | 'none' | 'lost'; /** Why it's in this state, and what else to know of the recording. */ say: string[] | null;
   steps: string[]; calls: number; fns: number; /** Functions that ran in no stop before. */ new: number; pkgs: string[]; newPkgs: string[];
 }
 /** A package: `told` functions are shown in a story, `ran` ones only ran. */

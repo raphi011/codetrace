@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -460,13 +461,13 @@ func TestPathAgainst(t *testing.T) {
 			t.Errorf("%d steps, %s %v", len(tr.Notes.Story), x.State, x.Say)
 		}
 		said, tr = record("cake tea", "-new", "1")
-		has(t, said, "LOOK: the story holds by its numbers, but not for the same calls as before")
+		has(t, said, "LOOK: the story was written for a recording of ", "nobody knows whether for the same calls", "-looked 1 ")
 		if len(tr.Notes.Story) != 1 || m.aside() != 1 {
 			t.Errorf("%d steps, %d set aside", len(tr.Notes.Story), m.aside())
 		}
 		has(t, refit(m), `call `+fmt.Sprint(m.call(tr, "stall.wrap", `"cake"`, 0))+` stall.wrap(item="tea") -> `+fmt.Sprint(m.call(tr, "stall.wrap", `"tea"`, 0)), "was the 1st of 2 that stall.Sell called, is the 2nd of 2", "DECIDE")
 	})
-	const u1, u3, u4 = "1c9e6679-7425-40de-944b-e07fc1f90ae7", "e2a90d47-58bb-4f16-8c03-5d7e1b94f6a2", "4b8d2f60-a1c7-49e5-9f38-06ce7ad1532b"
+	const u1, u3, u4, u5 = "0d5a7c93-6e1f-4b28-a9d4-81f3c6e2b750", "1c9e6679-7425-40de-944b-e07fc1f90ae7", "e2a90d47-58bb-4f16-8c03-5d7e1b94f6a2", "4b8d2f60-a1c7-49e5-9f38-06ce7ad1532b"
 	wraps := func(n int) func(m mill, tr *Trace) string { // a step for each of the first calls of wrap
 		return func(m mill, tr *Trace) string {
 			var l []string
@@ -483,12 +484,18 @@ func TestPathAgainst(t *testing.T) {
 		_, tr := record(u1+" left=2", "-new", "1")
 		count := fmt.Sprintf(`{"story":[{"title":"Two are counted","text":"It is so.","show":[{"call":%d,"from":15,"to":15}]},`, m.call(tr, "stall.Count", "2", 0))
 		put1(m.dir, "docs/s/mix.json", strings.Replace(wraps(2)(m, tr), `{"story":[`, count, 1))
-		record(u1 + " left=2")
-		record(u3+" left=2", "-new", "1")
-		said := refit(m)
-		has(t, said, "2 calls differ only in times or IDs, 1 is as it was", ". Only times or IDs differ")
-		if strings.Contains(said, "DECIDE") {
-			t.Error(said)
+		_, old := record(u1 + " left=2")
+		said, now := record(u3+" left=2", "-new", "1")
+		has(t, said, "1 call of the story has other times or random IDs than before, and nothing else differs")
+		if m.aside() != 0 || m.state().State != stopReady {
+			t.Error("nothing is left to look at:", said)
+		}
+		in, out := &notesDraft{}, strings.Builder{}
+		must(json.Unmarshal([]byte(m.read("mix.json")), in))
+		in.refit(old, now, func(f string, a ...any) { fmt.Fprintf(&out, f+"\n", a...) })
+		has(t, out.String(), "2 calls differ only in times or IDs, 1 is as it was", ". Only times or IDs differ")
+		if strings.Contains(out.String(), "DECIDE") {
+			t.Error(out.String())
 		}
 	})
 	t.Run("a number", func(t *testing.T) {
@@ -510,7 +517,83 @@ func TestPathAgainst(t *testing.T) {
 		put1(m.dir, "docs/s/mix.json", wraps(2)(m, tr))
 		record(u1 + " " + u1)
 		record(u3+" "+u4, "-new", "1")
-		has(t, refit(m), "2 calls are for you to DECIDE", "and not in the other calls that have it")
+		has(t, refit(m), "2 calls are for you to DECIDE", "has the same caller and the same arguments, too, but for times and IDs")
+	})
+	t.Run("one of two with IDs", func(t *testing.T) { // the first one served can be somebody else
+		m, record := start(t, tea)
+		_, tr := record(u1+" tea "+u3, "-new", "1")
+		put1(m.dir, "docs/s/mix.json", wraps(1)(m, tr))
+		record(u1 + " tea " + u3)
+		said, _ := record(u4+" tea "+u5, "-new", "1")
+		has(t, said, "LOOK: ")
+		has(t, refit(m), "1 call is for you to DECIDE", "DECIDE: call 3 has the same caller")
+	})
+	t.Run("redacted", func(t *testing.T) {
+		m, record := start(t, tea)
+		record("tea cake")
+		put1(m.dir, "docs/path.json", strings.Replace(stallFiles["docs/path.json"], `"notes"`, `"redact":"^item","notes"`, 1))
+		said, _ := record("tea cake") // what it showed before is gone
+		has(t, said, "LOOK: ", "so nobody can compare all of it")
+		if x := m.state(); x.State != stopLook || m.aside() != 0 {
+			t.Error(x.State, x.Say)
+		}
+		record("tea cake", "-looked", "1")
+		if x := m.state(); x.State != stopReady {
+			t.Error(x.State, x.Say)
+		}
+		said, _ = record("cake tea", "-new", "1")
+		has(t, said, "LOOK: ", "its arguments are redacted, so nobody can compare them")
+		has(t, refit(m), "1 call is for you to DECIDE", "DECIDE: its arguments are redacted")
+	})
+	t.Run("looked", func(t *testing.T) { // it's said until somebody has looked, and that doesn't get stuck
+		m, record := start(t, tea)
+		look := func(when string) {
+			t.Helper()
+			if x := m.state(); x.State != stopLook || x.good() || !x.told() || !strings.Contains(x.Say[0], "codetrace path record -looked 1 ") || m.aside() != 1 {
+				t.Errorf("%s: %s %v, %d set aside", when, x.State, x.Say, m.aside())
+			}
+		}
+		ready := func(when string) {
+			t.Helper()
+			if x := m.state(); x.State != stopReady || m.aside() != 0 {
+				t.Errorf("%s: %s %v, %d set aside", when, x.State, x.Say, m.aside())
+			}
+		}
+		record("tea cake")
+		put1(m.dir, "a.go", stallFiles["a.go"]+"\nvar till int\n")
+		record("cake tea")
+		look("the code changed")
+		has(t, printed(t, func() { must1(must1(loadPath(m.file)).report()).print() }), "LOOK: IT CAN BE ABOUT OTHER CALLS")
+		said, _ := record("cake tea")
+		has(t, said, "LOOK: ")
+		look("again")
+		record("cake tea", "-new", "1")
+		look("a new one is like the last, and that one was in doubt")
+		put1(m.dir, "a.go", stallFiles["a.go"]+"\nvar till, bell int\n")
+		record("cake tea")
+		look("the code changed again")
+		record("tea cake", "-new", "1")
+		ready("it's the call of before again")
+		record("cake tea", "-new", "1")
+		look("and another one")
+		said, _ = record("cake tea", "-looked", "1")
+		has(t, said, "its story counts as written for the recording of")
+		ready("somebody looked")
+		record("cake tea")
+		ready("and that stays")
+		if said = printed(t, func() {
+			if recordPath([]string{"-looked", "1", m.file}) != 1 {
+				t.Error("there was nothing to look at")
+			}
+		}); !strings.Contains(said, "there is nothing to look at") {
+			t.Error(said)
+		}
+		_, tr := record("tea cake", "-new", "1")
+		look("once more")
+		put1(m.dir, "docs/s/mix.json", step("The cake is wrapped", m.call(tr, "stall.wrap", `"cake"`, 0), 11, ""))
+		has(t, printed(t, func() { recordPath([]string{"-looked", "1", m.file}) }), "has another story than the recording")
+		record("tea cake")
+		ready("it was written anew")
 	})
 	t.Run("stale", func(t *testing.T) {
 		m, record := start(t, tea)
@@ -575,7 +658,8 @@ func TestSameButIDs(t *testing.T) {
 }
 
 func TestHowMuchApart(t *testing.T) {
-	m := &matcher{drawn: map[idPair]bool{{"736482915", "581937264"}: true}}
+	m := newMatcher(&Trace{}, &Trace{})
+	m.drawn = map[idPair]bool{{"736482915", "581937264"}: true}
 	for _, c := range []struct {
 		a, b string
 		how  int
@@ -594,9 +678,26 @@ func TestHowMuchApart(t *testing.T) {
 
 // What is shown of two long values is what makes it doubtful, not the first ID.
 func TestTelling(t *testing.T) {
-	m := &matcher{}
+	m := newMatcher(&Trace{}, &Trace{})
 	p, q := m.telling("{id: 1c9e6679-7425-40de-944b-e07fc1f90ae7, left: 2}", "{id: e2a90d47-58bb-4f16-8c03-5d7e1b94f6a2, left: 1}")
 	if !strings.HasSuffix(p, "left: 2}") || !strings.HasSuffix(q, "left: 1}") || strings.Contains(q, "e2a90d47") {
 		t.Error(p, q)
+	}
+}
+
+// An ID that the other recording has, too, or its code, is that of something else.
+func TestMayBe(t *testing.T) {
+	const u, v = "1c9e6679-7425-40de-944b-e07fc1f90ae7", "e2a90d47-58bb-4f16-8c03-5d7e1b94f6a2"
+	one := func(in, code string) *Trace {
+		return &Trace{Fns: []Fn{{Name: "give", File: "a.go", Line: 1, End: 1}}, Nodes: []Node{{Up: -1, In: []string{strconv.Quote(in)}}}, Files: map[string]string{"a.go": code}}
+	}
+	for _, c := range []struct {
+		old, now *Trace
+		may      bool
+	}{{one(u, ""), one(v, ""), true}, {one(u, ""), one(v, "id := "+u), false}, {one(u, "id := "+v), one(v, ""), false}} {
+		m := newMatcher(c.old, c.now)
+		if how := m.closeArgs(0, 0); (how == apartIDs) != c.may {
+			t.Error(how, c.may)
+		}
 	}
 }

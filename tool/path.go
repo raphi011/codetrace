@@ -54,11 +54,12 @@ type Stop struct {
 	Why     string `json:"why"`              // why it is here
 }
 
-// The states of a stop. Only the first three have a story that can be read.
+// The states of a stop. Only the first four have a story that can be read.
 const (
 	stopReady  = "ready"
 	stopStale  = "stale"  // the code has changed since
 	stopDoubt  = "doubt"  // it hasn't, but a later run showed something else, see Against
+	stopLook   = "look"   // it can be about other calls than its author meant, see Look
 	stopUntold = "untold" // it's recorded and has no story
 	stopWrong  = "wrong"  // the recording doesn't show what the story says
 	stopNone   = "none"   // not recorded
@@ -116,7 +117,7 @@ type PathPart struct {
 }
 
 func (s StopReport) told() bool {
-	return s.State == stopReady || s.State == stopStale || s.State == stopDoubt
+	return s.State == stopReady || s.State == stopStale || s.State == stopDoubt || s.State == stopLook
 }
 func (s StopReport) good() bool { return s.State == stopReady && !s.behind }
 
@@ -256,6 +257,21 @@ func sayings(steps []Step) string {
 	return jsonText(c)
 }
 
+// writtenAnew tells whether somebody has changed a story: its words, what it shows, or what its evidence is about.
+func writtenAnew(a, b []Step) bool {
+	about := func(l []Step) (out [][]string) {
+		for _, s := range l {
+			var evs []string
+			for _, e := range s.Evidence {
+				evs = append(evs, fmt.Sprint(e.Call, e.Name, e.Check, e.Line, e.In))
+			}
+			out = append(out, evs)
+		}
+		return
+	}
+	return sayings(a) != sayings(b) || !slices.EqualFunc(about(a), about(b), slices.Equal[[]string])
+}
+
 // openForPath is the index, or without one what the code says on its own, which is then all unknown.
 func openForPath(dir string) (*Index, bool, error) {
 	ix, err := openIndex(dir)
@@ -280,6 +296,7 @@ type facts struct {
 	err   error
 
 	against *Against
+	look    *Look
 }
 
 var factsKnown = struct {
@@ -311,7 +328,7 @@ func (ix *Index) facts(i int) (f facts) {
 		f.err = err
 		return f
 	}
-	f.steps, f.against = t.Notes.Story, t.Against
+	f.steps, f.against, f.look = t.Notes.Story, t.Against, t.Look
 	for k := range f.steps { // annotate checked it, but whoever can write the file can change it
 		s := f.steps[k]
 		s.Evidence, s.Show = slices.Clone(s.Evidence), slices.Clone(s.Show)
@@ -444,6 +461,12 @@ func orNone(l []string) []string {
 	return l
 }
 
+// lookAt is how the author ends the doubt about the calls of a stop.
+func (p *Path) lookAt(s Stop) string {
+	n := slices.IndexFunc(p.Stops, func(o Stop) bool { return o.Run == s.Run && o.Pkg == s.Pkg }) + 1
+	return fmt.Sprintf("Read each step. If it's right as it is: codetrace path record -looked %d %s. Else correct %s and record the path", n, inShell(p.file), cmp.Or(oneLine(s.Notes), "it"))
+}
+
 func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 	x = StopReport{Key: sumOf([]byte(s.Pkg + "\n" + s.Run))[:8], Title: cmp.Or(s.Title, s.Run), Teaches: s.Teaches, Before: s.Before, Why: s.Why, Say: []string{}, Steps: []string{}, Pkgs: []string{}, NewPkgs: []string{}, recording: -1,
 		Test: oneLine(strings.TrimSpace(s.Pkg + " " + s.Run))}
@@ -521,6 +544,12 @@ func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 			x.State = stopDoubt
 		}
 		x.Say = append([]string{oneLine(f.against.says())}, x.Say...)
+	}
+	if x.told() && f.look != nil {
+		if x.State == stopReady {
+			x.State = stopLook
+		}
+		x.Say = append([]string{oneLine(f.look.says() + ". " + p.lookAt(s))}, x.Say...)
 	}
 	for _, s := range r.Age.Says {
 		say(x.State, "%s", s)

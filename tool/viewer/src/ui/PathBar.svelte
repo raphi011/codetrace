@@ -6,7 +6,7 @@
   // Which stop of a path this story is, and the way to the others.
   const s = path.stops[path.at], before = path.beside(-1), after = path.beside(1);
   const step = 'grid size-7 shrink-0 place-items-center rounded-md text-mut hover:bg-raised hover:text-ink aria-disabled:cursor-default aria-disabled:opacity-35 aria-disabled:hover:bg-transparent';
-  const note = $derived(s.state === 'stale' ? (viewer.small ? 'Out of date' : 'The code has changed since this was recorded') : s.state === 'doubt' ? (viewer.small ? 'In doubt' : 'A later run doesn’t bear out this story') : '');
+  const note = $derived(s.state === 'stale' ? (viewer.small ? 'Out of date' : 'The code has changed since this was recorded') : s.state === 'doubt' ? (viewer.small ? 'In doubt' : 'A later run doesn’t bear out this story') : s.state === 'look' ? (viewer.small ? 'In doubt' : 'This story can be about other calls than its author meant') : '');
   $effect(() => path.follow());
   function key(e: KeyboardEvent) {
     if ((e.key !== '[' && e.key !== ']') || e.defaultPrevented || viewer.palette || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element | null)?.closest?.('input,select,textarea,[role=dialog]:not([data-enlarged]),[role=menu]')) return;

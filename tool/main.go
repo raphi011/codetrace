@@ -140,6 +140,7 @@ type Trace struct {
 	Why     string              `json:"why,omitempty"`     // what a failed test said
 	Made    *MadeWith           `json:"made,omitempty"`    // nil if it's from before that was written down
 	Against *Against            `json:"against,omitempty"` // a later run that doesn't bear out its story
+	Look    *Look               `json:"look,omitempty"`    // its story was written for another recording, and nobody has said yet that it's about the same calls
 
 	quiet  map[int]int   // how often segments ran in calls that aren't recorded, or -1 where that isn't known
 	odd    []string      // what contradicts itself in it

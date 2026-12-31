@@ -101,8 +101,12 @@ func (p *Path) refit(ix *Index, s Stop, x StopReport, from, out string) error {
 		}
 		return fmt.Errorf("the recording that %s was written for isn't here, so there is nothing to compare with. %sIf you have that recording: -from FILE. Else read the new one with codetrace outline", s.Notes, why)
 	}
-	if holds && (old == nil || old.otherCalls(now, b) == nil) {
-		return errHolds
+	if holds {
+		if old == nil {
+			return errHolds
+		} else if d := old.otherCalls(now, b); d.other == nil && d.hidden == nil {
+			return errHolds
+		}
 	}
 	if out == "" {
 		out = filepath.Join(filepath.Dir(p.file), filepath.FromSlash(strings.TrimSuffix(s.Notes, ".json")+".draft.json"))
@@ -130,6 +134,9 @@ func (p *Path) refit(ix *Index, s Stop, x StopReport, from, out string) error {
 		fmt.Printf(". Of %s only you can tell whether it's the one that the story means, see DECIDE", count(unsure, "call", "calls"))
 	}
 	fmt.Printf(". These are proposals: read each step beside the new recording, correct it, and put it in place of %s. Then: codetrace path record %s\n", s.Notes, inShell(p.file))
+	if now.Look != nil {
+		fmt.Printf("    %s\n", p.lookAt(s))
+	}
 	return nil
 }
 
@@ -274,7 +281,7 @@ func (in *notesDraft) refit(old, now *Trace, say func(string, ...any)) (open, un
 				case levelDecide, levelLength:
 					say("  call %d -> %d, DECIDE: see above", n, m.found[n].now)
 				case levelIDs:
-					say("  %s. Only times or IDs differ", t.head)
+					say("  %s. Only times or IDs differ%s", t.head, map[bool]string{true: ", as far as its arguments were recorded: they are cut"}[t.cut])
 				default:
 					t.say("", say)
 				}
@@ -354,6 +361,8 @@ type side struct {
 	kid  [][]int
 	nth  []string // which of how many alike a call is that the same call made, or empty where no code decides that
 	has  map[int]*traits
+
+	texts map[string]bool // see holds
 }
 
 // traits are what a call can be told by.
@@ -365,7 +374,7 @@ type traits struct {
 }
 
 func newSide(t *Trace) *side {
-	s := &side{Trace: t, nth: make([]string, len(t.Nodes)), has: map[int]*traits{}}
+	s := &side{Trace: t, nth: make([]string, len(t.Nodes)), has: map[int]*traits{}, texts: map[string]bool{}}
 	s.kid, _ = t.callTree()
 	s.key = keys(len(t.Fns), func(i int) (string, string, int) {
 		return t.Fns[i].File, strings.TrimPrefix(t.Fns[i].Pkg+"."+t.Fns[i].Name, "."), t.Fns[i].Line
@@ -791,6 +800,7 @@ type proposed struct {
 	head    string
 	differs []string
 	why     string
+	cut     bool // the recorder left out something of its arguments, so only the rest was compared
 }
 
 // judge compares each call that the notes name with the one that is proposed for it.
@@ -810,7 +820,7 @@ func (m *matcher) judge() map[int]*proposed {
 		x, y := m.old.of(a), m.now.of(m.found[a].now)
 		for _, l := range [][2][]string{{x.args, y.args}, {x.results, y.results}} {
 			for i := range min(len(l[0]), len(l[1])) {
-				ids, ok := sameButIDs(l[0][i], l[1][i], m.drawn)
+				ids, ok := sameButIDs(l[0][i], l[1][i], m.mayBe)
 				for _, p := range ids {
 					if ok && !seen[p] {
 						seen[p] = true
@@ -848,7 +858,7 @@ func (m *matcher) tell(a int) *proposed {
 	no, above, same := m.where(a, f.now)
 	where := no != nil
 	got, gave := gives(m.old.Trace, m.now.Trace, a, f.now, m.telling)
-	args, results := above != nil || got != nil, m.closeAll(x.results, y.results)
+	results := m.closeAll(x.results, y.results)
 	same = min(same, m.closeArgs(a, f.now))
 	no = append(append(append(no, above...), got...), gave...)
 	var l []string
@@ -868,24 +878,33 @@ func (m *matcher) tell(a int) *proposed {
 	if m.old.text(a) != m.now.text(f.now) {
 		no = append(no, "the code of the function has changed")
 	}
+	t.cut = m.old.short(a) || m.now.short(f.now)
+	twin := m.twin(a, f.now)
+	if twin >= 0 {
+		if s := m.ranApart(a, f.now, twin); s != "" {
+			no = append(no, s)
+		}
+	}
 	t.differs = no
 	const other = ", so this can be another call than the story means"
 	switch {
 	case where:
 		t.why = "its caller or its place isn't the same" + other
-	case args && same == apartMore:
+	case same == apartMore:
 		t.why = "the arguments differ in more than times and IDs" + other
-	case gave != nil && results == apartMore:
+	case results == apartMore:
 		t.why = "the result differs in more than times and IDs" + other
+	case min(same, results) == apartHidden:
+		t.why = m.hidden(a, f.now)
 	case l != nil:
 		t.why = "not the same lines ran" + other
-	case m.twin(a, f.now):
-		t.why = "another call has the same caller and the same arguments, but for times and IDs, and nothing tells which of them this one was"
-	case args && same == apartLengths || gave != nil && results == apartLengths:
+	case twin >= 0:
+		t.why = fmt.Sprintf("call %d has the same caller and the same arguments, too, but for times and IDs, and nothing tells which of them this one was", twin)
+	case min(same, results) == apartLengths:
 		t.level = levelLength
 		t.why = "but for times and IDs, only the length of bytes that the recording doesn't hold differs, so nobody knows whether they are others"
 		return t
-	case args || gave != nil:
+	case above != nil || got != nil || gave != nil:
 		t.level = levelIDs
 		return t
 	default:
@@ -893,6 +912,46 @@ func (m *matcher) tell(a int) *proposed {
 	}
 	t.level = levelDecide
 	return t
+}
+
+// hidden says what of two calls nobody can compare, as it's redacted.
+func (m *matcher) hidden(a, b int) string {
+	x, y := m.old.way(a), m.now.way(b)
+	for k := 1; k <= min(len(x), len(y)); k++ {
+		if i := x[len(x)-k]; m.closeArgs(i, y[len(y)-k]) != apartHidden {
+			continue
+		} else if k == 1 {
+			return "its arguments are redacted, so nobody can compare them"
+		} else {
+			return "the arguments of " + m.old.Trace.name(i) + ", which it ran in, are redacted, so nobody can compare them"
+		}
+	}
+	if m.closeAll(m.old.of(a).results, m.now.of(b).results) == apartHidden {
+		return "its result is redacted, so nobody can compare it"
+	}
+	return ""
+}
+
+// sameNumbers takes for each call of some notes the one with its number, where that is one of the same function.
+func (m *matcher) sameNumbers(ps []*passage) {
+	for _, p := range ps {
+		for _, c := range p.calls {
+			n := *c
+			if n < 0 || n >= len(m.old.Nodes) || n >= len(m.now.Nodes) || m.found[n] != nil || m.old.name[m.old.Nodes[n].Fn] != m.now.name[m.now.Nodes[n].Fn] {
+				continue
+			}
+			m.want(n)
+			m.found[n] = &refound{now: n}
+			for _, i := range m.candidates(n) {
+				m.may[n] = append(m.may[n], &choice{i: i})
+			}
+		}
+	}
+}
+
+// short tells whether the recorder cut something of what a call got.
+func (s *side) short(i int) bool {
+	return slices.ContainsFunc(s.of(i).args, func(v string) bool { return strings.Contains(v, "…") })
 }
 
 func (t *proposed) say(where string, say func(string, ...any)) {
@@ -979,10 +1038,26 @@ func (m *matcher) draws() map[idPair]bool {
 	return out
 }
 
-// holds tells whether a text is in what any call got or gave.
+// mayBe tells whether an ID can be another one in each run. One that is anywhere in the other recording, or in its code, can't: then
+// it's the ID of something else.
+func (m *matcher) mayBe(d idPair) bool {
+	return (!d.short() || m.drawn[d]) && !m.now.holds(d.old) && !m.old.holds(d.now)
+}
+
+// holds tells whether a text is anywhere in a recording: in a value, or in the code.
 func (s *side) holds(text string) bool {
-	in := func(v string) bool { return strings.Contains(v, text) }
-	return slices.ContainsFunc(s.Trace.Nodes, func(n Node) bool { return slices.ContainsFunc(n.In, in) || slices.ContainsFunc(n.Out, in) })
+	is, ok := s.texts[text]
+	if !ok {
+		in := func(v string) bool { return strings.Contains(v, text) }
+		is = slices.ContainsFunc(s.Trace.Nodes, func(n Node) bool {
+			return in(n.Threw) || slices.ContainsFunc(n.In, in) || slices.ContainsFunc(n.Out, in) || slices.ContainsFunc(n.Post, in) || slices.ContainsFunc(n.Vals, func(v Val) bool { return slices.ContainsFunc(v.V, in) })
+		})
+		for _, code := range s.Trace.Files {
+			is = is || in(code)
+		}
+		s.texts[text] = is
+	}
+	return is
 }
 
 // looksRandom is false for a word such as a name with a number at its end.
@@ -1002,8 +1077,8 @@ func looksRandom(s string) bool {
 
 // sameButIDs tells whether two values are the same but for times and random IDs, and which ID became which. Where it's in doubt it says
 // no: IDs that differ in a few characters only are counted up, as in a test that makes its own, and then another one is another thing.
-// drawn holds the plain numbers that were shown to be others in each run.
-func sameButIDs(a, b string, drawn map[idPair]bool) (ids []idPair, same bool) {
+// may tells whether an ID or a time can have become another one. Without it these only have to look so.
+func sameButIDs(a, b string, may func(idPair) bool) (ids []idPair, same bool) {
 	x, y := idForm.FindAllStringIndex(a, -1), idForm.FindAllStringIndex(b, -1)
 	if len(x) != len(y) {
 		return nil, a == b
@@ -1019,13 +1094,14 @@ func sameButIDs(a, b string, drawn map[idPair]bool) (ids []idPair, same bool) {
 		if time != strings.Contains(w, ":") || address != strings.HasPrefix(w, "0x") || strings.Count(v, "-") != strings.Count(w, "-") && !time {
 			return nil, false
 		}
-		if time || address {
+		if address {
 			continue
 		}
-		if v != w {
-			if d := (idPair{v, w}); !d.likeRandom() || d.short() && !drawn[d] {
-				return nil, false
-			}
+		if d := (idPair{v, w}); v != w && (!time && !d.likeRandom() || may == nil && d.short() || may != nil && !may(d)) {
+			return nil, false
+		}
+		if time {
+			continue
 		}
 		ids = append(ids, idPair{v, w})
 	}
@@ -1035,6 +1111,7 @@ func sameButIDs(a, b string, drawn map[idPair]bool) (ids []idPair, same bool) {
 // How much two lists of values differ, the most first.
 const (
 	apartMore    = iota
+	apartHidden  // that isn't known: something in them is redacted
 	apartLengths // in the length of bytes that the recording doesn't hold, and in times and IDs
 	apartIDs     // in times and random IDs only, or not at all
 )
@@ -1061,7 +1138,7 @@ func (m *matcher) telling(p, q string) (string, string) {
 		i := -1
 		return idForm.ReplaceAllStringFunc(s, func(v string) string {
 			if i++; x[i] != y[i] {
-				if _, same := sameButIDs(x[i], y[i], m.drawn); same {
+				if _, same := sameButIDs(x[i], y[i], m.mayBe); same {
 					return "ID"
 				}
 			}
@@ -1071,6 +1148,9 @@ func (m *matcher) telling(p, q string) (string, string) {
 	return apartAt(put(p), put(q))
 }
 
+// hiddenApart tells whether not the same is redacted in two values. Then what one of them shows isn't to be told.
+func hiddenApart(a, b string) bool { return strings.Count(a, redacted) != strings.Count(b, redacted) }
+
 func (m *matcher) closeAll(a, b []string) int {
 	how := apartIDs
 	if len(a) != len(b) {
@@ -1078,16 +1158,20 @@ func (m *matcher) closeAll(a, b []string) int {
 	}
 	for i, p := range a {
 		q := b[i]
-		if strings.Contains(p, redacted) || strings.Contains(q, redacted) {
+		hidden := strings.Contains(p, redacted) || strings.Contains(q, redacted)
+		if _, same := sameButIDs(p, q, m.mayBe); same && !hidden {
+			continue
+		} else if same || hiddenApart(p, q) {
+			how = min(how, apartHidden)
 			continue
 		}
-		if _, same := sameButIDs(p, q, m.drawn); same {
-			continue
-		}
-		if _, same := sameButIDs(lengthOf.ReplaceAllString(p, "("), lengthOf.ReplaceAllString(q, "("), m.drawn); !same {
+		if _, same := sameButIDs(lengthOf.ReplaceAllString(p, "("), lengthOf.ReplaceAllString(q, "("), m.mayBe); !same {
 			return apartMore
 		}
-		how = apartLengths
+		how = min(how, apartLengths)
+		if hidden {
+			how = apartHidden
+		}
 	}
 	return how
 }
@@ -1134,8 +1218,9 @@ func (m *matcher) where(a, b int) (no, args []string, same int) {
 		}
 		if k > 1 {
 			if got, _ := gives(m.old.Trace, m.now.Trace, i, j, m.telling); got != nil {
-				args, same = append(args, who+"got other arguments: "+strings.Join(got, ", ")), min(same, m.closeArgs(i, j))
+				args = append(args, who+"got other arguments: "+strings.Join(got, ", "))
 			}
+			same = min(same, m.closeArgs(i, j))
 		}
 	}
 	return
@@ -1155,17 +1240,108 @@ func ordinal(nth string) string {
 	return n + end + " of " + of
 }
 
-// twin tells whether nothing but what a call did sets it apart from another one: its order isn't known, and its arguments
-// are the same but for times and IDs.
-func (m *matcher) twin(a, b int) bool {
-	unknown := slices.ContainsFunc(m.now.way(b), func(i int) bool { return m.now.nth[i] == "" }) || slices.ContainsFunc(m.old.way(a), func(i int) bool { return m.old.nth[i] == "" })
-	return unknown && slices.ContainsFunc(m.may[a], func(c *choice) bool {
-		if c.i == b || m.closeAll(m.now.of(c.i).args, m.now.of(b).args) != apartIDs {
-			return false
+// twin finds another call that nothing sets apart from the one that is proposed: the same functions called it, and what it and these got
+// is the same but for times and IDs. That it's the first or the second of them doesn't tell: they can have changed places.
+func (m *matcher) twin(a, b int) int {
+	x, y := m.old.way(a), m.now.way(b)
+	for _, c := range m.may[a] {
+		z := m.now.way(c.i)
+		if c.i == b || !slices.EqualFunc(z, y, func(i, j int) bool { return m.now.Nodes[i].Fn == m.now.Nodes[j].Fn }) {
+			continue
 		}
-		x, y := m.now.way(c.i), m.now.way(b)
-		return slices.EqualFunc(x, y, func(i, j int) bool { return m.now.Nodes[i].Fn == m.now.Nodes[j].Fn })
-	})
+		apart := false
+		for k := 0; k < len(y) && !apart; k++ {
+			var was []string
+			if len(x) == len(y) {
+				was = m.old.of(x[k]).args
+			}
+			apart = y[k] != z[k] && setApart(was, m.now.of(y[k]).args, m.now.of(z[k]).args)
+		}
+		if !apart {
+			return c.i
+		}
+	}
+	return -1
+}
+
+// setApart tells whether what one call got is what the old one got, and another one got something else.
+func setApart(was, is, other []string) bool {
+	if len(is) != len(other) {
+		return true
+	}
+	for i, v := range is {
+		w := other[i]
+		if v == w {
+			continue
+		}
+		ids, same := sameButIDs(v, w, func(idPair) bool { return true })
+		if !same {
+			return true
+		}
+		if i >= len(was) {
+			continue
+		}
+		had := idForm.FindAllString(was[i], -1)
+		for k, d := range ids {
+			if len(had) == len(ids) && had[k] == d.now && d.old != d.now {
+				return false // the other one has it
+			}
+			if len(had) == len(ids) && had[k] == d.old && d.old != d.now {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ranApart compares what ran with a call and what ran with the one that is proposed for it: what the same call made, and what ran below
+// that one of these which leads to it and not to the twin.
+func (m *matcher) ranApart(a, b, twin int) string {
+	x, y, z := m.old.way(a), m.now.way(b), m.now.way(twin)
+	if len(x) != len(y) {
+		return ""
+	}
+	k := 0
+	for y[k] == z[k] {
+		k++
+	}
+	left := 0
+	var differ func(i, j int, deep bool) string
+	differ = func(i, j int, deep bool) string {
+		p, q := m.old.kid[i], m.now.kid[j]
+		for n := range max(len(p), len(q)) {
+			if left--; left < 0 {
+				return ""
+			}
+			is := func(s *side, l []int) string {
+				if n >= len(l) {
+					return "nothing"
+				}
+				return s.some(l[n : n+1])
+			}
+			if n < len(p) && n < len(q) && p[n] == a && q[n] == b {
+				if s := differ(a, b, deep); s != "" {
+					return s
+				}
+				continue // of the call itself, all is said
+			}
+			if n >= len(p) || n >= len(q) || m.old.name[m.old.Nodes[p[n]].Fn] != m.now.name[m.now.Nodes[q[n]].Fn] || m.closeArgs(p[n], q[n]) < apartLengths {
+				return fmt.Sprintf("%s ran with it, now %s", is(m.old, p), is(m.now, q))
+			}
+			if deep {
+				if s := differ(p[n], q[n], true); s != "" {
+					return s
+				}
+			}
+		}
+		return ""
+	}
+	left = 2000
+	if s := differ(x[k], y[k], true); s != "" || k == 0 {
+		return s
+	}
+	left = 2000
+	return differ(x[k-1], y[k-1], false)
 }
 
 // callDiffers is what a call got and gave that another one of the same function didn't.
@@ -1178,7 +1354,7 @@ func gives(old, now *Trace, a, b int, at func(p, q string) (string, string)) (go
 	x, y := old.Nodes[a], now.Nodes[b]
 	params := now.Fns[y.Fn].Params
 	differs := func(p, q string) bool {
-		return p != q && !strings.Contains(p, redacted) && !strings.Contains(q, redacted)
+		return p != q && !hiddenApart(p, q)
 	}
 	for i := range max(len(x.In), len(y.In)) {
 		p, q := "nothing", "nothing"

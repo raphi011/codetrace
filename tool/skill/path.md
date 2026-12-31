@@ -49,7 +49,7 @@ In a test with goroutines, threads or tasks a call has another number in each re
 
 When the code changed, or you want the new recording all the same (`path record -new STOP path.json`), the old one is set aside and the story can be rejected. Then:
 
-1. `codetrace path refit docs/path.json STOP` compares both recordings and writes a draft beside the notes, `NAME.draft.json`. For each call it says which one it proposes and why, and what differs. It begins with those marked DECIDE: they can be another call, as the caller, the place, the lines that ran, or more than a time or a random ID in the arguments or the result differs. Read these first. Then come those where all that tells is the length of bytes that the recording doesn't hold. Where only times or random IDs differ it says no more than that. OPEN is one that it couldn't find, with those that it can be: its number is -1 in the draft, which no recording takes.
+1. `codetrace path refit docs/path.json STOP` compares both recordings and writes a draft beside the notes, `NAME.draft.json`. For each call it says which one it proposes and why, and what differs. It begins with those marked DECIDE: they can be another call, as the caller, the place, the lines that ran, or more than a time or a random ID in the arguments or the result differs, something is redacted, or another call got the same. Read these first. Then come those where all that tells is the length of bytes that the recording doesn't hold. Where only times or random IDs differ, and no other call got the same, it says no more than that. OPEN is one that it couldn't find, with those that it can be: its number is -1 in the draft, which no recording takes.
 2. Read each step beside the new recording, with `show`. A proposal is a guess by likeness: two calls can look alike and mean something else, and a text can be wrong about a call that is right.
 3. Put the corrected draft in place of the notes, delete it, and run `path record`, which checks it as any story. Don't commit the draft.
 
@@ -58,6 +58,8 @@ After a new `redact` or `skip` there is nothing to compare with, as the old reco
 **A number can mean another call in the next recording.** Only evidence of that call notices it, so give each call an argument or a result that no other has.
 
 **Don't cite what is another value in each run**, such as a time or a random ID: see [evidence.md](evidence.md).
+
+LOOK means that the story holds on the new recording by its numbers, but that these can be other calls than the author meant. `path check` says it until that's settled. Read each step of the story beside the recording. If a step is about another call, correct the notes, for which `path refit` proposes the numbers, and run `path record`. Only if all of it is right as it is: `codetrace path record -looked STOP docs/path.json`. Never do that unread.
 
 On another machine a story is checked by its numbers as they are in the file. If a concurrent test is rejected there, that can be all that is wrong. It needs a refit there, with the recording that the story was written for: `-from FILE`.
 

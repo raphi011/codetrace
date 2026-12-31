@@ -264,7 +264,10 @@ func (ix *Index) takeIn(k take) (i int, t *Trace, kept bool, err error) {
 			return was, old, true, nil
 		}
 		if own {
-			t.Notes = old.Notes
+			t.Notes, t.Look = old.Notes, old.Look
+			if l := old.otherCalls(t, k.story).hidden; l != nil {
+				fmt.Printf("The new recording has the story of the one before. Whether for the same calls isn't known: %s\n", oneLine(firstThree(l)))
+			}
 		}
 	}
 	i, err = ix.keepRecording(t, test, true)
@@ -339,8 +342,8 @@ func (t *Trace) against(now *Trace, notes []byte) *Against {
 	if a.Why = now.refuses(notes); a.Why != "" {
 		a.Broken = true
 	} else if t.refuses(notes) == "" { // else they were written anew, and not for this one
-		if l := t.otherCalls(now, notes); l != nil {
-			a.Why = "it holds by its numbers, but not for the same calls: " + firstThree(l)
+		if d := t.otherCalls(now, notes); d.other != nil { // what is redacted would speak against each new one
+			a.Why = "it holds by its numbers, but not for the same calls: " + firstThree(d.other)
 		}
 	}
 	if a.Why == "" && !a.Failed {
@@ -361,12 +364,37 @@ func (t *Trace) parallel() bool {
 	return slices.ContainsFunc(t.Nodes, func(n Node) bool { return n.Go || n.Bg || n.G != t.Nodes[0].G })
 }
 
+// Look is why a story that holds on its recording can be about other calls than its author meant. It stays until they say that it's right.
+type Look struct {
+	Date string `json:"date"` // of the recording that it was written for
+	Why  string `json:"why"`
+}
+
+func (l *Look) says() string {
+	return fmt.Sprintf("the story was written for a recording of %s. It holds on this one by its numbers, but nobody knows whether for the same calls: %s", l.Date, l.Why)
+}
+
+// callsApart is what otherCalls found.
+type callsApart struct {
+	other  []string // what isn't the same
+	hidden []string // what nobody can compare
+	ids    bool     // all that isn't the same are times and random IDs, and no other call can be meant
+}
+
+// asks tells whether somebody has to look.
+func (d callsApart) asks() []string {
+	if d.ids {
+		return d.hidden
+	}
+	return slices.Concat(d.other, d.hidden)
+}
+
 // otherCalls compares the calls that notes name with those of the same numbers in another recording: the function, what called it, what it
-// got and gave, and whether the lines that the notes name ran. What is redacted in one of them can't be compared.
-func (t *Trace) otherCalls(now *Trace, notes []byte) (out []string) {
+// got and gave, and whether the lines that the notes name ran. Of another call that got the same, what ran with it tells.
+func (t *Trace) otherCalls(now *Trace, notes []byte) (out callsApart) {
 	in := &notesDraft{}
 	if json.Unmarshal(notes, in) != nil {
-		return nil
+		return
 	}
 	lines := map[int][]int{}
 	ps := in.passages()
@@ -387,6 +415,10 @@ func (t *Trace) otherCalls(now *Trace, notes []byte) (out []string) {
 		}
 		return cmp.Or(strings.Join(l, ", by "), "nobody that is recorded")
 	}
+	m := newMatcher(t, now)
+	m.sameNumbers(ps)
+	levels := m.judge()
+	out.ids = true
 	seen := map[int]bool{}
 	for _, p := range ps {
 		for _, c := range p.calls {
@@ -397,7 +429,7 @@ func (t *Trace) otherCalls(now *Trace, notes []byte) (out []string) {
 			seen[n] = true
 			x, y := t.Nodes[n], now.Nodes[n]
 			if a, b := t.name(n), now.name(n); a != b || t.Fns[x.Fn].File != now.Fns[y.Fn].File {
-				out = append(out, fmt.Sprintf("call %d was %s, is %s", n, a, b))
+				out.other, out.ids = append(out.other, fmt.Sprintf("call %d was %s, is %s", n, a, b)), false
 				continue
 			}
 			no := callDiffers(t, now, n, n)
@@ -418,8 +450,18 @@ func (t *Trace) otherCalls(now *Trace, notes []byte) (out []string) {
 					}
 				}
 			}
+			if i := m.twin(n, n); no == nil && i >= 0 {
+				if s := m.ranApart(n, n, i); s != "" {
+					no = append(no, fmt.Sprintf("call %d got the same, and %s", i, s))
+					out.ids = false
+				}
+			}
+			if s := m.hidden(n, n); s != "" && len(m.may[n]) > 1 {
+				out.hidden = append(out.hidden, fmt.Sprintf("call %d, %s: %s", n, t.name(n), s))
+			}
 			if no != nil {
-				out = append(out, fmt.Sprintf("call %d, %s: %s", n, t.name(n), strings.Join(no, ", ")))
+				out.other = append(out.other, fmt.Sprintf("call %d, %s: %s", n, t.name(n), strings.Join(no, ", ")))
+				out.ids = out.ids && levels[n] != nil && levels[n].level >= levelIDs
 			}
 		}
 	}

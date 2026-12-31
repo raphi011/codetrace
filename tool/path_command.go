@@ -205,18 +205,45 @@ func pathRecord(args []string) {
 	}
 }
 
+// looked takes down that the author read a story that can be about other calls, and found it right.
+func (p *Path) looked(ix *Index, n int) error {
+	s := p.Stops[n-1]
+	x := p.stop(ix, s)
+	if x.recording < 0 || x.other || !x.told() || ix.facts(x.recording).look == nil {
+		return fmt.Errorf("%s: there is nothing to look at. codetrace path check %s says how it is", x.Test, inShell(p.file))
+	} else if x.behind {
+		return fmt.Errorf("%s: %s has another story than the recording, so record the path: codetrace path record %s", x.Test, oneLine(s.Notes), inShell(p.file))
+	}
+	t, err := ix.trace(x.recording)
+	if err != nil {
+		return err
+	}
+	at, err := ix.recording(x.recording)
+	if err != nil {
+		return err
+	}
+	t.Look = nil
+	t.save(at)
+	ix.forgetEarlier(ix.Recordings[x.recording].Test)
+	fmt.Printf("%2d. %s\n    its story counts as written for the recording of %s now\n", n, x.Test, t.Date)
+	return nil
+}
+
 // recordPath returns how many stops it couldn't do.
 func recordPath(args []string) (bad int) {
-	all, anew, lang := false, 0, ""
+	all, anew, looked, lang := false, 0, 0, ""
 	var k take
 	p := pathFile("path record", "records the stops that aren't recorded here or whose code has changed into the index, and adds their stories", args, func(fl *flag.FlagSet) {
 		fl.BoolVar(&all, "all", false, "record all of them again. While the code hasn't changed, a recording stays if its story doesn't hold on the new one")
 		fl.IntVar(&anew, "new", 0, "record the stop with this number again, and take the new recording whatever becomes of its story. codetrace path refit then helps to write that anew")
+		fl.IntVar(&looked, "looked", 0, "record nothing, and take down that you read the story of the stop with this number and it is about the right calls. For one that path check says LOOK of")
 		fl.StringVar(&lang, "lang", "", "language: "+builtin()+", or NAME for the program codetrace-lang-NAME (default: by the build file)")
 		fl.DurationVar(&k.timeout, "timeout", defaultLimit, "stop a test after this long, as for record")
 	})
 	if anew < 0 || anew > len(p.Stops) {
 		die("-new is the number of a stop, 1 to %d", len(p.Stops))
+	} else if looked < 0 || looked > len(p.Stops) || looked > 0 && (all || anew > 0) {
+		die("-looked is the number of a stop, 1 to %d, and goes without -all and -new", len(p.Stops))
 	}
 	dir, err := p.module()
 	must(err)
@@ -226,6 +253,13 @@ func recordPath(args []string) (bad int) {
 	fail := func(f string, a ...any) {
 		bad++
 		fmt.Printf("    "+f+"\n", a...)
+	}
+	if looked > 0 {
+		if err := p.looked(ix, looked); err != nil {
+			fmt.Printf("%2d. %v\n", looked, err)
+			return 1
+		}
+		return 0
 	}
 	for i, s := range p.Stops {
 		x := p.stop(ix, s)
@@ -240,8 +274,15 @@ func recordPath(args []string) (bad int) {
 			continue
 		}
 		var was *Trace
+		var told []Step // the story that the recording had
 		if x.recording >= 0 {
-			was, _ = ix.trace(x.recording)
+			if was, _ = ix.trace(x.recording); was != nil {
+				told = slices.Clone(was.Notes.Story)
+			}
+		}
+		var look *Look
+		if was != nil {
+			look = was.Look
 		}
 		if b == nil && was != nil && len(was.Notes.Story) > 0 { // it has only the recording, which a new one replaces
 			if s.Notes == "" {
@@ -268,6 +309,9 @@ func recordPath(args []string) (bad int) {
 				had := jsonText(was.Notes)
 				was.takeNotes(s.Notes, b, func(string, ...any) {})
 				if jsonText(was.Notes) != had {
+					if writtenAnew(told, was.Notes.Story) {
+						was.Look = nil
+					}
 					at, err := ix.recording(x.recording)
 					must(err)
 					was.save(at)
@@ -351,13 +395,41 @@ func recordPath(args []string) (bad int) {
 		default:
 			fmt.Printf("    %s added from %s\n", count(n, "note", "notes and steps"), s.Notes)
 		}
-		if no == 0 && old != nil && len(t.Notes.Story) > 0 {
-			if sayings(old.Notes.Story) != sayings(t.Notes.Story) || old.refuses(b) != "" { // somebody wrote it anew
-				ix.forgetEarlier(test)
-			} else if l := old.otherCalls(t, b); l == nil {
-				ix.forgetEarlier(test)
-			} else if fresh {
-				fmt.Printf("    LOOK: the story holds by its numbers, but not for the same calls as before: %s\n", oneLine(firstThree(l)))
+		if no > 0 || len(t.Notes.Story) == 0 {
+			continue
+		}
+		before, why := old, []string(nil)
+		if before == nil && hides {
+			before = was
+		}
+		switch {
+		case len(told) > 0 && writtenAnew(told, t.Notes.Story) || old != nil && (writtenAnew(old.Notes.Story, t.Notes.Story) || old.refuses(b) != ""):
+			look = nil // somebody wrote it anew, and for this one
+		case look != nil && old == nil && fresh: // what it said can be about the recording that is gone
+			look = &Look{Date: look.Date, Why: "that recording is gone, so nobody can compare them"}
+		case before != nil && len(before.Notes.Story) > 0:
+			d := before.otherCalls(t, b)
+			if why = d.asks(); why == nil && d.other != nil {
+				fmt.Printf("    %s other times or random IDs than before, and nothing else differs\n", count(len(d.other), "call of the story has", "calls of the story have"))
+			}
+			if look = nil; why != nil {
+				look = &Look{Date: before.Date, Why: firstThree(why)}
+				if hides { // the reason can have what is redacted now
+					look.Why = "that recording showed what redact or skip hides now, so nobody can compare all of it"
+				}
+			}
+		}
+		if look == nil {
+			ix.forgetEarlier(test)
+		}
+		if jsonText(look) != jsonText(t.Look) {
+			t.Look = look
+			t.save(at)
+		}
+		if look != nil {
+			bad++
+			fmt.Printf("    LOOK: %s\n    %s\n", oneLine(look.says()), p.lookAt(s))
+			if old != nil {
 				fmt.Printf("    The recording that it was written for is set aside: codetrace path refit %s %d compares both\n", inShell(p.file), i+1)
 			}
 		}
@@ -409,7 +481,7 @@ func (r *PathReport) print() bool {
 	good := len(r.Faults) == 0
 	fmt.Printf("%s: %s through %s\n", oneLine(r.Title), count(len(r.Stops), "stop", "stops"), oneLine(r.Project))
 	fmt.Println("What a title and the words of a stop say is the author's. This is what the recordings and the index say:")
-	words := map[string]string{stopReady: "the story holds", stopStale: "OUT OF DATE", stopDoubt: "A LATER RUN DOESN'T BEAR IT OUT", stopUntold: "NO STORY", stopWrong: "THE STORY DOESN'T HOLD", stopNone: "NOT RECORDED", stopLost: "NO SUCH TEST"}
+	words := map[string]string{stopReady: "the story holds", stopStale: "OUT OF DATE", stopDoubt: "A LATER RUN DOESN'T BEAR IT OUT", stopLook: "LOOK: IT CAN BE ABOUT OTHER CALLS", stopUntold: "NO STORY", stopWrong: "THE STORY DOESN'T HOLD", stopNone: "NOT RECORDED", stopLost: "NO SUCH TEST"}
 	for i, s := range r.Stops {
 		good = good && s.good()
 		fmt.Printf("%2d. %s\n    %s: %s", i+1, oneLine(s.Title), s.Test, words[s.State])
@@ -440,9 +512,13 @@ func (r *PathReport) print() bool {
 	for _, x := range slices.Concat(r.Notes, together(r.Faults)) {
 		fmt.Println(oneLine(x))
 	}
-	if slices.ContainsFunc(r.Stops, func(s StopReport) bool { return !s.good() && s.State != stopLost && s.State != stopDoubt }) {
+	if slices.ContainsFunc(r.Stops, func(s StopReport) bool {
+		return !s.good() && s.State != stopLost && s.State != stopDoubt && s.State != stopLook
+	}) {
 		first := ""
-		if !slices.ContainsFunc(r.Stops, func(s StopReport) bool { return !s.good() && s.State != stopLost && s.State != stopDoubt && !s.untold }) {
+		if !slices.ContainsFunc(r.Stops, func(s StopReport) bool {
+			return !s.good() && s.State != stopLost && s.State != stopDoubt && s.State != stopLook && !s.untold
+		}) {
 			first = "write the stories, then "
 		}
 		fmt.Println("to go on:", first+r.Do)

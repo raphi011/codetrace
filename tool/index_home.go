@@ -153,14 +153,18 @@ func (ix *Index) earlier(test string) (*Trace, error) {
 // setAside keeps a recording whose story is lost with the one that replaces it, but nothing that this one hides. An earlier one with what is
 // hidden now goes, too.
 func (ix *Index) setAside(home, test string, by Recording, told bool) error {
+	i := ix.before(test)
+	told = told && (i < 0 || ix.facts(i).look == nil)
 	if t, err := ix.earlier(test); told || err != nil || t != nil && by.hidesMore(t.digest()) {
 		ix.forgetEarlier(test)
 	}
-	i := ix.before(test)
 	if told || i < 0 {
 		return nil
 	}
 	old, f := ix.Recordings[i], ix.facts(i)
+	if f.look != nil { // its story was written for the one before that, which stays if it's here
+		return nil
+	}
 	if f.err != nil || len(f.steps) == 0 || f.fault != "" || by.hidesMore(old) {
 		return nil
 	}

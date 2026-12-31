@@ -7,7 +7,7 @@
 
   // The first page of a path: its stops with what each teaches. The words are the author's, and what recordings show stands apart from them.
   const d = path.data!, parts = d.parts ?? [], left = parts.filter((p) => !(p.told + p.ran)), some = parts.filter((p) => p.told + p.ran);
-  const n = path.open.length, needs = (state: string) => !['ready', 'lost', 'doubt'].includes(state), behind = path.stops.filter((s) => needs(s.state)).length, go = $derived(path.next);
+  const n = path.open.length, needs = (state: string) => !['ready', 'lost', 'doubt', 'look'].includes(state), behind = path.stops.filter((s) => needs(s.state)).length, go = $derived(path.next);
   // What all packages have in front, such as the module, is only in the way. The whole name is in the title.
   const base = parts.length > 1 ? parts.map((p) => p.pkg).reduce((a, b) => { let k = 0; while (k < a.length && a[k] === b[k]) k++; return a.slice(0, k); }).replace(/[^/.:]*$/, '') : '';
   const own = (p: string) => (p.startsWith(base) ? p.slice(base.length) : p), list = (l: string[]) => l.map(own).join(', ');
@@ -63,7 +63,7 @@
               <div class="mt-2 flex gap-2 text-[13px] leading-relaxed">
                 <TriangleAlert size={14} class="mt-1 shrink-0 text-warn" aria-hidden="true" />
                 <div class="min-w-0">
-                  {#if s.state === 'stale'}<p class="font-medium">The code has changed since this was recorded, so the story may be out of date.</p>{:else if s.state === 'doubt'}<p class="font-medium">A later run doesn’t bear out this story.</p>{:else if !s.href}<p class="font-medium">{s.state === 'none' ? 'It isn’t recorded on this machine, so there is no story to read.' : 'There is no story to read here.'}</p>{/if}
+                  {#if s.state === 'stale'}<p class="font-medium">The code has changed since this was recorded, so the story may be out of date.</p>{:else if s.state === 'doubt'}<p class="font-medium">A later run doesn’t bear out this story.</p>{:else if s.state === 'look'}<p class="font-medium">This story can be about other calls than its author meant.</p>{:else if !s.href}<p class="font-medium">{s.state === 'none' ? 'It isn’t recorded on this machine, so there is no story to read.' : 'There is no story to read here.'}</p>{/if}
                   {#each s.say ?? [] as x}<p class="text-mut wrap-anywhere">{x[0].toUpperCase() + x.slice(1)}.</p>{/each}
                   {#if needs(s.state) && behind === 1}<div class="mt-1.5"><Command text={d.do} /></div>{/if}
                 </div>
