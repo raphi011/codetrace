@@ -57,6 +57,7 @@ func setIn(m map[string]int, k string, n int) bool {
 	m[k] = n
 	return true
 }
+func seen(id, v int) bool     { return true }
 func one(i int) int           { return i }
 func does2(f func() any) any { return f() }
 func does(f func()) bool {
@@ -489,7 +490,7 @@ func (d *dice) or(t byte, e string) string {
 }
 
 func (d *dice) statement() {
-	k := d.IntN(98)
+	k := d.IntN(110)
 	if d.deep > 3 && k < 12 {
 		k = 20
 	}
@@ -984,9 +985,131 @@ func (d *dice) statement() {
 			d.block(1)
 			d.w("%s(0, 1)", x)
 		}
+	case 98, 99, 100, 101, 102, 103, 104, 105:
+		if d.deep < 4 {
+			d.head()
+		}
 	default:
 		d.probe(d.place())
 	}
+}
+
+// assigns is a statement for a head: to one or several places, which it returns too.
+func (d *dice) assigns() (s string, to []string) {
+	p, q := d.place(), d.place()
+	switch d.IntN(7) {
+	case 0:
+		return fmt.Sprintf("%s |= %s", p, d.e(1)), []string{p}
+	case 1:
+		return fmt.Sprintf("%s, %s = %s, %s", p, q, d.e(2), d.e(2)), []string{p, q}
+	case 2:
+		return fmt.Sprintf("%s, %s = %s, %s", p, q, q, p), []string{p, q}
+	case 3:
+		return fmt.Sprintf("%s, %s = both(%s, %s)", p, q, d.e(2), d.e(2)), []string{p, q}
+	case 4:
+		if v := d.of('p'); v != "" {
+			return fmt.Sprintf("%s = %s", v, d.ptr()), []string{v + "." + d.nm()}
+		}
+	}
+	return fmt.Sprintf("%s = %s", p, d.e(1)), []string{p}
+}
+
+// head is a statement whose head assigns to what is there already, with a condition that can change it.
+func (d *dice) head() {
+	s, to := d.assigns()
+	probe := func() {
+		if d.IntN(2) == 0 {
+			d.probe(d.one(to...))
+		}
+	}
+	asks := func(is string) string {
+		if !strings.Contains(to[0], "(") && d.IntN(2) == 0 {
+			*d.id++
+			is = fmt.Sprintf("seen(%d, %s) && %s", *d.id, to[0], is)
+		}
+		if d.IntN(2) == 0 {
+			return is + " && " + d.changes()
+		}
+		return is
+	}
+	label, leave := "", ""
+	if d.IntN(3) == 0 {
+		label = "L" + d.name()
+		leave = " " + label
+		label += ":\n"
+	}
+	n := d.name()
+	switch d.IntN(7) {
+	case 0, 1:
+		d.w("if %s; %s {", s, asks(fmt.Sprintf("cond(%d)", d.IntN(2))))
+		probe()
+		d.block(1)
+		if s, more := d.assigns(); d.IntN(2) == 0 {
+			d.w("} else if %s; %s {", s, asks(fmt.Sprintf("cond(%d)", d.IntN(2))))
+			to = append(to, more...)
+			probe()
+			d.block(1)
+		}
+		d.w("} else {")
+		probe()
+		d.block(1)
+		d.w("}")
+	case 2:
+		tag := d.one("", fmt.Sprintf("cond(%d)", d.IntN(2)), "true", d.changes())
+		d.w("%sswitch %s; %s {\ncase %s:", label, s, tag, asks(fmt.Sprintf("cond(%d)", d.IntN(2))))
+		probe()
+		if leave != "" {
+			d.w("for range []int{1, 2} {\nbreak%s\n}", leave)
+		}
+		d.block(1)
+		d.w("default:")
+		probe()
+		d.block(1)
+		d.w("}")
+	case 3:
+		v := d.one(d.ptr(), d.e(2))
+		d.w("%sswitch %s; %s := does2(func() any { return %s }).(type) {\ncase *Box:\n%s.N = %s", label, s, n, v, n, d.e(1))
+		if leave != "" {
+			d.w("for range []int{1, 2} {\nbreak%s\n}", leave)
+		}
+		d.w("case int:")
+		d.probe(n)
+		probe()
+		d.w("}")
+	default:
+		step, more := d.assigns()
+		if d.IntN(4) == 0 {
+			s = ""
+		}
+		if d.IntN(5) == 0 {
+			step = ""
+		}
+		to = append(to, more...)
+		switch d.IntN(4) {
+		case 0: // the rounds have a variable of their own, too
+			i := d.name()
+			d.w("%s := 0", n)
+			d.w("%sfor %s := %s; %s; %s, %s = %s, %s {", label, i, d.e(1), asks(n+" < 2"), i, more[0], d.e(2), i)
+			d.w("%s++", n)
+			d.probe(i)
+		case 1:
+			d.w("%s := 0", n)
+			d.w("%sfor %s; ; %s {\nif %s++; %s > 2 {\nbreak\n}", label, s, step, n, n)
+		default:
+			d.w("%s := 0", n)
+			d.w("%sfor %s; %s; %s {\n%s++", label, s, asks(n+" < 3"), step, n)
+		}
+		probe()
+		d.block(1)
+		if leave != "" {
+			d.w("for range []int{1, 2} {\nif cond(%s) {\n%s%s\n}\n}", n, d.one("continue", "break"), leave)
+		} else if d.IntN(2) == 0 {
+			d.w("if cond(%s) {\n%s\n}", n, d.one("continue", "break"))
+		}
+		d.block(1)
+		d.w("}")
+	}
+	probe()
 }
 
 // changes is a condition that is true and changes something first.
@@ -1105,7 +1228,7 @@ func TestOriginRandom(t *testing.T) {
 		must(err)
 		first = uint64(k)
 	}
-	right, unsure, bad := 0, 0, 0
+	right, unsure, bad, saw := 0, 0, 0, 0
 	reasons := map[string]int{}
 	for ; n > 0; n -= 30 {
 		pkgs := map[string]map[string]string{}
@@ -1115,6 +1238,8 @@ func TestOriginRandom(t *testing.T) {
 			first++
 		}
 		dir, truth := truthModule(t, pkgs)
+		saw += sameRecorded(t, dir, pkgs, truth)
+		truthNumbers(dir, pkgs, false)
 		if d := os.Getenv("CODETRACE_KEEP"); d != "" {
 			must(os.CopyFS(filepath.Join(d, fmt.Sprint(first)), os.DirFS(dir)))
 		}
@@ -1130,7 +1255,10 @@ func TestOriginRandom(t *testing.T) {
 	for _, k := range slices.SortedFunc(maps.Keys(reasons), func(a, b string) int { return reasons[b] - reasons[a] })[:min(12, len(reasons))] {
 		t.Logf("%5d %s", reasons[k], k)
 	}
-	t.Logf("%d right, %d unknown, %d wrong", right, unsure, bad)
+	t.Logf("%d right, %d unknown, %d wrong, %d values of heads", right, unsure, bad, saw)
+	if saw < 20 {
+		t.Error("few heads assigned to a name, so this shows little about their values")
+	}
 	if right < unsure/4 {
 		t.Error("most are unknown, so this shows little")
 	}

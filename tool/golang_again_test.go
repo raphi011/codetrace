@@ -121,7 +121,7 @@ func Test(t *testing.T) {
 		}
 		return
 	}
-	for name, no := range map[string]string{"Reverse": "c.Next=", "Self": "n.Me.Me=", "Scan.Last": "s.Cur.V=", "Closure": "p.V=", "Whole": "b.In.N=", "Star": "p.V=", "Init": "s.Fix.V="} {
+	for name, no := range map[string]string{"Reverse": "c.Next=", "Self": "n.Me.Me=", "Scan.Last": "s.Cur.V=", "Closure": "p.V=", "Whole": "b.In.N=", "Star": "p.V="} {
 		if l := got(name); slices.ContainsFunc(l, func(s string) bool { return strings.HasPrefix(s, no) }) {
 			t.Errorf("%s shows what may be another place: %v", name, l)
 		}
@@ -130,6 +130,9 @@ func Test(t *testing.T) {
 		t.Error(l)
 	}
 	if l := strings.Join(got("Channel"), " "); !strings.HasSuffix(l, "n.V=1") {
+		t.Error(l)
+	}
+	if l := got("Init"); len(l) != 1 || l[0] != "s.Fix.V=4" { // before the condition takes it away
 		t.Error(l)
 	}
 	if l := got("Scan.Last"); len(l) != 1 { // Fix is changed elsewhere

@@ -17,6 +17,7 @@ type Flow struct {
 	Rets   []FlowRet  `json:"rets"`
 	Fns    []FlowFn   `json:"fns"`              // as many as the program has
 	Always []int      `json:"always,omitempty"` // classes that code which isn't recorded writes, at any time. 0 is all of them
+	Unseen []string   `json:"unseen,omitempty"` // for each of always a place of such code, as file:line, or nothing
 	Alias  []int      `json:"alias,omitempty"`  // classes whose places may also be written through a pointer to one of them
 }
 
@@ -103,6 +104,7 @@ type FlowSite struct {
 	From  *Ex    `json:"from,omitempty"`
 	Next  *Ex    `json:"next,omitempty"`  // of a loop's variable: where it comes from after the first round
 	Loop  int    `json:"loop,omitempty"`  // 1 for the first of loops: it is assigned at the start of each round
+	Step  int    `json:"step,omitempty"`  // 1 for the first of loops: it is done after a round, and its event, if it has one, comes before the next one
 	Decl  bool   `json:"decl,omitempty"`  // it makes a new variable
 	Wild  string `json:"wild,omitempty"`  // who got it and may write it from then on, which nobody sees
 	Runs  bool   `json:"runs,omitempty"`  // it may run code that isn't recorded
@@ -153,6 +155,9 @@ type FlowFn struct {
 func (f *Flow) check(c code) error {
 	if len(f.Fns) != len(c.Fns) {
 		return fmt.Errorf("flow: it has %d fns, the program %d", len(f.Fns), len(c.Fns))
+	}
+	if n := len(f.Unseen); n > 0 && n != len(f.Always) {
+		return fmt.Errorf("flow.unseen: it has %d places for %d of always", n, len(f.Always))
 	}
 	typ := func(t int) bool { return t >= 0 && t < len(f.Types) }
 	for i, t := range f.Types {
@@ -212,7 +217,7 @@ func (f *Flow) check(c code) error {
 		}
 	}
 	for i, s := range f.Sites {
-		if !in(s.Fn, s.Seg, s.At) || s.V < -1 || s.V >= len(f.Vars) || s.Loop < 0 || s.Loop > len(c.Loops) || s.Call < 0 || s.Call > len(f.Calls) || s.Wild == "" && s.From == nil || s.V < 0 && s.To == nil && s.Wild == "" {
+		if !in(s.Fn, s.Seg, s.At) || s.V < -1 || s.V >= len(f.Vars) || s.Loop < 0 || s.Loop > len(c.Loops) || s.Step < 0 || s.Step > len(c.Loops) || s.Call < 0 || s.Call > len(f.Calls) || s.Wild == "" && s.From == nil || s.V < 0 && s.To == nil && s.Wild == "" {
 			return fmt.Errorf("flow.sites[%d]: it is nowhere, or writes nothing", i)
 		}
 		for _, x := range []*Ex{s.To, s.From, s.Next} {
@@ -224,6 +229,9 @@ func (f *Flow) check(c code) error {
 		}
 	}
 	for i, s := range f.Sites { // the rounds are counted from when the head began
+		if s.Step > 0 && (c.Loops[s.Step-1].Fn != s.Fn || c.Loops[s.Step-1].Seg == s.Seg || s.Loop > 0) {
+			return fmt.Errorf("flow.sites[%d]: what a loop does after a round has no loop, and its seg has to be the one that the loop is in", i)
+		}
 		if s.Loop > 0 && (c.Loops[s.Loop-1].Fn != s.Fn || c.Loops[s.Loop-1].Seg == s.Seg) {
 			return fmt.Errorf("flow.sites[%d]: its seg has to be the one that the loop is in, not that of the rounds", i)
 		}
@@ -365,6 +373,7 @@ func (f *Flow) trim(t *Trace) {
 }
 
 func (f *Flow) calm() {
+	calmList(oneLine, f.Unseen)
 	seen := map[*Ex]bool{}
 	var ex func(x *Ex)
 	ex = func(x *Ex) {

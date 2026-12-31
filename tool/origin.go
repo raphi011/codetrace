@@ -113,7 +113,8 @@ type write struct {
 	def    def
 	node   int
 	lo, hi int
-	top    int // the highest hi so far
+	top    int  // the highest hi so far
+	may    bool // nothing tells whether it happened
 }
 
 type origins struct {
@@ -161,7 +162,9 @@ type origins struct {
 	maybes  map[int][]valueSpot // of steps: what can have been there before
 	hosts   map[int][]int
 	holders map[int][]int
-	got     string // what the sources of the last expression give
+	stepsOf map[int][]int    // sites that loops do after a round, by function
+	stepsAt map[[2]int][]def // when they did
+	got     string           // what the sources of the last expression give
 }
 
 type rootKey struct {
@@ -200,7 +203,7 @@ func (t *Trace) origins() *origins {
 		return nil
 	}
 	o := &origins{Trace: t, f: t.Flow, most: originWork, named: map[string][]int{}, ofVar: map[int][]int{}, ofClass: map[int][]int{}, calls: map[int][]int{}, rets: map[int][]int{}, nodes: map[int][]int{}, missing: map[int][][2]int{},
-		defs: map[[2]int][]def{}, writes: map[int][]write{}, args: map[[2]int]from{}, argWhy: map[[2]int]*ending{}, roots: map[rootKey]home{}, appends: map[[3]int]grown{}, params: map[[2]int]int{}, at: map[valueSpot]int{}, of: map[int]valueSpot{}, tidied: map[string]string{}, counts: map[string]int{}, lates: map[int]late{}, goals: map[int][]goal{}, byThing: map[int]map[thing][]write{}, maybes: map[int][]valueSpot{}, lens: map[rootKey]int{}, hosts: map[int][]int{}, started: make([]map[int][]int, len(t.Nodes)), tops: make([]int, len(t.Nodes))}
+		defs: map[[2]int][]def{}, writes: map[int][]write{}, args: map[[2]int]from{}, argWhy: map[[2]int]*ending{}, roots: map[rootKey]home{}, appends: map[[3]int]grown{}, params: map[[2]int]int{}, at: map[valueSpot]int{}, of: map[int]valueSpot{}, tidied: map[string]string{}, counts: map[string]int{}, lates: map[int]late{}, goals: map[int][]goal{}, byThing: map[int]map[thing][]write{}, maybes: map[int][]valueSpot{}, lens: map[rootKey]int{}, hosts: map[int][]int{}, stepsOf: map[int][]int{}, stepsAt: map[[2]int][]def{}, started: make([]map[int][]int, len(t.Nodes)), tops: make([]int, len(t.Nodes))}
 	if t.known == nil { // it was read from a file, which doesn't have what left a line early
 		t.leave()
 	}
@@ -209,6 +212,9 @@ func (t *Trace) origins() *origins {
 		if s.Name != "" {
 			k := siteKey(s.Fn, s.Line, s.Name)
 			o.named[k] = append(o.named[k], i)
+		}
+		if s.Step > 0 {
+			o.stepsOf[s.Fn] = append(o.stepsOf[s.Fn], i)
 		}
 		if s.V >= 0 {
 			o.ofVar[s.V] = append(o.ofVar[s.V], i)
@@ -364,16 +370,109 @@ func (o *origins) roundHere(node, line, q int) int {
 	return k
 }
 
-// ended is when the segment that started at run was over at the latest: when another one started, or the call ended.
+// stepped tells whether an event came after a round of a loop, which does what site s is then. What the head did before the first
+// round can be on the same line and have the same name, but no round began since the loop did.
+func (o *origins) stepped(node int, s FlowSite, q int) bool {
+	return o.began(node, o.Loops[s.Step-1].Seg, q) > o.began(node, s.Seg, q)
+}
+
+// taken lists each time that a loop did such a site, by the events that tell it. After its last round there is none if that
+// left the loop.
+func (o *origins) taken(node, site int) []def {
+	k := [2]int{node, site}
+	ds, ok := o.stepsAt[k]
+	if ok {
+		return ds
+	}
+	s, n := o.f.Sites[site], o.Nodes[node]
+	if s.Name == "" {
+		return nil
+	}
+	o.work += len(n.Vals) / 8
+	for j, v := range n.Vals {
+		if v.Line != s.Line {
+			continue
+		}
+		if m := slices.Index(v.N, s.Name); m >= 0 && o.stepped(node, s, v.Q) {
+			ds = append(ds, def{site: site, run: v.Q, line: s.At[2], col: s.At[3], q: v.Q, val: j, name: m})
+		}
+	}
+	o.stepsAt[k] = ds
+	return ds
+}
+
+// round says when at the latest a loop had done what comes after the round that started at run, and whether it is sure that it did:
+// one that a break leaves doesn't.
+func (o *origins) round(node int, s FlowSite, run int) (q int, sure bool) {
+	n, l := o.Nodes[node], o.Loops[s.Step-1]
+	in := o.Segs[l.Seg]
+	q = n.To
+	k, _ := slices.BinarySearchFunc(n.Segs, run+1, func(s [2]int, q int) int { return s[1] - q })
+	for ; k < len(n.Segs); k++ {
+		x := o.Segs[n.Segs[k][0]]
+		if o.work++; n.Segs[k][0] == l.Seg || before(x.A, in.A) || x.A[0] > l.End {
+			q, sure = n.Segs[k][1], n.Segs[k][0] == l.Seg
+			break
+		}
+	}
+	if at := o.next(node, s.Step, run); at > 0 && at < q {
+		return at, true
+	}
+	return
+}
+
+// tells are the sites that a value of a call can be of.
+func (o *origins) tells(node, val, name int) (is []int) {
+	v := o.Nodes[node].Vals[val]
+	all := o.named[siteKey(o.Nodes[node].Fn, v.Line, v.N[name])]
+	for _, i := range all {
+		if s := o.f.Sites[i]; s.Step > 0 && o.stepped(node, s, v.Q) {
+			is = append(is, i)
+		}
+	}
+	if is != nil {
+		return is
+	}
+	return slices.DeleteFunc(slices.Clone(all), func(i int) bool { return o.f.Sites[i].Step > 0 })
+}
+
+// next is when a loop of a call, or any with 0, went on to its next round after event q, and last before it. Or it is 0.
+func (o *origins) next(node, loop, q int) (at int) {
+	for _, i := range o.stepsOf[o.Nodes[node].Fn] {
+		if ds := o.taken(node, i); loop == 0 || o.f.Sites[i].Step == loop {
+			if k, _ := slices.BinarySearchFunc(ds, q+1, func(d def, q int) int { return d.q - q }); k < len(ds) && (at == 0 || ds[k].q < at) {
+				at = ds[k].q
+			}
+		}
+	}
+	return
+}
+
+func (o *origins) last(node, loop, q int) (at int) {
+	for _, i := range o.stepsOf[o.Nodes[node].Fn] {
+		if ds := o.taken(node, i); loop == 0 || o.f.Sites[i].Step == loop {
+			if k, _ := slices.BinarySearchFunc(ds, q, func(d def, q int) int { return d.q - q }); k > 0 {
+				at = max(at, ds[k-1].q)
+			}
+		}
+	}
+	return
+}
+
+// ended is when the segment that started at run was over at the latest: when another one started, a loop went on to its next
+// round, or the call ended.
 func (o *origins) ended(node, run int) int {
-	ss := o.Nodes[node].Segs
+	ss, to := o.Nodes[node].Segs, o.Nodes[node].To
+	if q := o.next(node, 0, run); q > 0 {
+		to = q
+	}
 	k, _ := slices.BinarySearchFunc(ss, run+1, func(s [2]int, q int) int { return s[1] - q })
 	for ; k < len(ss); k++ {
 		if !o.Segs[ss[k][0]].Part && ss[k][1] > run {
-			return ss[k][1]
+			return min(to, ss[k][1])
 		}
 	}
-	return o.Nodes[node].To
+	return to
 }
 
 // again is when the same segment started next, or the call ended.
@@ -536,6 +635,10 @@ func (o *origins) defined(node, v int) []def {
 		if s.Fn != n.Fn {
 			continue
 		}
+		if s.Step > 0 {
+			ds = append(ds, o.taken(node, i)...)
+			continue
+		}
 		seg := s.Seg
 		if s.Loop > 0 {
 			seg = o.Loops[s.Loop-1].Seg
@@ -595,6 +698,13 @@ func (o *origins) spotOf(node int, d def, path []string) valueSpot {
 // source is the expression that an assignment took its value from.
 func (o *origins) source(node int, d def) from {
 	s := o.f.Sites[d.site]
+	if s.Step > 0 {
+		q := d.run
+		if d.q == 0 {
+			q, _ = o.round(node, s, d.run)
+		}
+		return from{node: node, ex: s.From, at: o.turn(node, q, s.At)}
+	}
 	if s.Loop == 0 {
 		if d.q == 0 || o.lately(node, d) {
 			return from{node: node, ex: s.From, at: o.amid(node, d.run, s.At)}
@@ -611,7 +721,31 @@ func (o *origins) source(node int, d def) from {
 		m.round, m.now = round, d.run
 		return from{node: node, ex: s.From, at: m}
 	}
+	if q := o.last(node, s.Loop, d.run); q > rounds[b-2] && (s.Next.K != exVar || s.Next.V != s.V) {
+		return from{node: node, ex: s.Next, at: o.turn(node, q, s.Next.At)} // what the same step did to others came after it had read them
+	}
 	return from{node: node, ex: s.Next, at: o.moment(node, d.run, [4]int{}, d.run, true)}
+}
+
+// turn is the moment when a loop read what it needs for its next round, which event q told then. All of the round before was
+// over, but not the calls of the head itself.
+func (o *origins) turn(node, q int, at [4]int) moment {
+	m := o.moment(node, q, at, q, true)
+	for _, i := range o.around(node) {
+		if h := o.Nodes[i]; h.At <= m.own && h.To > m.own && h.To <= q {
+			return m
+		}
+	}
+	m.lo = q - 1
+	ks := o.kids[node]
+	k, _ := slices.BinarySearchFunc(ks, m.own, func(i, q int) int { return o.Nodes[i].At - q })
+	for ; k < len(ks) && o.Nodes[ks[k]].At < q; k++ {
+		if o.work++; o.headed(node, ks[k]) || !o.plainly(node, ks[k]) {
+			m.lo = o.Nodes[ks[k]].At - 1
+			break
+		}
+	}
+	return m
 }
 
 // plainly tells that a call was made where its line is, and not by a defer.
@@ -858,6 +992,9 @@ func (o *origins) argument(node, param int) (from, *ending) {
 			if o.turns(c.X[p]) {
 				why = noOrigin("the head of a loop called it with what each round changes")
 				return
+			} else if makes(c.X[p]) { // the step finds it at another moment, and would take it for another one
+				why = noOrigin("the head of a loop called it with something that it made")
+				return
 			}
 			hits[len(hits)-1] = from{node: n.Up, ex: c.X[p], at: moment{run: run, line: 1 << 30, last: 1 << 30, own: run, lo: m.lo, q: n.At}}
 		} else if why == nil {
@@ -892,6 +1029,10 @@ func (o *origins) argument(node, param int) (from, *ending) {
 			run, end = up.Segs[k-1][1], up.To+1
 			if k < len(up.Segs) {
 				end = up.Segs[k][1]
+			}
+			run = max(run, o.last(n.Up, 0, n.At))
+			if q := o.next(n.Up, 0, n.At); q > 0 {
+				end = min(end, q)
 			}
 		}
 		if n.Go {
@@ -963,6 +1104,11 @@ func (o *origins) dynamic(x from) (int, bool) {
 // turns tells whether an expression reads a variable of a loop, which changes between the rounds, where no event is.
 func (o *origins) turns(e *Ex) bool {
 	return e.K == exVar && slices.ContainsFunc(o.ofVar[e.V], func(i int) bool { return o.f.Sites[i].Loop > 0 || o.f.Sites[i].Late }) || slices.ContainsFunc(e.X, o.turns)
+}
+
+// makes tells whether an expression makes something that has a place of its own.
+func makes(e *Ex) bool {
+	return e.K == exMake || e.K == exAppend || e.K == exLib || slices.ContainsFunc(e.X, makes)
 }
 
 // returned finds what a call returned.
@@ -1635,7 +1781,7 @@ func (o *origins) assigned(node, v int, at moment, path []string) (hits []hit, _
 		o.work++
 		d := ds[len(ds)-1]
 		s := o.f.Sites[d.site]
-		if s.Name != "" && len(o.named[siteKey(s.Fn, s.Line, s.Name)]) > 1 {
+		if is := o.named[siteKey(s.Fn, s.Line, s.Name)]; s.Name != "" && len(is) > 1 && (d.val < 0 || len(o.tells(node, d.val, d.name)) > 1) {
 			return nil, noOrigin("line %d assigns %s more than once", s.Line, s.Name)
 		}
 		src := o.source(node, d)
@@ -1718,6 +1864,21 @@ func (o *origins) written(i int) []write {
 	for _, node := range o.nodes[s.Fn] {
 		n := o.Nodes[node]
 		seg := s.Seg
+		if s.Step > 0 {
+			for _, d := range o.taken(node, i) {
+				ws = append(ws, write{site: i, node: node, lo: d.q, hi: d.q, def: d})
+			}
+			if s.Name != "" && n.Panic == 0 && !n.Open && len(n.Stops) == 0 {
+				continue
+			}
+			for _, run := range o.starts(node, o.Loops[s.Step-1].Seg) {
+				q, sure := o.round(node, s, run)
+				if s.Name == "" || !sure { // one with an event can have done a part of it when it failed
+					ws = append(ws, write{site: i, node: node, lo: run, hi: q, may: !sure, def: def{site: i, run: run, line: s.At[2], col: s.At[3], val: -1}})
+				}
+			}
+			continue
+		}
 		if s.Loop > 0 {
 			seg = o.Loops[s.Loop-1].Seg
 		}
@@ -1981,7 +2142,7 @@ func (o *origins) since(h home, path []string, node int, at moment, past int) (h
 	}
 	for c := range cs {
 		if c == 0 || slices.Contains(o.f.Always, c) || slices.Contains(o.f.Always, 0) {
-			return nil, noOrigin("code that isn't recorded can change %s", what), false
+			return nil, noOrigin("code that isn't recorded can change %s%s", what, o.unseen(h, own, cs, node, at)), false
 		}
 	}
 	sites := map[int]bool{}
@@ -2141,6 +2302,8 @@ func (o *origins) since(h home, path []string, node int, at moment, past int) (h
 			why = noOrigin("another %s changed %s at %s, and nothing tells when", o.Lang.Task, what, where)
 		case when == "before" && s.Wild != "" && s.Call > 0 && o.f.Calls[s.Call-1].How == "" && over && h.last == b.last && len(o.Nodes[w.node].left[w.def.run]) == 0:
 			return "lib", to, nil
+		case w.may:
+			why = noOrigin("%s can have changed at %s, unless the loop was left before that", what, where)
 		case when == "between" || s.Wild != "":
 			why = noOrigin("%s can have changed at %s, and nothing tells whether that was before", what, where)
 		case h.last != (chain{}) || b.last != (chain{}):
@@ -2303,6 +2466,37 @@ func (o *origins) since(h home, path []string, node int, at moment, past int) (h
 		return nil, s, false
 	}
 	return append(hits, hit{from: x, stop: s}), nil, false
+}
+
+// unseen says where code is that can change something of these classes without an event, and which change was seen last.
+func (o *origins) unseen(h home, own []string, cs map[int]bool, node int, at moment) (s string) {
+	for i, c := range o.f.Always {
+		if i < len(o.f.Unseen) && o.f.Unseen[i] != "" && (cs[c] || c == 0) {
+			s = ", such as that at " + o.f.Unseen[i]
+			break
+		}
+	}
+	last := write{hi: -1}
+	for _, c := range slices.Sorted(maps.Keys(cs)) {
+		for _, i := range o.ofClass[c] {
+			if o.f.Sites[i].From == nil {
+				continue
+			}
+			for _, w := range o.during(i, max(h.born, last.hi), at.q) {
+				if w.hi <= last.hi || o.spent(1) || o.when(w, node, at) != "before" {
+					continue
+				}
+				if b, to := o.target(w); b.thing == h.thing && slices.Equal(to, own) {
+					last = w
+				}
+			}
+		}
+	}
+	if last.hi >= 0 {
+		f := o.f.Sites[last.site]
+		s += fmt.Sprintf(". %s:%d was the last recorded line that did", o.Fns[f.Fn].File, f.At[0])
+	}
+	return
 }
 
 // Instead of an element: all of them, or only which ones there are.
@@ -3203,7 +3397,7 @@ func (o *origins) opened(s valueSpot) (x Origin, src from, why *ending) {
 	case 'v':
 		v := n.Vals[s.a]
 		x.Kind, x.Name, x.Line, x.Round, raw = "var", v.N[s.b], v.Line, o.roundAt(s.node, v.Line, v.Q), v.V[s.b]
-		is := o.named[siteKey(n.Fn, v.Line, v.N[s.b])]
+		is := o.tells(s.node, s.a, s.b)
 		switch {
 		case len(is) == 0:
 			why = noOrigin("codetrace doesn't follow how it was assigned")
@@ -3216,6 +3410,9 @@ func (o *origins) opened(s valueSpot) (x Origin, src from, why *ending) {
 				seg = o.Loops[w.Loop-1].Seg
 			}
 			d := def{site: is[0], run: o.began(s.node, seg, v.Q), line: w.At[2], col: w.At[3], q: v.Q, val: s.a, name: s.b}
+			if w.Step > 0 {
+				d.run = v.Q
+			}
 			if d.run < 0 {
 				why = noOrigin("the recording doesn't tell when it was assigned")
 			} else if o.shaky(s.node, d) {
@@ -3396,8 +3593,7 @@ func (o *origins) typeOf(s valueSpot) FlowType {
 	default:
 		i := s.a
 		if s.kind == 'v' {
-			v := o.Nodes[s.node].Vals[s.a]
-			is := o.named[siteKey(o.Nodes[s.node].Fn, v.Line, v.N[s.b])]
+			is := o.tells(s.node, s.a, s.b)
 			if len(is) == 0 {
 				return FlowType{}
 			}
@@ -3497,7 +3693,7 @@ func (o *origins) asked(s valueSpot) int {
 	case 'o':
 		t = o.f.Fns[n.Fn].Out[s.a]
 	case 'v':
-		if is := o.named[siteKey(n.Fn, n.Vals[s.a].Line, n.Vals[s.a].N[s.b])]; len(is) == 1 {
+		if is := o.tells(s.node, s.a, s.b); len(is) == 1 {
 			if w := o.f.Sites[is[0]]; w.To != nil {
 				t = w.To.T
 			} else if w.V >= 0 {

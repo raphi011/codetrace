@@ -30,6 +30,7 @@ type goFlow struct {
 	p        *packages.Package
 	info     *types.Info
 	file     string
+	dir      string
 	at       map[string]int // functions by file and where the body begins
 	segs     map[int][]int  // by function, without those within an expression
 	funcs    map[*types.Func]int
@@ -48,7 +49,8 @@ type goFlow struct {
 	embedded map[types.Object]bool     // types that a struct embeds, and
 	parts    []*types.Interface        // interfaces that one does
 	anyPart  bool                      // a test embeds what can't be looked up
-	later    ast.Expr                  // what runs after an assignment before its values are logged
+	heads    *heads                    // of the file
+	step     int                       // the loop that does this after a round, 1 for the first of loops
 	tested   map[string]bool           // names that the tests use, whose code isn't recorded
 	whole    bool                      // all of the module was read, so nobody else can change what it has
 	declared map[types.Object]ast.Node // the function that a variable is of
@@ -70,7 +72,7 @@ const anyClass = 0 // of what a generic function writes: it can be of each class
 
 // flowOf is nil for a module whose code can't be followed.
 func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string, names *again, hide *regexp.Regexp, dir, root string) *Flow {
-	g := &goFlow{Flow: &Flow{Types: []FlowType{{}}, Vars: []FlowVar{}, Sites: []FlowSite{}, Calls: []FlowCall{}, Rets: []FlowRet{}, Fns: make([]FlowFn, len(t.Fns))}, t: t, all: pkgs, recorded: recorded, names: names, hide: hide, consts: map[types.Object]goConst{}, canon: map[*types.Var]string{}, looked: map[*types.Package]bool{}, numbers: map[types.Object]int{}, embedded: map[types.Object]bool{}, at: map[string]int{}, segs: map[int][]int{},
+	g := &goFlow{Flow: &Flow{Types: []FlowType{{}}, Vars: []FlowVar{}, Sites: []FlowSite{}, Calls: []FlowCall{}, Rets: []FlowRet{}, Fns: make([]FlowFn, len(t.Fns))}, t: t, dir: dir, all: pkgs, recorded: recorded, names: names, hide: hide, consts: map[types.Object]goConst{}, canon: map[*types.Var]string{}, looked: map[*types.Package]bool{}, numbers: map[types.Object]int{}, embedded: map[types.Object]bool{}, at: map[string]int{}, segs: map[int][]int{},
 		funcs: map[*types.Func]int{}, vars: map[types.Object]int{}, class: map[string]int{"": anyClass}, tested: map[string]bool{}, whole: dir == root,
 		declared: map[types.Object]ast.Node{}, boxed: map[types.Object]bool{}, odd: map[types.Object]string{}, loose: map[types.Object]bool{}, read: map[ast.Expr]*Ex{}}
 	for i, f := range t.Fns {
@@ -120,6 +122,7 @@ func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string,
 		}
 	}
 	g.mentions()
+	of := map[*ast.File]*heads{}
 	each(func(f *ast.File) { g.declares(f) })
 	for _, f := range tests {
 		g.embeds(f)
@@ -134,9 +137,12 @@ func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string,
 				}
 			}
 		}
+		of[f] = headsOf(g.p, f, nil)
+		g.heads = of[f]
 		g.uses(f)
 	})
 	each(func(f *ast.File) {
+		g.heads = of[f]
 		if g.file == "" {
 			g.unseen(f)
 			return
@@ -480,21 +486,28 @@ func (g *goFlow) uses(f *ast.File) {
 					}
 				}
 			}
-			own := map[types.Object]bool{}
-			if a, ok := x.Init.(*ast.AssignStmt); ok {
-				for _, l := range a.Lhs {
-					own[g.held(l)] = true
+			// The step runs between the rounds. An event tells what it assigned to a name, except to those that each round logs.
+			untold := func(e ast.Expr, all, from []ast.Expr) {
+				v := g.held(e)
+				if v == nil || g.heads.own(x, e) {
+					return
 				}
-			}
-			switch s := x.Post.(type) { // it runs between the rounds, where no event is
-			case *ast.IncDecStmt:
-				if v := g.held(s.X); v != nil && (!own[v] || !isIdent(s.X)) {
+				if g.heads.declares(x, v) || !g.heads.parts(x) || !g.logs(e, all, from) {
 					g.odd[v] = "the head of a loop changes it, which isn't recorded"
 				}
+			}
+			switch s := x.Post.(type) {
+			case *ast.IncDecStmt:
+				untold(s.X, []ast.Expr{s.X}, nil)
 			case *ast.AssignStmt:
 				for _, l := range s.Lhs {
-					if v := g.held(l); v != nil && (!own[v] || !isIdent(l)) {
-						g.odd[v] = "the head of a loop changes it, which isn't recorded"
+					untold(l, s.Lhs, s.Rhs)
+				}
+			}
+			if a, ok := x.Init.(*ast.AssignStmt); ok && a.Tok == token.DEFINE && !g.heads.parts(x) {
+				for _, l := range a.Lhs {
+					if v := g.held(l); v != nil {
+						g.odd[v] = "a goto leads to the head of its loop, which isn't recorded"
 					}
 				}
 			}
@@ -1026,14 +1039,23 @@ func (g *goFlow) implements(n *types.Named, i *types.Interface) bool {
 
 // unseen is for a file of the module that isn't recorded, such as a generated one: nobody sees when it writes.
 func (g *goFlow) unseen(f *ast.File) {
+	at := g.p.Fset.PositionFor(f.Pos(), false).Filename
+	if rel, err := filepath.Rel(g.dir, at); err == nil {
+		at = filepath.ToSlash(rel)
+	}
+	line := 0
 	wild := func(cs ...int) {
 		for _, c := range cs {
 			if !slices.Contains(g.Always, c) {
-				g.Always = append(g.Always, c)
+				g.Always, g.Unseen = append(g.Always, c), append(g.Unseen, fmt.Sprint(at, ":", line))
 			}
 		}
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			return true
+		}
+		line = g.pos(n.Pos())[0]
 		var to []ast.Expr
 		switch x := n.(type) {
 		case *ast.AssignStmt:
@@ -1285,9 +1307,7 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 	case *ast.IfStmt:
 		g.lines(v.Pos(), v.Cond.End())
 		if v.Init != nil {
-			g.later = v.Cond
 			g.simple(v.Init)
-			g.later = nil
 		}
 		g.ex(v.Cond)
 		g.block(v.Body.List, named)
@@ -1297,7 +1317,7 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 	case *ast.SwitchStmt:
 		g.lines(v.Pos(), v.Body.Lbrace)
 		if v.Init != nil {
-			g.simple(v.Init)
+			g.before(v, v.Init)
 		}
 		if v.Tag != nil {
 			g.ex(v.Tag)
@@ -1317,7 +1337,7 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 	case *ast.TypeSwitchStmt:
 		g.lines(v.Pos(), v.Body.Lbrace)
 		if v.Init != nil {
-			g.simple(v.Init)
+			g.before(v, v.Init)
 		}
 		var x ast.Expr
 		switch a := v.Assign.(type) {
@@ -1394,6 +1414,13 @@ func (g *goFlow) simple(s ast.Stmt) {
 	g.in, g.seg = in, seg
 }
 
+// before is a statement in the head of one that is taken apart to log it, if it can be.
+func (g *goFlow) before(of, s ast.Stmt) {
+	g.quiet = !g.heads.parts(of)
+	g.simple(s)
+	g.quiet = false
+}
+
 func (g *goFlow) assign(v *ast.AssignStmt) {
 	if v.Tok != token.ASSIGN && v.Tok != token.DEFINE {
 		x := g.ex(v.Lhs[0])
@@ -1448,21 +1475,28 @@ func (g *goFlow) write(s ast.Node, e ast.Expr, x *Ex, logged bool) {
 		return
 	}
 	w := FlowSite{At: g.span(s), V: -1, From: x}
-	t := g.info.TypeOf(e)
-	all, from := []ast.Expr{e}, []ast.Expr{g.later}
+	all, from := []ast.Expr{e}, []ast.Expr(nil)
 	if a, ok := s.(*ast.AssignStmt); ok {
-		all, from = a.Lhs, append(from, a.Rhs...)
+		all, from = a.Lhs, a.Rhs
 	}
-	logged = logged && !g.quiet && g.names.same(g.info, all, e, from...)
-	if logged {
-		if _, fn := t.Underlying().(*types.Signature); !fn {
-			if w.Name = pureName(e); w.Name != "" {
-				w.Line = w.At[0]
-			}
+	if logged && !g.quiet && g.logs(e, all, from) {
+		if w.Name = pureName(e); w.Name != "" {
+			w.Line = w.At[0]
 		}
 	}
-	g.place(&w, e)
+	if g.place(&w, e); g.step > 0 {
+		w.Step = g.step
+		if g.quiet {
+			w.From = g.none(w.At, "a goto leads to the head of the loop, and nothing tells whether it did this then")
+		}
+	}
 	g.site(w)
+}
+
+// logs tells whether an event says what was assigned to e, one of all that a statement assigns from the others.
+func (g *goFlow) logs(e ast.Expr, all, from []ast.Expr) bool {
+	_, fn := g.info.TypeOf(e).Underlying().(*types.Signature)
+	return !fn && pureName(e) != "" && g.names.same(g.info, all, e, from...)
 }
 
 // place says what a site writes.
@@ -1526,29 +1560,23 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 	k := 1 + slices.IndexFunc(g.t.Loops, func(l Loop) bool { return l.Seg == body })
 	var first *ast.AssignStmt
 	from := map[types.Object]*Ex{}
-	if v.Init != nil {
-		if a, ok := v.Init.(*ast.AssignStmt); ok && (a.Tok == token.DEFINE || a.Tok == token.ASSIGN) {
-			first = a
-			var xs []*Ex
-			for _, e := range a.Rhs {
-				xs = append(xs, g.ex(e))
-			}
-			for i, l := range a.Lhs {
-				if o := g.held(l); o != nil && isIdent(l) {
-					if x := xs[0]; len(xs) == len(a.Lhs) {
-						from[o] = xs[i]
-					} else {
-						from[o] = nth(x, i, g.typ(o.Type()))
-					}
-				} else if !isIdent(l) {
-					g.write(a, l, xs[min(i, len(xs)-1)], false)
+	if a, ok := v.Init.(*ast.AssignStmt); ok && a.Tok == token.DEFINE {
+		first = a
+		var xs []*Ex
+		for _, e := range a.Rhs {
+			xs = append(xs, g.ex(e))
+		}
+		for i, l := range a.Lhs {
+			if o := g.held(l); o != nil {
+				if x := xs[0]; len(xs) == len(a.Lhs) {
+					from[o] = xs[i]
+				} else {
+					from[o] = nth(x, i, g.typ(o.Type()))
 				}
 			}
-		} else { // it is logged in each round, but ran once
-			g.quiet = true
-			g.simple(v.Init)
-			g.quiet = false
 		}
+	} else if v.Init != nil {
+		g.before(v, v.Init)
 	}
 	g.seg, g.some, g.head = seg, true, true
 	if v.Cond != nil {
@@ -1558,11 +1586,11 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 	switch s := v.Post.(type) {
 	case *ast.IncDecStmt:
 		x := &Ex{K: exOp, At: g.span(s), T: g.typ(g.info.TypeOf(s.X)), X: []*Ex{g.ex(s.X), g.one(s)}, Op: g.operator(counting(s.Tok), s.X)}
-		if o := g.held(s.X); o != nil && isIdent(s.X) {
-			next[o] = x
+		if g.heads.own(v, s.X) {
+			next[g.held(s.X)] = x
 		} else {
-			g.seg = body
-			g.write(s, s.X, x, false)
+			g.step, g.quiet = k, !g.heads.parts(v)
+			g.write(s, s.X, x, true)
 		}
 	case *ast.AssignStmt:
 		var xs []*Ex
@@ -1576,35 +1604,32 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 			} else if s.Tok != token.ASSIGN {
 				x = &Ex{K: exOp, At: g.span(s), T: x.T, X: []*Ex{g.ex(l), x}, Op: g.operator(assigning(s.Tok), l, s.Rhs[0])}
 			}
-			if o := g.held(l); o != nil && isIdent(l) {
-				next[o] = x
-			} else if !isIdent(l) {
-				g.seg = body
-				g.write(s, l, x, false)
+			if g.heads.own(v, l) {
+				next[g.held(l)] = x
+			} else {
+				g.step, g.quiet = k, !g.heads.parts(v)
+				g.write(s, l, x, true)
 			}
 		}
 	case nil:
 	default:
 		g.simple(s)
 	}
-	g.seg, g.head = seg, false
+	g.seg, g.head, g.step, g.quiet = seg, false, 0, false
 	if first != nil {
 		for i, l := range first.Lhs {
 			o := g.held(l)
-			if o == nil || !isIdent(l) || slices.IndexFunc(first.Lhs[:i], func(e ast.Expr) bool { return g.held(e) == o }) >= 0 {
+			if o == nil || slices.IndexFunc(first.Lhs[:i], func(e ast.Expr) bool { return g.held(e) == o }) >= 0 {
 				continue
 			}
-			w := FlowSite{At: g.span(first), V: g.variable(o), From: from[o], Next: next[o], Loop: k, Decl: first.Tok == token.DEFINE}
+			w := FlowSite{At: g.span(first), V: g.variable(o), From: from[o], Next: next[o], Loop: k, Decl: true}
 			if w.Next == nil {
 				w.Next = &Ex{K: exVar, At: g.span(l), T: g.typ(o.Type()), V: w.V}
 			}
-			if _, fn := o.Type().Underlying().(*types.Signature); !fn {
-				w.Line, w.Name = w.At[0], pureName(l)
-			} else {
+			if _, fn := o.Type().Underlying().(*types.Signature); fn {
 				g.Vars[w.V].Why = "it is a function that the head of a loop changes"
-			}
-			if first.Tok == token.ASSIGN && g.Vars[w.V].Why == "" { // it outlives the loop, whose last step no event tells
-				g.Vars[w.V].Why = "the head of a loop changes it, which isn't recorded"
+			} else if !g.heads.early(v, l) {
+				w.Line, w.Name = w.At[0], pureName(l)
 			}
 			g.site(w)
 		}

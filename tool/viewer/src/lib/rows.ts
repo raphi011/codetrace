@@ -68,8 +68,8 @@ export function build(s: Reading): Row[] {
     let within: [number, number] = [n.from, n.to + 1];
     const raw = M.raw(f.file), base = M.indent(f.file, f.line) + 1, kids = M.kids[i], done = new Set<number>(), rest = n.rest || [], counted = new Set<Rest>();
     const status = (L: number, lo: number, hi: number) => M.status(i, L, lo, hi);
-    const vals = (L: number, lo: number, hi: number) => {
-      const o: Record<string, [string, string]> = {}; n.vals.forEach((v, x) => { if (v.line === L && v.q >= lo && v.q < hi) v.n.forEach((k, j) => { o[k] = [v.v[j], origin.set(i, x, j)]; }); });
+    const vals = (L: number, lo: number, hi: number, last = L) => {
+      const o: Record<string, [string, string]> = {}; n.vals.forEach((v, x) => { if (v.line >= L && v.line <= last && v.q >= lo && v.q < hi) v.n.forEach((k, j) => { o[k] = [v.v[j], origin.set(i, x, j)]; }); });
       return Object.entries(o).map(([k, [v, at]]): [string, string, string] => [k, v, at]);
     };
     const telling = (vs: [string, string, string][]) => vs.filter((x) => !dull(tidy(x[1])));
@@ -105,18 +105,20 @@ export function build(s: Reading): Row[] {
         }
         const lp = M.loop(n.fn, L);
         if (lp) {
-          const shuts = lp.shuts, hits = n.segs.filter((x) => x[0] === lp.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]);
-          for (let j = L; j <= lp.body; j++) line(j);
+          const after = (k: string) => !!lp.after?.includes(k), shuts = lp.shuts, hits = n.segs.filter((x) => x[0] === lp.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]);
+          for (let j = L; j <= lp.body; j++) line(j, lp.after ? { vals: telling(vals(j, lo, hits[0] ?? hi)) } : {});
           calls(L, lo, hi);
           if (hits.length) {
             const key = i + ':' + L + ':' + lo, roll = hits.length > 3, cur = Math.min(s.iter[key] || 0, hits.length - 1);
             hits.forEach((h, x) => {
               const end = hits[x + 1] ?? hi;
               if (roll && x !== cur) { kids.forEach((k) => { if (T.nodes[k].at >= h && T.nodes[k].at < end) done.add(k); }); return; }
-              const now = vals(L, h, end).map(([k, v]) => k + ' = ' + cut(tidy(v), 120)).join(', ');
+              const now = vals(L, h, end).filter(([k]) => !after(k)).map(([k, v]) => k + ' = ' + cut(tidy(v), 120)).join(', ');
               // The only round needs no heading unless it has values.
               if (now || hits.length > 1) push(rs, 'round', { L, lo: h, hi: end, n: x + 1, of: hits.length, vals: now, prev: roll && cur > 0 ? { key, to: cur - 1 } : null, next: roll && cur < hits.length - 1 ? { key, to: cur + 1 } : null });
               body(lp.body + 1, shuts ? lp.end - 1 : lp.end, h, end, x + 1);
+              const then = telling(vals(L, h, end, lp.body).filter(([k]) => after(k)));
+              if (then.length) line(L, { lo: h, hi: end, vals: then, after: true, toks: [{ t: 'after the round', c: 't-com' }] }).at = '';
             });
             if (shuts) { line(lp.end, { vals: telling(vals(lp.end, lo, hi)) }); calls(lp.end, lo, hi); }
           } else { const p = rows[rows.length - 1]; if (p.t === 'code') p.fold = { text: 'never ran', close: shuts ? raw[lp.end - 1].trim() : '', act: { do: 'skip' } }; }

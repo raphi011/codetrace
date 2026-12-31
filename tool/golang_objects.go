@@ -35,11 +35,12 @@ type holders struct {
 	p     *packages.Package
 	fns   []ast.Node                  // functions and literals
 	refd  map[types.Object]bool       // something has a pointer to it, or a function literal uses it that didn't declare it
+	addr  map[types.Object]bool       // something has a pointer to it
 	setIn map[types.Object][]ast.Node // the functions that assign to it
 }
 
 func holdersOf(p *packages.Package, f *ast.File) *holders {
-	h := &holders{p: p, refd: map[types.Object]bool{}, setIn: map[types.Object][]ast.Node{}}
+	h := &holders{p: p, refd: map[types.Object]bool{}, addr: map[types.Object]bool{}, setIn: map[types.Object][]ast.Node{}}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n.(type) {
 		case *ast.FuncDecl, *ast.FuncLit:
@@ -109,7 +110,7 @@ func (h *holders) refers(e ast.Expr) {
 			e = v.X
 		case *ast.Ident:
 			if o := h.p.TypesInfo.ObjectOf(v); o != nil {
-				h.refd[o] = true
+				h.refd[o], h.addr[o] = true, true
 			}
 			return
 		default:

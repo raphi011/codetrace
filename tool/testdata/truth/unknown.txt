@@ -88,11 +88,8 @@ heads.B6: sort.Stable got it, and what that does isn't recorded, at @, so it can
 heads.B7: an inner function can change the result on the way out
 heads.B8: an inner function can change the result on the way out
 heads.B9: others may have the same place in memory, and one of them was changed meanwhile: @
-heads.H10: .N changed at @ and at @, and nothing tells which was the last
-heads.H11: x changed at @ and at @, and nothing tells which was the last
 heads.H21: others may have the same place in memory, and one of them was changed meanwhile: @
 heads.H23: .N can have changed at @, and nothing tells whether that was before
-heads.H25: n.N changed at @ and at @, and nothing tells which was the last
 heads.H30: [1] can have changed at @, and nothing tells whether that was before
 library.C2: it came through a channel
 library.L1: io.ReadFull got it, and what that does isn't recorded, at @, so it can have changed [0]
@@ -124,7 +121,6 @@ plain.ChanPtr: others may have the same place in memory, and one of them was cha
 plain.ClearMap: an element of it was changed at @, and nothing tells which
 plain.ConvPtr: others may have the same place in memory, and one of them was changed meanwhile: @
 plain.ConvWhole: others may have the same place in memory, and one of them was changed meanwhile: @
-plain.ForPtr: .N can have changed at @, and nothing tells whether that was before
 plain.GoCap: an element of it was changed at @, and nothing tells which
 plain.GoCap2: another goroutine changed .N at @, and nothing tells when
 plain.IfaceEmb: others may have the same place in memory, and one of them was changed meanwhile: @
@@ -134,14 +130,24 @@ plain.OpOrder: x can have changed at @, and nothing tells whether that was befor
 plain.PanicVal: x can have changed at @, but that call was left early
 plain.RangeFunc: a function gave it to the loop
 plain.WgCap: another goroutine changed .N at @, and nothing tells when
-seen.G1: code that isn't recorded can change .N
-seen.G10: code that isn't recorded can change .N
-seen.G2: code that isn't recorded can change .N
-seen.G3: code that isn't recorded can change b.N
-seen.G5: code that isn't recorded can change [0]
-seen.G6: code that isn't recorded can change .A[1]
+seen.G1: code that isn't recorded can change .N, such as that at @
+seen.G10: code that isn't recorded can change .N, such as that at @
+seen.G2: code that isn't recorded can change .N, such as that at @
+seen.G3: code that isn't recorded can change b.N, such as that at @
+seen.G5: code that isn't recorded can change [0], such as that at @
+seen.G6: code that isn't recorded can change .A[1], such as that at @
 shared.RangeCap: v: all rounds of the loop share it, as they did before Go 1.22
 shared.RangeCap2: v: all rounds of the loop share it, as they did before Go 1.22
 shared.RangePtr: what this points to can't be followed: v: all rounds of the loop share it, as they did before Go 1.22
 shared.RangeStruct: what this points to can't be followed: v: all rounds of the loop share it, as they did before Go 1.22
 shared.RangeStruct2: what this points to can't be followed: an element of it was changed at @, and nothing tells which
+steps.F12: the head of a loop called it with what each round changes
+steps.F13: p: the head of a loop changes it, which isn't recorded
+steps.F14: x: a goto leads to the head of its loop, which isn't recorded
+steps.F17: .N can have changed at @, unless the loop was left before that
+steps.F19: x: each round of the loop has its own, and more than the loop can change it
+steps.F20: .M can have changed at @, unless the loop was left before that
+steps.F21: .M can have changed at @, unless the loop was left before that
+steps.F22: [0] can have changed at @, unless the loop was left before that
+steps.F8: [1] can have changed at @, unless the loop was left before that
+steps.F9: there are several calls on this line, and nothing tells which one gave it

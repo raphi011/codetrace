@@ -45,7 +45,7 @@ export interface Changes {
 export interface Fn { name: string; pkg: string; file: string; line: number; body: number; end: number; params: string[]; results: string[]; seg: number; recv?: boolean; lit?: boolean; of?: string; defer?: boolean }
 export interface Seg { fn: number; a: [number, number]; b: [number, number] }
 /** `shuts`: its last line only closes it. */
-export interface Loop { fn: number; line: number; body: number; end: number; seg: number; shuts?: boolean }
+export interface Loop { fn: number; line: number; body: number; end: number; seg: number; /** Names whose value on the first line is from after a round, not its start. */ after?: string[]; shuts?: boolean }
 export interface Def { /** type, func, field, const, var, param or package */ kind?: string; sig: string; name?: string; file?: string; line?: number; url?: string }
 export interface Val { q: number; line: number; n: string[]; v: string[] }
 export interface Call {

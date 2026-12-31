@@ -737,11 +737,14 @@ func (t *Trace) print(i, pick int, full bool) {
 		}
 	}
 	kids, used := t.kids(i), map[int]bool{}
-	vals := func(line, lo, hi int) string {
+	some := func(line, last, lo, hi int, keep func(name string) bool) string {
 		m, order := map[string]string{}, []string{}
 		for _, v := range n.Vals {
-			if v.Line == line && v.Q >= lo && v.Q < hi {
+			if v.Line >= line && v.Line <= last && v.Q >= lo && v.Q < hi {
 				for k, x := range v.N {
+					if !keep(x) {
+						continue
+					}
 					if _, ok := m[x]; !ok {
 						order = append(order, x)
 					}
@@ -757,6 +760,7 @@ func (t *Trace) print(i, pick int, full bool) {
 		}
 		return strings.Join(a, "; ")
 	}
+	vals := func(line, lo, hi int) string { return some(line, line, lo, hi, func(string) bool { return true }) }
 	level := levels(raw)
 	base := level(raw[f.Line-1])
 	line := func(l int, tail string) {
@@ -814,11 +818,20 @@ func (t *Trace) print(i, pick int, full bool) {
 			}
 			if loop := t.loopAt(n.Fn, l); loop >= 0 {
 				x := t.Loops[loop]
+				hits := t.rounds(i, x, lo, hi)
+				after := func(n string) bool { return slices.Contains(x.After, n) }
+				first := hi
+				if len(hits) > 0 {
+					first = hits[0]
+				}
 				for j := l; j <= x.Body; j++ {
-					line(j, "")
+					tail := ""
+					if x.After != nil {
+						tail = vals(j, lo, first)
+					}
+					line(j, tail)
 				}
 				calls(l, lo, hi)
-				hits := t.rounds(i, x, lo, hi)
 				last := x.End // of the lines in a round
 				if t.closes(f.File, raw[x.End-1]) {
 					last--
@@ -843,8 +856,11 @@ func (t *Trace) print(i, pick int, full bool) {
 						}
 						continue
 					}
-					fmt.Printf("       -- round %d of %d: %s\n", r+1, len(hits), vals(l, h, end))
+					fmt.Printf("       -- round %d of %d: %s\n", r+1, len(hits), some(l, l, h, end, func(n string) bool { return !after(n) }))
 					body(x.Body+1, last, h, end)
+					if s := some(l, x.Body, h, end, after); s != "" {
+						fmt.Printf("         after the round: %s\n", s)
+					}
 				}
 				if last < x.End {
 					line(x.End, vals(x.End, lo, hi)) // what a loop inside an expression came to

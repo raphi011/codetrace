@@ -104,7 +104,9 @@ func TestOriginHeads(t *testing.T) {
 	next := ask("If", "return")
 	has(t, next, "next = 11", "10, in the source")
 	lacks(next, "500", "unknown")
-	has(t, ask("Shaky", "c.n"), "c.n = 500", "unknown: this was only noted after the condition had run")
+	field := ask("Shaky", "c.n")
+	has(t, field, "c.n = 10", "10, in the source")
+	lacks(field, "500", "unknown")
 
 	has(t, ask("Sorted", "return"), "unknown", "sort.Sort got it")
 	has(t, ask("Values", "return"), "unknown", "v.Set got it")

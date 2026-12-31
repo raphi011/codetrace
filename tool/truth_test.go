@@ -23,6 +23,24 @@ var truthCalls = regexp.MustCompile(`(?m)^func (calls\w*)\(note func\(string, in
 
 var truthFn = regexp.MustCompile(`(?m)^func ([A-Z]\w*)\(\) (?:int|\(r int\)) \{`)
 
+// truthNumbers writes the constants: each with a bit of its own, or all the same.
+func truthNumbers(dir string, pkgs map[string]map[string]string, shift bool) {
+	for p := range pkgs {
+		var b strings.Builder
+		fmt.Fprintf(&b, "package %s\n\nconst (\n", p)
+		for i := range 62 {
+			n := 1
+			if shift {
+				n <<= i
+			}
+			fmt.Fprintf(&b, "\tS%d = %d\n", i, n)
+		}
+		must(os.WriteFile(filepath.Join(dir, p, "numbers.go"), []byte(b.String()+")\n\nvar noted = make(chan [2]int, 1<<17)\n\nfunc probe(id, v int) int {\n\tnoted <- [2]int{id, v}\n\treturn v\n}\n"+
+			"\nfunc probeS(id int, s []int) {\n\tv := 0\n\tfor _, x := range s {\n\t\tv |= x\n\t}\n\tnoted <- [2]int{id, v}\n}\n"+
+			"\nfunc probeA(id int, a [2]int) { noted <- [2]int{id, a[0] | a[1]} }\n"), 0o600))
+	}
+}
+
 // truthModule writes the packages, each with a test that notes what its functions return and what probe(ID, value) got.
 func truthModule(t *testing.T, pkgs map[string]map[string]string) (dir string, truth map[string]int) {
 	t.Helper()
@@ -33,22 +51,6 @@ func truthModule(t *testing.T, pkgs map[string]map[string]string) (dir string, t
 		must(os.WriteFile(p, []byte(s), 0o600))
 	}
 	put("go.mod", "module truth\n\ngo 1.25\n")
-	numbers := func(shift bool) {
-		for p := range pkgs {
-			var b strings.Builder
-			fmt.Fprintf(&b, "package %s\n\nconst (\n", p)
-			for i := range 62 {
-				n := 1
-				if shift {
-					n <<= i
-				}
-				fmt.Fprintf(&b, "\tS%d = %d\n", i, n)
-			}
-			put(p+"/numbers.go", b.String()+")\n\nvar noted = make(chan [2]int, 1<<17)\n\nfunc probe(id, v int) int {\n\tnoted <- [2]int{id, v}\n\treturn v\n}\n"+
-				"\nfunc probeS(id int, s []int) {\n\tv := 0\n\tfor _, x := range s {\n\t\tv |= x\n\t}\n\tnoted <- [2]int{id, v}\n}\n"+
-				"\nfunc probeA(id int, a [2]int) { noted <- [2]int{id, a[0] | a[1]} }\n")
-		}
-	}
 	for p, files := range pkgs {
 		var b strings.Builder
 		fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestAll(t *testing.T) {\n\tout, nth := \"\", map[int]int{}\n"+
@@ -65,14 +67,21 @@ func truthModule(t *testing.T, pkgs map[string]map[string]string) (dir string, t
 		}
 		put(p+"/all_test.go", b.String()+"\tclose(noted)\n\tfor x := range noted {\n\t\tout += fmt.Sprintf(\""+p+".probe%d/%d %d\\n\", x[0], nth[x[0]], x[1])\n\t\tnth[x[0]]++\n\t}\n\tif d := os.Getenv(\"TRUTH\"); d != \"\" {\n\t\tos.WriteFile(d+\"/"+p+"\", []byte(out), 0o600)\n\t}\n}\n")
 	}
-	numbers(true)
+	truthNumbers(dir, pkgs, true)
 	at := t.TempDir()
 	c := exec.Command("go", "test", "-count=1", "./...")
 	c.Dir, c.Env = dir, append(os.Environ(), "TRUTH="+at)
 	if b, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, b)
 	}
-	truth = map[string]int{}
+	truth = truthFrom(at, pkgs)
+	truthNumbers(dir, pkgs, false)
+	return dir, truth
+}
+
+// truthFrom reads what the tests noted.
+func truthFrom(at string, pkgs map[string]map[string]string) map[string]int {
+	truth := map[string]int{}
 	for p := range pkgs {
 		b, err := os.ReadFile(filepath.Join(at, p))
 		must(err)
@@ -82,8 +91,57 @@ func truthModule(t *testing.T, pkgs map[string]map[string]string) (dir string, t
 			must(err)
 		}
 	}
-	numbers(false)
-	return dir, truth
+	return truth
+}
+
+// truthHeads are the values that heads got, as their conditions saw them first: seen(ID, NAME).
+var truthHeads = regexp.MustCompile(`\bseen\((\d+), ([\w.]+)\)`)
+
+// sameRecorded records a module with the numbers that tell values apart. That mustn't change what it does, and each value that a
+// head assigned to a name has to be what the condition got right after that. saw is how many of these there were.
+func sameRecorded(t *testing.T, dir string, pkgs map[string]map[string]string, truth map[string]int) (saw int) {
+	t.Helper()
+	truthNumbers(dir, pkgs, true)
+	at := t.TempDir()
+	t.Setenv("TRUTH", at)
+	f := filepath.Join(at, "t.json")
+	record([]string{"-dir", dir, "-run", "^TestAll$", "-o", f})
+	tr, _, _ := open("test", []string{"-t", f}, nil)
+	if got := truthFrom(at, pkgs); !maps.Equal(got, truth) {
+		for k, v := range truth {
+			if got[k] != v {
+				t.Errorf("%s is %b, but %b while it is recorded", k, v, got[k])
+			}
+		}
+	}
+	for _, n := range tr.Nodes {
+		if n.Up < 0 || tr.Fns[n.Fn].Name != "seen" {
+			continue
+		}
+		up := tr.Nodes[n.Up]
+		file := tr.Fns[up.Fn].File
+		for _, m := range truthHeads.FindAllStringSubmatch(strings.Split(tr.Files[file], "\n")[n.Line-1], -1) {
+			if m[1] != n.In[0] {
+				continue
+			}
+			got := ""
+			for _, v := range up.Vals { // the last one before the call. What came earlier can have been changed by another name
+				if v.Q > n.At {
+					break
+				}
+				if got = ""; v.Line == n.Line && slices.Contains(v.N, m[2]) {
+					got = v.V[slices.Index(v.N, m[2])]
+				}
+			}
+			if got == "" { // the step of a loop has it only after the first round
+				continue
+			}
+			if saw++; got != n.In[1] {
+				t.Errorf("%s:%d: %s was %s, but the recording says %s", file, n.Line, m[2], n.In[1], got)
+			}
+		}
+	}
+	return
 }
 
 // judged compares what codetrace says with the truth. wrong has a line for each answer that names a constant that isn't in

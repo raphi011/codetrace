@@ -49,6 +49,8 @@ type Loop struct {
 	Body int `json:"body"`
 	End  int `json:"end"`
 	Seg  int `json:"seg"`
+
+	After []string `json:"after,omitempty"` // names whose v of its first line tells what they have after a round, not at its start
 }
 type Def struct {
 	Kind string `json:"kind,omitempty"` // type, func, field, const, var, param or package

@@ -362,6 +362,7 @@ func deepCopy[T any](v T) T {
 type ins struct {
 	off int
 	s   string
+	cut int // so much of the source after it becomes blanks
 }
 
 // instrument reads the module and writes instrumented copies to tmp, with an overlay file that swaps them in.
@@ -729,12 +730,14 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 	fset := p.Fset
 	kept := givenOut(p.TypesInfo, f, hide)
 	held := holdersOf(p, f)
+	head := headsOf(p, f, held)
 	var set ast.Stmt // whose values are logged right after it
 	off := func(x token.Pos) int { return fset.PositionFor(x, false).Offset }
 	lc := func(x token.Pos) [2]int { q := fset.PositionFor(x, false); return [2]int{q.Line, q.Column} }
 	line := func(x token.Pos) int { return fset.PositionFor(x, false).Line }
 	var is []ins
-	add := func(x token.Pos, s string) { is = append(is, ins{off(x), s}) }
+	add := func(x token.Pos, s string) { is = append(is, ins{off(x), s, 0}) }
+	cut := func(x token.Pos, n int) { is = append(is, ins{off(x), "", n}) }
 	add(f.Name.End(), "; import \x00_ "+strconv.Quote(t.Module+"/zztrace"))
 	uid := 0
 	deferred := map[*ast.FuncLit]bool{}
@@ -754,13 +757,13 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 		}
 		return ""
 	}
-	// vals logs what was assigned, and from is where it came from.
-	vals := func(ln int, from []ast.Expr, later ast.Expr, es ...ast.Expr) string {
+	// vals logs those of es that keep wants, or all, right after they were assigned. from is where that came from.
+	vals := func(ln int, from []ast.Expr, keep func(ast.Expr) bool, es ...ast.Expr) string {
 		var a []string
 		hush := slices.ContainsFunc(from, func(e ast.Expr) bool { return hushes(p.TypesInfo, e, hide) })
 		caught := hide != nil && len(from) == 1 && isBuiltin(p.TypesInfo, from[0], "recover")
 		for _, e := range es {
-			if e == nil {
+			if e == nil || keep != nil && !keep(e) {
 				continue
 			}
 			if tt := p.TypesInfo.TypeOf(e); tt != nil {
@@ -768,7 +771,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 					continue
 				}
 			}
-			if n := pure(e); n != "" && names.same(p.TypesInfo, es, e, append(from[:len(from):len(from)], later)...) {
+			if n := pure(e); n != "" && names.same(p.TypesInfo, es, e, from...) {
 				v := n
 				if hush || kept[rootVar(p.TypesInfo, e)] {
 					v = "\x00_.Hidden{}"
@@ -791,12 +794,14 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 		}
 		return fmt.Sprintf("\x00_.V(\x00f, %d, %s); ", ln, strings.Join(a, ", "))
 	}
-	stmtVals := func(s ast.Stmt, later ast.Expr) string {
+	stmtVals := func(s ast.Stmt, keep func(ast.Expr) bool) string {
+		set = s
+		defer func() { set = nil }()
 		switch v := s.(type) {
 		case *ast.AssignStmt:
-			return vals(line(v.Pos()), v.Rhs, later, v.Lhs...)
+			return vals(line(v.Pos()), v.Rhs, keep, v.Lhs...)
 		case *ast.IncDecStmt:
-			return vals(line(v.Pos()), nil, later, v.X)
+			return vals(line(v.Pos()), nil, keep, v.X)
 		case *ast.DeclStmt:
 			if g, ok := v.Decl.(*ast.GenDecl); ok && g.Tok == token.VAR {
 				var es, from []ast.Expr
@@ -808,8 +813,19 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 						}
 					}
 				}
-				return vals(line(v.Pos()), from, later, es...)
+				return vals(line(v.Pos()), from, keep, es...)
 			}
+		}
+		return ""
+	}
+	// apart opens a block before a statement, whose label goes next to what is left of it. That comes after the returned text.
+	apart := func(s ast.Stmt, at token.Pos) string {
+		add(at, "{ ")
+		add(s.End(), " }")
+		if l := head.labels[s]; l != nil && l.leaves {
+			cut(l.Label.Pos(), len(l.Label.Name))
+			cut(l.Colon, 1)
+			return l.Label.Name + ": "
 		}
 		return ""
 	}
@@ -832,20 +848,29 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 			add(open, fmt.Sprintf(" \x00_.%s(\x00f, %d); %s", begin, cur, pre))
 		}
 		for i, s := range ss {
-			inner, at := s, s.Pos()
+			inner, at, from := s, s.Pos(), s.Pos()
 			for l, ok := inner.(*ast.LabeledStmt); ok; l, ok = inner.(*ast.LabeledStmt) {
 				inner = l.Stmt
 				switch inner.(type) {
 				case *ast.LabeledStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt: // it names these for break and continue
-				default:
-					at = l.Colon + 1 // where a goto comes in
+					if k := head.labels[inner]; k == nil || k.leaves {
+						continue
+					}
+					from = inner.Pos() // Go's coverage doesn't count here
 				}
+				at = l.Colon + 1 // where a goto comes in
 			}
-			if i > 0 && splits(ss[i-1]) || at != s.Pos() {
-				t.Segs[cur].B = lc(s.Pos())
+			begin := func(at, from token.Pos) {
+				t.Segs[cur].B = lc(from)
 				cur = len(t.Segs)
-				t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(s.Pos()), B: lc(end)})
+				t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(from), B: lc(end)})
 				add(at, fmt.Sprintf(" \x00_.B(\x00f, %d); ", cur))
+			}
+			if after := i > 0 && splits(ss[i-1]); after && from != s.Pos() {
+				begin(s.Pos(), s.Pos())
+				begin(at, from)
+			} else if after || at != s.Pos() {
+				begin(at, from)
 			}
 			if g, ok := s.(*ast.GoStmt); ok {
 				uid++
@@ -862,15 +887,85 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 			if _, ok := inner.(*ast.DeferStmt); ok {
 				add(s.End(), "; defer \x00_.D(\x00f)")
 			}
-			set = s
-			v := stmtVals(s, nil)
-			if set = nil; v != "" {
+			if v := stmtVals(s, nil); v != "" {
 				add(s.End(), "; "+strings.TrimSuffix(v, "; "))
 			}
 		}
 		return first
 	}
 
+	asks := func(log string) string { return strings.TrimSuffix(log, "; ") + " == 0" }
+	switchHead := func(s ast.Stmt, at token.Pos, init ast.Stmt, rest token.Pos) {
+		if init == nil || !head.parts(s) {
+			return
+		}
+		if log := stmtVals(init, nil); log != "" {
+			l := apart(s, at)
+			cut(at, len("switch"))
+			add(rest, log+l+"switch ")
+		}
+	}
+	// loopHead logs what the head of a loop assigns. each is for the start of its rounds, after are the names that its step logs.
+	loopHead := func(v *ast.ForStmt) (each string, after []string) {
+		first, step := "", ""
+		early := func(e ast.Expr) bool { return head.early(v, e) }
+		init, _ := v.Init.(*ast.AssignStmt)
+		if init != nil && init.Tok == token.DEFINE {
+			each = stmtVals(init, func(e ast.Expr) bool { return !early(e) })
+			first = stmtVals(init, early)
+		}
+		if !head.parts(v) {
+			return
+		}
+		moved := ""
+		if v.Init != nil && (init == nil || init.Tok != token.DEFINE) {
+			moved = stmtVals(v.Init, nil)
+		}
+		if v.Post != nil {
+			step = stmtVals(v.Post, func(e ast.Expr) bool {
+				if head.own(v, e) && !early(e) {
+					return false
+				}
+				if n := pureName(e); n != "" {
+					after = append(after, n)
+				}
+				return true
+			})
+		}
+		if first+moved+step == "" {
+			return
+		}
+		uid++
+		turn := fmt.Sprintf("\x00h%d", uid) // has a round begun?
+		l := apart(v, v.For)
+		begin := l
+		if first+step != "" {
+			begin = turn + " := \x00_.Turn{}; " + l
+		}
+		if moved == "" {
+			add(v.For, begin)
+		} else { // the source goes on with a ; or a new line that stands for one
+			cut(v.For, len("for"))
+			add(v.Init.End(), "; "+moved+begin+"for _ = 0")
+		}
+		begun := "\x00_.First(&" + turn + ")"
+		switch {
+		case first+step == "":
+			return
+		case first != "" && step != "":
+			begun = "(" + begun + " && " + asks(first) + " || " + asks(step) + ")"
+		case first != "":
+			begun = "(!" + begun + " || " + asks(first) + ")"
+		case v.Cond == nil:
+			add(v.Body.Lbrace+1, " if !"+begun+" { "+strings.TrimSuffix(step, "; ")+" }; ")
+			return
+		default:
+			begun = "(" + begun + " || " + asks(step) + ")"
+		}
+		add(v.Cond.Pos(), begun+" && (")
+		add(v.Cond.End(), ")")
+		return
+	}
 	fields := func(fl *ast.FieldList) (names []string) {
 		if fl == nil {
 			return
@@ -932,7 +1027,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 	walk = func(root ast.Node, fn int, name, of string) {
 		lits := 0
 		block := func(b *ast.BlockStmt, pre string) int { return list(fn, b.Lbrace+1, b.Rbrace, b.List, "B", pre) }
-		pres := map[*ast.BlockStmt]string{}
+		done := map[*ast.BlockStmt]bool{}
 		ast.Inspect(root, func(n ast.Node) bool {
 			switch v := n.(type) {
 			case *ast.DeferStmt:
@@ -946,16 +1041,13 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 				walk(v.Body, id, nm, of)
 				return false
 			case *ast.IfStmt:
-				pre := pres[v.Body]
 				if v.Init != nil {
-					pre += stmtVals(v.Init, v.Cond)
+					if x := stmtVals(v.Init, nil); x != "" {
+						add(v.Cond.Pos(), asks(x)+" && (")
+						add(v.Cond.End(), ")")
+					}
 				}
-				pres[v.Body] = pre
-				switch e := v.Else.(type) {
-				case *ast.BlockStmt:
-					pres[e] = pre
-				case *ast.IfStmt:
-					pres[e.Body] = pre
+				if e, ok := v.Else.(*ast.IfStmt); ok {
 					// Its condition runs less often than the code around it, so it is a segment, in a block of its own.
 					add(e.Pos(), fmt.Sprintf("{ \x00_.B(\x00f, %d); ", len(t.Segs)))
 					add(e.End(), " }")
@@ -967,12 +1059,10 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 					t.Segs = append(t.Segs, Seg{Fn: fn, A: lc(v.Y.Pos()), B: lc(v.Y.End()), Part: true})
 				}
 			case *ast.ForStmt:
-				if v.Init != nil {
-					pres[v.Body] = stmtVals(v.Init, v.Cond)
-				}
-				s := block(v.Body, pres[v.Body])
-				pres[v.Body] = "done"
-				t.Loops = append(t.Loops, Loop{fn, line(v.Pos()), line(v.Body.Lbrace), line(v.Body.Rbrace), s})
+				each, after := loopHead(v)
+				s := block(v.Body, each)
+				done[v.Body] = true
+				t.Loops = append(t.Loops, Loop{Fn: fn, Line: line(v.Pos()), Body: line(v.Body.Lbrace), End: line(v.Body.Rbrace), Seg: s, After: after})
 			case *ast.RangeStmt:
 				pre := ""
 				if v.Tok != token.ILLEGAL {
@@ -985,21 +1075,27 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 					}
 				}
 				s := list(fn, v.Body.Lbrace+1, v.Body.Rbrace, v.Body.List, begin, pre)
-				pres[v.Body] = "done"
-				t.Loops = append(t.Loops, Loop{fn, line(v.Pos()), line(v.Body.Lbrace), line(v.Body.Rbrace), s})
+				done[v.Body] = true
+				t.Loops = append(t.Loops, Loop{Fn: fn, Line: line(v.Pos()), Body: line(v.Body.Lbrace), End: line(v.Body.Rbrace), Seg: s})
 			case *ast.CaseClause:
 				list(fn, v.Colon+1, v.End()+1, v.Body, "B", "")
 			case *ast.CommClause:
 				list(fn, v.Colon+1, v.End()+1, v.Body, "B", "")
 			case *ast.SwitchStmt:
-				pres[v.Body] = "done"
+				rest := v.Body.Lbrace
+				if v.Tag != nil {
+					rest = v.Tag.Pos()
+				}
+				switchHead(v, v.Switch, v.Init, rest)
+				done[v.Body] = true
 			case *ast.TypeSwitchStmt:
-				pres[v.Body] = "done"
+				switchHead(v, v.Switch, v.Init, v.Assign.Pos())
+				done[v.Body] = true
 			case *ast.SelectStmt:
-				pres[v.Body] = "done"
+				done[v.Body] = true
 			case *ast.BlockStmt:
-				if n != root && pres[v] != "done" {
-					block(v, pres[v])
+				if n != root && !done[v] {
+					block(v, "")
 				}
 			}
 			return true
@@ -1031,7 +1127,8 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 	for _, i := range is {
 		b.Write(src[last:i.off])
 		b.WriteString(strings.ReplaceAll(i.s, own, zz))
-		last = i.off
+		last = i.off + i.cut
+		b.WriteString(strings.Repeat(" ", i.cut))
 	}
 	b.Write(src[last:])
 	b.WriteString("\nvar _ = " + zz + "_.B\n")

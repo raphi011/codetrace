@@ -578,9 +578,19 @@ func Caught(v any) any {
 	return v
 }
 
-func V(call, line int, kv ...any) {
+// Turn tells whether the condition of a loop was asked before.
+type Turn struct{ on bool }
+
+func First(t *Turn) bool {
+	was := t.on
+	t.on = true
+	return !was
+}
+
+// V logs what a statement assigned. In the head of another statement it is a part of the condition.
+func V(call, line int, kv ...any) int {
 	if call < 0 {
-		return
+		return 0
 	}
 	e := ev{K: "v", ID: line, Lag: int(logged.Load())}
 	for i := 0; i+1 < len(kv); i += 2 {
@@ -607,6 +617,7 @@ func V(call, line int, kv ...any) {
 	g, t := here()
 	t.emit(g, t.inside(call, e))
 	mu.Unlock()
+	return 0
 }
 
 // Go comes before a go statement. joined isn't 0 if what it starts calls Join.
