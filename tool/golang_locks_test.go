@@ -23,6 +23,8 @@ type (
 	Shelf struct {
 		mu   sync.Mutex
 		tags map[int]int
+		kind int
+		what any
 	}
 )
 
@@ -137,7 +139,10 @@ func Swapped(i *Item) int {
 	return 0
 }
 
-var shelf = &Shelf{tags: map[int]int{}}
+var (
+	shelf = &Shelf{kind: 1, what: 2, tags: map[int]int{}}
+	both  = []*Shelf{shelf, shelf}
+)
 
 func If(k int) {
 	if s := shelf; s.mu.TryLock() {
@@ -192,6 +197,97 @@ func For(k int) {
 	s.tags[k%50]++
 	s.mu.Unlock()
 }
+
+func After(k int) {
+	var s *Shelf
+	if s = shelf; s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.tags[k%50]++
+	delete(s.tags, k%7)
+	s.mu.Unlock()
+}
+
+func Kind(k int) {
+	switch s := shelf; s.kind {
+	case 1:
+		s.mu.Lock()
+		s.tags[k%50]++
+		delete(s.tags, k%7)
+		s.mu.Unlock()
+	}
+	switch s := shelf; s.what.(type) {
+	case int:
+		s.mu.Lock()
+		s.tags[k%50]++
+		delete(s.tags, k%7)
+		s.mu.Unlock()
+	}
+}
+
+func Step(k int) {
+	var s *Shelf
+	for j := 0; j < 2; j, s = j+1, both[j] {
+		if s != nil {
+			s.mu.Lock()
+			s.tags[k%50]++
+			delete(s.tags, k%7)
+			s.mu.Unlock()
+		}
+	}
+}
+
+type Reel struct{ at int }
+
+func (r *Reel) next() bool {
+	r.at += 10
+	return r.at < 40
+}
+
+func Rounds() (sum int) {
+	var r *Reel
+	for r = (&Reel{}); r.next(); r = (&Reel{r.at + 1}) {
+		sum = sum*100 + r.at
+	}
+	return
+}
+
+func cutOff(l []int) bool {
+	l[0] = 7
+	return true
+}
+
+func Slices(l []int) (sum int) {
+	for l = l[1:]; cutOff(l) && len(l) > 1; l = l[1:] {
+		sum += l[0]
+	}
+	return
+}
+
+func Many(i *Item) int {
+	for i.n = give(0); i.more(); {
+		i.n++
+	}
+	if i.n = give(-9); i.more() && i.more() && i.more() && i.more() && i.more() && i.more() {
+		i.n++
+	}
+	return i.n
+}
+
+func Nil(i *Item) int {
+	switch i.next = nil; i.n {
+	}
+	switch err := try(1); {
+	case err == nil:
+	}
+	switch err := try(2); {
+	case err == nil:
+	}
+	for i.next = (&Item{n: 5}); i.next != nil; i.next = i.next.next {
+	}
+	return i.n
+}
 `
 
 const shelfTest = `package shelf
@@ -204,7 +300,7 @@ import (
 func TestShelf(t *testing.T) {
 	for i, x := range [][2]int{
 		{Named(&Item{}), 2113}, {Any(&Item{}, func(n int) Yes { return n < 3 }), 2113}, {Any(&Item{}, func(n int) bool { return n < 3 }), 2113},
-		{Order(&Item{}), 106}, {Same(&Item{}), 5}, {SameVar(), 5}, {Later(&Item{}), 11}, {Errs(), 1110}, {Swapped(&Item{}), 70},
+		{Order(&Item{}), 106}, {Same(&Item{}), 5}, {SameVar(), 5}, {Later(&Item{}), 11}, {Errs(), 1110}, {Swapped(&Item{}), 70}, {Rounds(), 102132}, {Slices([]int{1, 2, 3, 4}), 14}, {Many(&Item{}), -8}, {Nil(&Item{}), 0},
 	} {
 		if x[0] != x[1] {
 			t.Error(i, x)
@@ -224,6 +320,9 @@ func TestLocks(t *testing.T) {
 				Switch(k)
 				Case(k)
 				For(k)
+				After(k)
+				Kind(k)
+				Step(k)
 			}
 		}()
 	}
@@ -255,6 +354,11 @@ func TestGoHeadsThatCall(t *testing.T) {
 		// err comes after the condition, which could be what makes it safe to read, and where nothing changes it.
 		"Errs":    `err=nil r=10 err="full" r=110 err="full" r=1110`,
 		"Swapped": "",
+		// What a loop starts with is seen by each round, after its condition, as it was before heads were taken apart.
+		"Rounds": "r={at: 10} sum=10 r={at: 21} sum=1021 r={at: 32} sum=102132",
+		"Slices": "l=[7, 3, 4] sum=7 l=[7, 4] sum=14",
+		// Where nothing was logged before, only nil is.
+		"Nil": "i.next=nil err=nil i.next={n: 5, next: nil}",
 	} {
 		var got []string
 		for _, v := range tr.Nodes[call(t, tr, pkg+fn)].Vals {
@@ -268,11 +372,19 @@ func TestGoHeadsThatCall(t *testing.T) {
 	}
 	id := func(fn string) string { return strconv.Itoa(call(t, tr, pkg+fn)) }
 	// What was before a call stands before it.
-	has(t, printed(t, func() { show([]string{id("Order"), "-t", f}) }), "if i.n = 3; i.spoil(98) {    // i.n = 3\n         => #", ".spoil(n=98) -> true\n   70    }\n",
+	has(t, printed(t, func() { show([]string{id("Order"), "-t", f}) }), "if i.n = 3; i.spoil(98) {    // i.n = 3\n         => #", ".spoil(n=98) -> true\n",
 		"for i.n = 5; i.spoil(99); i.n++ {    // i.n = 5\n         => #", "x := give(i.n) + give(1)\n         => #", ".give(n=1) -> 1\n         then x = 100\n",
 		"i.n = 6; x += give(i.n)    // i.n = 6\n         => #", ".give(n=6) -> 6\n         then x = 106\n")
 	has(t, page(t, tr), "if i.n = 3; i.spoil(98) { [i.n = 3]\n", "for i.n = 5; i.spoil(99); i.n++ { [i.n = 5]\n", "x := give(i.n) + give(1)\n", "after the call [x = 100]\n",
 		"i.n = 6; x += give(i.n) [i.n = 6]\n", "after the call [x = 106]\n")
+	has(t, printed(t, func() { show([]string{id("Rounds"), "-t", f}) }), "round 2 of 3: r = {at: 21}\n")
+	has(t, printed(t, func() { show([]string{id("Many"), "-t", f}) }), "give(n=0) -> 0\n         then i.n = 0\n         => #", "give(n=-9) -> -9\n         then i.n = -9\n         => #")
+	for _, n := range []string{"0", "-9"} { // before the calls that are left out
+		_, s, _ := strings.Cut(page(t, tr), "for i.n = give(0); i.more(); {\n")
+		if a, b := strings.Index(s, "after the call [i.n = "+n+"]"), strings.Index(s, "Item.more"); a < 0 || n == "0" && b < a {
+			t.Error(n, s)
+		}
+	}
 	has(t, page(t, tr, "said"), "i.spoil(98) {    <- then i.n = 3, then it called #", "+ give(1)    <- then x = 100\n", "x += give(i.n)    <- then i.n = 6, then it called #", ".give, then x = 106\n")
 	// The step of a loop and its body can assign the same name on one line.
 	for _, fn := range []string{"Same", "SameVar", "Later"} {

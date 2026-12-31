@@ -13,7 +13,7 @@ import (
 // The head of a statement can assign, too. What it assigned is logged before anything else in the head runs, which could
 // change it, so rewrite takes some heads apart: switch o.N = 1; o.N { } becomes { o.N = 1; log; switch o.N { } }, with the label
 // next to the switch. An if can stay whole, as its condition can log first. So can the step of a for, whose values the
-// condition of the next round logs, or the body if there is none. Some values have to wait until the head is over: see when.
+// condition of the next round logs, or the body if there is none.
 
 // heads knows which statements of a file can be taken apart, and what the heads of its loops assign.
 type heads struct {
@@ -73,36 +73,43 @@ func (h *heads) early(v *ast.ForStmt, e ast.Expr) bool {
 	return h.own(v, e) && h.runs(v.Cond) && !h.keeps(e)
 }
 
-// logTime is when the values that a head assigned are logged.
-type logTime int
+// A value that leads on, through a pointer, a map, a list or an interface, is only read where a block of an if or a round of a
+// loop begins. The program can be about to take the lock for what is there, in the head, as in if d := desk; d.mu.TryLock()
+// { }, or after it, and to read a map that another goroutine writes to ends it. Anywhere else such a value is only logged if it
+// is nil.
+
+// logged says which values a log is for.
+type logged int
 
 const (
-	logSoon  logTime = iota // before anything else runs
-	logLate                 // where an if or a loop leads to. A switch doesn't log it: a case can be what didn't get the lock
-	logNever                // that would be too soon, or too late
+	logAll  logged = iota // of a statement by itself, or of each round
+	logHead               // at once, in the head: what leads nowhere, and nil
+	logRest               // in a block of an if: what the head didn't log
 )
 
-// when says that for e, of which rest is what the head still does. To print what is behind a pointer, a map, a list or an
-// interface before that could end the program: the condition can be what takes the lock for it, as in if d := desk;
-// d.mu.TryLock() { }. After it, e can have another value, unless it is a variable that nobody else changes.
-func (h *heads) when(e ast.Expr, rest ...ast.Node) logTime {
-	switch {
-	case !slices.ContainsFunc(rest, h.runs) || shallow(h.p.TypesInfo.TypeOf(e)):
-		return logSoon
-	case h.keeps(e):
-		return logLate
-	}
-	return logNever
+// holds tells whether e still has the value that it was assigned after the rest of a head: nothing is called there, or it is a
+// variable that no call changes.
+func (h *heads) holds(e ast.Expr, rest ...ast.Node) bool {
+	return !slices.ContainsFunc(rest, h.runs) || h.keeps(e)
 }
 
-// step says that for what a loop does after a round. It only has to wait if the loop starts with it, too: then it has always
-// been logged in each round.
-func (h *heads) step(v *ast.ForStmt, e ast.Expr) logTime {
-	w := h.when(e, v.Cond)
-	if a, ok := v.Init.(*ast.AssignStmt); w == logLate && !(ok && slices.ContainsFunc(a.Lhs, func(l ast.Expr) bool { return pureName(l) == pureName(e) })) {
-		return logNever
+// quick tells whether the head can log e at once, if only when it is nil.
+func (h *heads) quick(e ast.Expr) bool {
+	t := h.p.TypesInfo.TypeOf(e)
+	return shallow(t) || nilable(t)
+}
+
+// rounds tells whether each round of a loop logs e when it starts, and nothing else does: it leads on, and the loop starts by
+// assigning it, without making it.
+func (h *heads) rounds(v *ast.ForStmt, e ast.Expr) bool {
+	a, ok := v.Init.(*ast.AssignStmt)
+	if s, is := ast.Unparen(e).(*ast.SelectorExpr); is { // each round has to find the same place
+		if !h.keeps(s.X) || h.sets(v, s.X) {
+			return false
+		}
 	}
-	return w
+	return ok && a.Tok != token.DEFINE && !shallow(h.p.TypesInfo.TypeOf(e)) && h.holds(e, v.Cond) &&
+		slices.ContainsFunc(a.Lhs, func(l ast.Expr) bool { return pureName(l) != "" && pureName(l) == pureName(e) })
 }
 
 // keeps tells whether e is a variable that only the function around it changes, so no call does.
@@ -126,6 +133,29 @@ func (h *heads) keeps(e ast.Expr) bool {
 		return false
 	}
 	return h.held.around(o.Pos()) == in && !slices.ContainsFunc(h.held.setIn[o], func(f ast.Node) bool { return f != in })
+}
+
+// sets tells whether a loop assigns to a variable.
+func (h *heads) sets(v *ast.ForStmt, e ast.Expr) (yes bool) {
+	o := h.p.TypesInfo.ObjectOf(ast.Unparen(e).(*ast.Ident))
+	is := func(e ast.Expr) {
+		if id, ok := e.(*ast.Ident); ok && h.p.TypesInfo.ObjectOf(id) == o {
+			yes = true
+		}
+	}
+	ast.Inspect(v, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, l := range x.Lhs {
+				is(ast.Unparen(l))
+			}
+		case *ast.RangeStmt:
+			is(x.Key)
+			is(x.Value)
+		}
+		return true
+	})
+	return
 }
 
 func (h *heads) runs(n ast.Node) bool {
@@ -153,30 +183,15 @@ func shallow(t types.Type) bool {
 	return false
 }
 
-// ifRest is what an if does until one of its blocks begins: its condition, and the heads of each else if.
-func ifRest(v *ast.IfStmt) (rest []ast.Node) {
-	rest = append(rest, v.Cond)
-	for e, ok := v.Else.(*ast.IfStmt); ok; e, ok = e.Else.(*ast.IfStmt) {
-		rest = append(rest, e.Init, e.Cond)
+func nilable(t types.Type) bool {
+	if t == nil {
+		return false
 	}
-	return
-}
-
-// switchRest is what a switch does until then.
-func switchRest(s ast.Stmt) (rest []ast.Node) {
-	var in []ast.Stmt
-	switch v := s.(type) {
-	case *ast.SwitchStmt:
-		rest, in = append(rest, v.Tag), v.Body.List
-	case *ast.TypeSwitchStmt:
-		return []ast.Node{v.Assign}
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Map, *types.Slice, *types.Interface:
+		return true
 	}
-	for _, c := range in {
-		for _, e := range c.(*ast.CaseClause).List {
-			rest = append(rest, e)
-		}
-	}
-	return
+	return false
 }
 
 // names tells whether a statement assigns to the variable e, or makes another one with its name.

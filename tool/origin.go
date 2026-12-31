@@ -1878,7 +1878,8 @@ func (o *origins) written(i int) []write {
 		n := o.Nodes[node]
 		seg := s.Seg
 		if s.Step > 0 {
-			for _, d := range o.taken(node, i) {
+			ds := o.taken(node, i)
+			for _, d := range ds {
 				ws = append(ws, write{site: i, node: node, lo: d.q, hi: d.q, def: d})
 			}
 			if s.Name != "" && !s.Some && n.Panic == 0 && !n.Open && len(n.Stops) == 0 {
@@ -1886,7 +1887,9 @@ func (o *origins) written(i int) []write {
 			}
 			for _, run := range o.starts(node, o.Loops[s.Step-1].Seg) {
 				q, sure := o.round(node, s, run)
-				if s.Name == "" || !sure { // one with an event can have done a part of it when it failed
+				lacks := s.Some && (o.vague[i] || !slices.ContainsFunc(ds, func(d def) bool { return d.q > run && d.q <= q }))
+				o.work += len(ds)
+				if s.Name == "" || !sure || lacks { // one with an event can have done a part of it when it failed
 					ws = append(ws, write{site: i, node: node, lo: run, hi: q, may: !sure, def: def{site: i, run: run, line: s.At[2], col: s.At[3], val: -1}})
 				}
 			}

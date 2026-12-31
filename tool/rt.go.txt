@@ -570,6 +570,22 @@ type Set struct {
 	Path  string
 }
 
+// Nil is only logged if V is nil, and Full if it isn't: a head logs the one, before anything can be read that needs a lock, and
+// its blocks the other. Log is what they log.
+type Nil struct{ V, Log any }
+type Full struct{ V, Log any }
+
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch x := reflect.ValueOf(v); x.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice:
+		return x.IsNil()
+	}
+	return false
+}
+
 // Caught is what a recover gave, unless it came from a function that is to be redacted.
 func Caught(v any) any {
 	_, t := here()
@@ -599,6 +615,18 @@ func V(call, line int, kv ...any) int {
 	e := ev{K: "v", ID: line, Lag: int(logged.Load())}
 	for i := 0; i+1 < len(kv); i += 2 {
 		n := kv[i].(string)
+		switch x := kv[i+1].(type) {
+		case Nil:
+			if hide(n) || !isNil(x.V) {
+				continue
+			}
+			kv[i+1] = x.Log
+		case Full:
+			if !hide(n) && isNil(x.V) {
+				continue
+			}
+			kv[i+1] = x.Log
+		}
 		e.N = append(e.N, n)
 		if s, ok := kv[i+1].(Set); ok {
 			kv[i+1] = s.P
@@ -606,7 +634,7 @@ func V(call, line int, kv ...any) int {
 				kv[i+1] = field{s.P}
 			}
 			if no := s.object(); no > 0 {
-				for len(e.Set) < i/2 {
+				for len(e.Set) < len(e.N)-1 {
 					e.Set = append(e.Set, "")
 				}
 				e.Set = append(e.Set, strconv.Itoa(no)+"."+s.Path)
@@ -617,6 +645,9 @@ func V(call, line int, kv ...any) int {
 			continue
 		}
 		e.In = append(e.In, snap(kv[i+1 : i+2])[0])
+	}
+	if e.N == nil {
+		return 0
 	}
 	g, t := here()
 	t.emit(g, t.inside(call, e))

@@ -90,6 +90,7 @@ export function build(s: Reading): Row[] {
       }
       const key = i + ':' + L, long = at.length > 5, many = long && !s.all[key];
       (many ? at.slice(0, 1) : at).forEach((k) => { until(T.nodes[k].at); shown = true; frame(k, rs); });
+      if (many) until(T.nodes[at[1]].at);
       if (long) push(rs, 'more', { text: many ? `Show ${at.length - 1} more calls from this line` : `Hide ${at.length - 1} of these calls`, act: { do: 'all', key, on: many } });
       const few = rest.filter((r) => r.by < 0 && r.line === L && r.q >= lo && r.q < hi && !counted.has(r)); few.forEach((r) => counted.add(r));
       if (few.length) { until(few[0].q); shown = true; push(rs, 'rest', { texts: M.rest(few) }); }
@@ -115,7 +116,7 @@ export function build(s: Reading): Row[] {
         const lp = M.loop(n.fn, L);
         if (lp) {
           const after = (k: string) => !!lp.after?.includes(k), shuts = lp.shuts, hits = n.segs.filter((x) => x[0] === lp.seg && x[1] >= lo && x[1] < hi).map((x) => x[1]);
-          const till = lp.after ? hits[0] ?? hi : lo, first = line(L);
+          const till = hits[0] ?? hi, first = line(L);
           for (let j = L + 1; j <= lp.body; j++) line(j, { vals: telling(vals(j, lo, till)) });
           calls(L, lo, hi, till, first);
           if (hits.length) {

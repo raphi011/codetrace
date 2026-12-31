@@ -50,7 +50,7 @@ type goFlow struct {
 	parts    []*types.Interface        // interfaces that one does
 	anyPart  bool                      // a test embeds what can't be looked up
 	heads    *heads                    // of the file
-	when     func(ast.Expr) logTime    // the event of what a head assigns comes, or nil
+	eventful func(ast.Expr) bool       // whether an event can tell what a head assigns, or nil
 	step     int                       // the loop that does this after a round, 1 for the first of loops
 	tested   map[string]bool           // names that the tests use, whose code isn't recorded
 	whole    bool                      // all of the module was read, so nobody else can change what it has
@@ -493,7 +493,7 @@ func (g *goFlow) uses(f *ast.File) {
 				if v == nil || g.heads.own(x, e) {
 					return
 				}
-				if g.heads.declares(x, v) || !g.heads.parts(x) || !g.logs(e, all, from) || g.heads.step(x, e) != logSoon {
+				if g.heads.declares(x, v) || !g.heads.parts(x) || !g.logs(e, all, from) || !shallow(g.info.TypeOf(e)) {
 					g.odd[v] = "the head of a loop changes it, which isn't recorded"
 				}
 			}
@@ -1308,15 +1308,9 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 	case *ast.IfStmt:
 		g.lines(v.Pos(), v.Cond.End())
 		if v.Init != nil {
-			rest := ifRest(v)
-			g.when = func(e ast.Expr) logTime {
-				if w := g.heads.when(e, rest...); w != logNever || g.heads.runs(v.Cond) {
-					return w
-				}
-				return logLate // only in the first block
-			}
+			g.eventful = func(e ast.Expr) bool { return g.heads.quick(e) || g.heads.holds(e, v.Cond) }
 			g.simple(v.Init)
-			g.when = nil
+			g.eventful = nil
 		}
 		g.ex(v.Cond)
 		g.block(v.Body.List, named)
@@ -1425,16 +1419,10 @@ func (g *goFlow) simple(s ast.Stmt) {
 
 // before is a statement in the head of one that is taken apart to log it, if it can be.
 func (g *goFlow) before(of, s ast.Stmt) {
-	g.quiet, g.when = !g.heads.parts(of), func(e ast.Expr) logTime {
-		if l, ok := of.(*ast.ForStmt); ok {
-			return g.heads.when(e, l.Cond)
-		} else if g.heads.when(e, switchRest(of)...) == logSoon {
-			return logSoon
-		}
-		return logNever
-	}
+	l, loop := of.(*ast.ForStmt)
+	g.quiet, g.eventful = !g.heads.parts(of), func(e ast.Expr) bool { return g.heads.quick(e) && !(loop && g.heads.rounds(l, e)) }
 	g.simple(s)
-	g.quiet, g.when = false, nil
+	g.quiet, g.eventful = false, nil
 }
 
 func (g *goFlow) assign(v *ast.AssignStmt) {
@@ -1495,17 +1483,13 @@ func (g *goFlow) write(s ast.Node, e ast.Expr, x *Ex, logged bool) {
 	if a, ok := s.(*ast.AssignStmt); ok {
 		all, from = a.Lhs, a.Rhs
 	}
-	when := logSoon
-	if g.when != nil {
-		when = g.when(e)
-	}
-	if logged && !g.quiet && when != logNever && g.logs(e, all, from) {
+	if logged && !g.quiet && (g.eventful == nil || g.eventful(e)) && g.logs(e, all, from) {
 		if w.Name = pureName(e); w.Name != "" {
 			w.Line = w.At[0]
 		}
 	}
 	if g.place(&w, e); g.step > 0 {
-		w.Step, w.Some = g.step, when == logLate && w.Name != ""
+		w.Step, w.Some = g.step, w.Name != "" && !shallow(g.info.TypeOf(e))
 		if g.quiet {
 			w.From = g.none(w.At, "a goto leads to the head of the loop, and nothing tells whether it did this then")
 		}
@@ -1599,7 +1583,7 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 		g.before(v, v.Init)
 	}
 	g.seg, g.some, g.head = seg, true, true
-	when := func(e ast.Expr) logTime { return g.heads.step(v, e) }
+	told := func(e ast.Expr) bool { return g.heads.quick(e) && !g.heads.rounds(v, e) }
 	if v.Cond != nil {
 		g.ex(v.Cond)
 	}
@@ -1610,7 +1594,7 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 		if g.heads.own(v, s.X) {
 			next[g.held(s.X)] = x
 		} else {
-			g.step, g.quiet, g.when = k, !g.heads.parts(v), when
+			g.step, g.quiet, g.eventful = k, !g.heads.parts(v), told
 			g.write(s, s.X, x, true)
 		}
 	case *ast.AssignStmt:
@@ -1628,7 +1612,7 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 			if g.heads.own(v, l) {
 				next[g.held(l)] = x
 			} else {
-				g.step, g.quiet, g.when = k, !g.heads.parts(v), when
+				g.step, g.quiet, g.eventful = k, !g.heads.parts(v), told
 				g.write(s, l, x, true)
 			}
 		}
@@ -1636,7 +1620,15 @@ func (g *goFlow) loop(v *ast.ForStmt, named []types.Object) {
 	default:
 		g.simple(s)
 	}
-	g.seg, g.head, g.step, g.quiet, g.when = seg, false, 0, false, nil
+	g.seg, g.head, g.step, g.quiet, g.eventful = seg, false, 0, false, nil
+	if a, ok := v.Init.(*ast.AssignStmt); ok { // what isn't followed, but can be taken for what else assigns that name on that line
+		for _, l := range a.Lhs {
+			if (g.heads.early(v, l) || g.heads.rounds(v, l)) && g.logs(l, a.Lhs, a.Rhs) {
+				at := g.span(a)
+				g.Sites = append(g.Sites, FlowSite{Fn: g.fn, Seg: body, At: at, V: -1, Line: at[0], Name: pureName(l), From: g.none(at, "the head of a loop gave it, and nothing tells in which round")})
+			}
+		}
+	}
 	if first != nil {
 		for i, l := range first.Lhs {
 			o := g.held(l)

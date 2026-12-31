@@ -217,7 +217,7 @@ func TestGoHeads(t *testing.T) {
 		"Switch":    "s.Size=4 r=50 s.Size=41 r=51 s.Size=8 r=53",
 		"Again":     "s.Size=1 s.Size=2 s.Size=3 r=3 n=0 n=1 n=2 n=3 n=4 n=5",
 		"Loops":     "s.Size=1 s.Size=3 i=0 i=1 i=2 i=5 r=1 i=6 r=2 i=7 i=0 s.Size=0 i=1 s.Size=10",
-		"Ends":      "s={",
+		"Ends":      "",
 		"Empty":     "n=0 n=1",
 		"Kept":      "i=0 i=1 x=1 r=10 x=11 r=120 x=111 r=130 r=141",
 	} {
@@ -229,7 +229,7 @@ func TestGoHeads(t *testing.T) {
 				}
 			}
 		}
-		if s := strings.Join(got, " "); s != want && !(strings.HasSuffix(want, "{") && strings.HasPrefix(s, want) && len(got) == 1) {
+		if s := strings.Join(got, " "); s != want {
 			t.Errorf("%s:\n got %s\nwant %s", fn, s, want)
 		}
 	}

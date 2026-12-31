@@ -142,7 +142,7 @@ shared.RangeCap2: v: all rounds of the loop share it, as they did before Go 1.22
 shared.RangePtr: what this points to can't be followed: v: all rounds of the loop share it, as they did before Go 1.22
 shared.RangeStruct: what this points to can't be followed: v: all rounds of the loop share it, as they did before Go 1.22
 shared.RangeStruct2: what this points to can't be followed: an element of it was changed at @, and nothing tells which
-steps.F12: the head of a loop called it with what each round changes
+steps.F12: what this points to can't be followed: b: the head of a loop changes it, which isn't recorded
 steps.F13: p: the head of a loop changes it, which isn't recorded
 steps.F14: x: a goto leads to the head of its loop, which isn't recorded
 steps.F17: .N can have changed at @, unless the loop was left before that
@@ -150,5 +150,6 @@ steps.F19: x: each round of the loop has its own, and more than the loop can cha
 steps.F20: .M can have changed at @, unless the loop was left before that
 steps.F21: .M can have changed at @, unless the loop was left before that
 steps.F22: [0] can have changed at @, unless the loop was left before that
+steps.F6: what this points to can't be followed: b: the head of a loop changes it, which isn't recorded
 steps.F8: [1] can have changed at @, unless the loop was left before that
 steps.F9: there are several calls on this line, and nothing tells which one gave it

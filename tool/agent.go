@@ -883,9 +883,6 @@ func (t *Trace) print(i, pick int, full bool) {
 				if len(hits) > 0 {
 					first = hits[0]
 				}
-				if x.After == nil {
-					first = lo
-				}
 				told(l, x.Body, lo, hi, first)
 				last := x.End // of the lines in a round
 				if t.closes(f.File, raw[x.End-1]) {

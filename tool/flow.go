@@ -96,7 +96,7 @@ type FlowSite struct {
 	Seg   int    `json:"seg"`
 	At    [4]int `json:"at"`             // the statement
 	Line  int    `json:"line,omitempty"` // the v event that says it, by its line and a name
-	Name  string `json:"name,omitempty"` // nothing if no event does. Then it happened if its segment ran
+	Name  string `json:"name,omitempty"` // nothing if no event does. Then it happened if its segment ran. With a From of none and nothing that it writes, it only says that nobody knows what an event is of
 	V     int    `json:"v"`              // the variable that it writes, or a part of, or -1
 	To    *Ex    `json:"to,omitempty"`   // the place, unless it is all of the variable
 	C     []int  `json:"c,omitempty"`    // the classes that it writes
@@ -105,7 +105,7 @@ type FlowSite struct {
 	Next  *Ex    `json:"next,omitempty"`  // of a loop's variable: where it comes from after the first round
 	Loop  int    `json:"loop,omitempty"`  // 1 for the first of loops: it is assigned at the start of each round
 	Step  int    `json:"step,omitempty"`  // 1 for the first of loops: it is done after a round, and its event, if it has one, comes before the next one
-	Some  bool   `json:"some,omitempty"`  // with step: its event is missing if no round followed
+	Some  bool   `json:"some,omitempty"`  // with step: its event can be missing
 	Decl  bool   `json:"decl,omitempty"`  // it makes a new variable
 	Wild  string `json:"wild,omitempty"`  // who got it and may write it from then on, which nobody sees
 	Runs  bool   `json:"runs,omitempty"`  // it may run code that isn't recorded
@@ -218,7 +218,7 @@ func (f *Flow) check(c code) error {
 		}
 	}
 	for i, s := range f.Sites {
-		if !in(s.Fn, s.Seg, s.At) || s.V < -1 || s.V >= len(f.Vars) || s.Loop < 0 || s.Loop > len(c.Loops) || s.Step < 0 || s.Step > len(c.Loops) || s.Call < 0 || s.Call > len(f.Calls) || s.Wild == "" && s.From == nil || s.V < 0 && s.To == nil && s.Wild == "" {
+		if !in(s.Fn, s.Seg, s.At) || s.V < -1 || s.V >= len(f.Vars) || s.Loop < 0 || s.Loop > len(c.Loops) || s.Step < 0 || s.Step > len(c.Loops) || s.Call < 0 || s.Call > len(f.Calls) || s.Wild == "" && s.From == nil || s.V < 0 && s.To == nil && s.Wild == "" && (s.Name == "" || s.From.K != exNone) {
 			return fmt.Errorf("flow.sites[%d]: it is nowhere, or writes nothing", i)
 		}
 		for _, x := range []*Ex{s.To, s.From, s.Next} {

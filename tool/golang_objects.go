@@ -65,14 +65,14 @@ func holdersOf(p *packages.Package, f *ast.File) *holders {
 			}
 		case *ast.UnaryExpr:
 			if v.Op == token.AND {
-				h.refers(v.X)
+				h.refers(v.X, true)
 			}
 		case *ast.SliceExpr:
-			h.refers(v.X)
+			h.refers(v.X, isArray(p.TypesInfo.TypeOf(v.X)))
 		case *ast.SelectorExpr: // a method with a pointer receiver takes the address of a variable
 			if s := p.TypesInfo.Selections[v]; s != nil && s.Kind() == types.MethodVal && !isPointer(s.Recv()) {
 				if r := s.Obj().(*types.Func).Signature().Recv(); r != nil && isPointer(r.Type()) {
-					h.refers(v.X)
+					h.refers(v.X, true)
 				}
 			}
 		case *ast.AssignStmt:
@@ -90,10 +90,11 @@ func holdersOf(p *packages.Package, f *ast.File) *holders {
 	return h
 }
 
+func isArray(t types.Type) bool   { _, ok := t.Underlying().(*types.Array); return ok }
 func isPointer(t types.Type) bool { _, ok := t.Underlying().(*types.Pointer); return ok }
 
-// refers notes whose address is taken: the variable that an expression is a part of.
-func (h *holders) refers(e ast.Expr) {
+// refers notes whose address is taken: the variable that an expression is a part of. Without addr it only counts as used elsewhere.
+func (h *holders) refers(e ast.Expr, addr bool) {
 	for {
 		switch v := ast.Unparen(e).(type) {
 		case *ast.SelectorExpr:
@@ -110,7 +111,7 @@ func (h *holders) refers(e ast.Expr) {
 			e = v.X
 		case *ast.Ident:
 			if o := h.p.TypesInfo.ObjectOf(v); o != nil {
-				h.refd[o], h.addr[o] = true, true
+				h.refd[o], h.addr[o] = true, h.addr[o] || addr
 			}
 			return
 		default:

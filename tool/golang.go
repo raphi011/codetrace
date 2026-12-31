@@ -757,8 +757,8 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 		}
 		return ""
 	}
-	// vals logs those of es that keep wants, or all, right after they were assigned. from is where that came from.
-	vals := func(ln int, from []ast.Expr, keep func(ast.Expr) bool, es ...ast.Expr) string {
+	// vals logs those of es that what is for and keep wants, if there is one. from is where that came from.
+	vals := func(ln int, from []ast.Expr, what logged, keep func(ast.Expr) bool, es ...ast.Expr) string {
 		var a []string
 		hush := slices.ContainsFunc(from, func(e ast.Expr) bool { return hushes(p.TypesInfo, e, hide) })
 		caught := hide != nil && len(from) == 1 && isBuiltin(p.TypesInfo, from[0], "recover")
@@ -786,6 +786,16 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 					}
 					v = fmt.Sprintf("\x00_.Set{%s, %s, %q}", v, of, path)
 				}
+				hidden, t := hush || caught || kept[rootVar(p.TypesInfo, e)], p.TypesInfo.TypeOf(e)
+				switch {
+				case what == logAll || what == logHead && shallow(t):
+				case what == logRest && shallow(t), what == logHead && (hidden || !nilable(t)): // whether a hidden value is nil stays hidden, too
+					continue
+				case what == logHead:
+					v = fmt.Sprintf("\x00_.Nil{%s, %s}", n, v)
+				case nilable(t) && !hidden:
+					v = fmt.Sprintf("\x00_.Full{%s, %s}", n, v)
+				}
 				a = append(a, strconv.Quote(n)+", "+v)
 			}
 		}
@@ -794,14 +804,14 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 		}
 		return fmt.Sprintf("\x00_.V(\x00f, %d, %s); ", ln, strings.Join(a, ", "))
 	}
-	stmtVals := func(s ast.Stmt, keep func(ast.Expr) bool) string {
+	stmtVals := func(s ast.Stmt, what logged, keep func(ast.Expr) bool) string {
 		set = s
 		defer func() { set = nil }()
 		switch v := s.(type) {
 		case *ast.AssignStmt:
-			return vals(line(v.Pos()), v.Rhs, keep, v.Lhs...)
+			return vals(line(v.Pos()), v.Rhs, what, keep, v.Lhs...)
 		case *ast.IncDecStmt:
-			return vals(line(v.Pos()), nil, keep, v.X)
+			return vals(line(v.Pos()), nil, what, keep, v.X)
 		case *ast.DeclStmt:
 			if g, ok := v.Decl.(*ast.GenDecl); ok && g.Tok == token.VAR {
 				var es, from []ast.Expr
@@ -813,7 +823,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 						}
 					}
 				}
-				return vals(line(v.Pos()), from, keep, es...)
+				return vals(line(v.Pos()), from, what, keep, es...)
 			}
 		}
 		return ""
@@ -887,7 +897,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 			if _, ok := inner.(*ast.DeferStmt); ok {
 				add(s.End(), "; defer \x00_.D(\x00f)")
 			}
-			if v := stmtVals(s, nil); v != "" {
+			if v := stmtVals(s, logAll, nil); v != "" {
 				add(s.End(), "; "+strings.TrimSuffix(v, "; "))
 			}
 		}
@@ -895,34 +905,29 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 	}
 
 	asks := func(log string) string { return strings.TrimSuffix(log, "; ") + " == 0" }
-	ats := func(want logTime, rest []ast.Node) func(ast.Expr) bool {
-		return func(e ast.Expr) bool { return head.when(e, rest...) == want }
-	}
 	pres := map[ast.Node]string{} // what a block logs when it starts
-	// ifHead logs what the head of an if assigns, of which those that have to wait are for its blocks.
+	// ifHead logs what the head of an if assigns.
 	ifHead := func(v *ast.IfStmt) {
 		if v.Init == nil {
 			return
 		}
-		rest := ifRest(v)
-		if x := stmtVals(v.Init, ats(logSoon, rest)); x != "" {
+		if x := stmtVals(v.Init, logHead, nil); x != "" {
 			add(v.Cond.Pos(), asks(x)+" && (")
 			add(v.Cond.End(), ")")
 		}
-		pres[v.Body] += stmtVals(v.Init, func(e ast.Expr) bool {
-			w := head.when(e, rest...)
-			return w == logLate || w == logNever && !head.runs(v.Cond)
-		})
-		waits := ats(logLate, rest)
+		still := func(e ast.Expr) bool { return head.holds(e, v.Cond) }
+		pres[v.Body] += stmtVals(v.Init, logRest, still)
 		for s := v.Else; s != nil; {
 			e, ok := s.(*ast.IfStmt)
 			if !ok {
-				pres[s] += stmtVals(v.Init, waits)
+				pres[s] += stmtVals(v.Init, logRest, still)
 				return
 			}
-			was := waits
-			waits = func(x ast.Expr) bool { return was(x) && !head.names(e.Init, x) }
-			pres[e.Body] += stmtVals(v.Init, waits)
+			was := still
+			still = func(x ast.Expr) bool {
+				return was(x) && !head.names(e.Init, x) && head.holds(x, e.Init, e.Cond) && (e.Init == nil || head.keeps(x))
+			}
+			pres[e.Body] += stmtVals(v.Init, logRest, still)
 			s = e.Else
 		}
 	}
@@ -930,7 +935,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 		if init == nil || !head.parts(s) {
 			return
 		}
-		if log := stmtVals(init, ats(logSoon, switchRest(s))); log != "" {
+		if log := stmtVals(init, logHead, nil); log != "" {
 			l := apart(s, at)
 			cut(at, len("switch"))
 			add(rest, log+l+"switch ")
@@ -942,70 +947,61 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 		init, _ := v.Init.(*ast.AssignStmt)
 		makes := init != nil && init.Tok == token.DEFINE
 		if makes {
-			each = stmtVals(init, func(e ast.Expr) bool { return !early(e) })
+			each = stmtVals(init, logAll, func(e ast.Expr) bool { return !early(e) })
+		} else if init != nil {
+			each = stmtVals(init, logAll, func(e ast.Expr) bool { return head.rounds(v, e) })
 		}
 		if !head.parts(v) {
 			return
 		}
-		is := ats(logSoon, []ast.Node{v.Cond})
-		steps := func(e ast.Expr) bool { return !head.own(v, e) || early(e) }
-		first, moved, step, first2, step2 := "", "", "", "", "" // those with a 2 have to wait
+		first, moved, step := "", "", ""
 		if makes {
-			first = stmtVals(init, func(e ast.Expr) bool { return early(e) && is(e) })
+			first = stmtVals(init, logHead, early)
 		} else if v.Init != nil {
-			moved, first2 = stmtVals(v.Init, is), stmtVals(v.Init, ats(logLate, []ast.Node{v.Cond}))
+			moved = stmtVals(v.Init, logHead, func(e ast.Expr) bool { return !head.rounds(v, e) })
 		}
 		if v.Post != nil {
-			step = stmtVals(v.Post, func(e ast.Expr) bool { return steps(e) && head.step(v, e) == logSoon })
-			step2 = stmtVals(v.Post, func(e ast.Expr) bool { return steps(e) && head.step(v, e) == logLate })
-			stmtVals(v.Post, func(e ast.Expr) bool {
-				if n := pureName(e); n != "" && steps(e) && head.step(v, e) != logNever {
+			step = stmtVals(v.Post, logHead, func(e ast.Expr) bool {
+				if head.own(v, e) && !early(e) || head.rounds(v, e) {
+					return false
+				}
+				if n := pureName(e); n != "" && head.quick(e) {
 					after = append(after, n)
 				}
-				return false
+				return true
 			})
 		}
-		if first+moved+step+first2+step2 == "" {
+		if first+moved+step == "" {
 			return
 		}
 		l := apart(v, v.For)
 		begin := ""
-		// turns logs one thing when it runs first and another one later. Both logs are 0.
-		turns := func(first, step string) string {
-			if first+step == "" {
-				return ""
-			}
+		begun := ""
+		if first+step != "" {
 			uid++
-			turn := fmt.Sprintf("\x00h%d", uid)
-			begin += turn + " := \x00_.Turn{}; "
-			begun := "\x00_.First(&" + turn + ")"
-			switch {
-			case step == "":
-				return "(" + begun + " != 0 || " + asks(first) + ")"
-			case first == "":
-				return "(" + begun + " == 0 || " + asks(step) + ")"
-			}
-			return "(" + begun + " == 0 && " + asks(first) + " || " + asks(step) + ")"
+			turn := fmt.Sprintf("\x00h%d", uid) // has a round begun?
+			begin = turn + " := \x00_.Turn{}; "
+			begun = "\x00_.First(&" + turn + ")"
 		}
-		sooner, later := turns(first, step), turns(first2, step2)
+		switch { // both logs are 0
+		case first != "" && step != "":
+			begun = "(" + begun + " == 0 && " + asks(first) + " || " + asks(step) + ")"
+		case first != "":
+			begun = "(" + begun + " != 0 || " + asks(first) + ")"
+		case step != "":
+			begun = "(" + begun + " == 0 || " + asks(step) + ")"
+		}
 		if begin += l; moved == "" {
 			add(v.For, begin)
 		} else { // the source goes on with a ; or a new line that stands for one
 			cut(v.For, len("for"))
 			add(v.Init.End(), "; "+moved+begin+"for _ = 0")
 		}
-		switch {
-		case v.Cond == nil && sooner != "":
-			add(v.Body.Lbrace+1, " _ = "+sooner+"; ")
-		case v.Cond != nil && sooner+later != "":
-			if sooner != "" {
-				sooner += " && "
-			}
-			if later != "" {
-				later = " && " + later
-			}
-			add(v.Cond.Pos(), sooner+"(")
-			add(v.Cond.End(), ")"+later)
+		if begun != "" && v.Cond == nil {
+			add(v.Body.Lbrace+1, " _ = "+begun+"; ")
+		} else if begun != "" {
+			add(v.Cond.Pos(), begun+" && (")
+			add(v.Cond.End(), ")")
 		}
 		return
 	}
@@ -1104,7 +1100,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 			case *ast.RangeStmt:
 				pre := ""
 				if v.Tok != token.ILLEGAL {
-					pre = vals(line(v.Pos()), []ast.Expr{v.X}, nil, v.Key, v.Value)
+					pre = vals(line(v.Pos()), []ast.Expr{v.X}, logAll, nil, v.Key, v.Value)
 				}
 				begin := "B"
 				if x := p.TypesInfo.TypeOf(v.X); x != nil {

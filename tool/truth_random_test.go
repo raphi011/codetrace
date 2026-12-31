@@ -1023,7 +1023,7 @@ func (d *dice) statement() {
 	}
 }
 
-// lock is a statement whose condition takes the lock of what its head assigned.
+// lock is a statement whose head assigns what needs a lock. The condition takes that, or a case, or what comes after it.
 func (d *dice) lock() {
 	v, x, set := d.name(), d.name(), " := "
 	take := "func() bool { " + v + ".mu.Lock(); return true }()"
@@ -1033,7 +1033,21 @@ func (d *dice) lock() {
 		d.w("var %s *vault", v)
 		set = " = "
 	}
-	switch s := v + set + "safe"; d.IntN(5) {
+	k := d.IntN(9)
+	if k > 6 && set == " := " { // it is used after the head
+		d.w("var %s *vault", v)
+		set = " = "
+	}
+	switch s := v + set + "safe"; k {
+	case 5:
+		d.w("switch %s; %s.kind {\ncase 1:\n%[2]s.mu.Lock()\n%s\n}", s, v, in)
+	case 6:
+		d.w("switch %s; %s.what.(type) {\ncase int:\n%[2]s.mu.Lock()\n%s\n}", s, v, in)
+	case 7:
+		d.w("if %s; %s == nil {\n}\n%[2]s.mu.Lock()\n%s", s, v, in)
+	case 8:
+		j := d.name()
+		d.w("for %s := 0; %[1]s < 3; %[1]s, %s = %[1]s+1, safe {\nif %[2]s != nil {\n%[2]s.mu.Lock()\n%s\n}\n}", j, v, in)
 	case 0:
 		d.w("if %s; %s {\n%s\n}", s, take, in)
 	case 1:
@@ -1257,9 +1271,11 @@ type vault struct {
 	mu   sync.Mutex
 	tags map[int]string
 	n    int
+	kind int
+	what any
 }
 
-var safe = &vault{tags: map[int]string{}}
+var safe = &vault{kind: 1, what: 2, tags: map[int]string{}}
 
 func init() {
 	go func() {
