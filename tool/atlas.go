@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -607,6 +608,29 @@ func (a *atlas) docs() {
 		if p, ok := at[in[path.Dir(f)]]; ok && s != "" && a.Pkgs[p].Doc == "" {
 			a.Pkgs[p].Doc = oneLine(cut(strings.Join(strings.Fields(s), " "), 240))
 		}
+	}
+}
+
+// addChanges puts what branches change on the map.
+func (a *atlas) addChanges(l []changesFile, href func(file string) string) {
+	for _, c := range l {
+		all := 0
+		for _, n := range c.States {
+			all += n
+		}
+		differ := "none"
+		if n := c.States[unlike]; n > 0 {
+			differ = strconv.Itoa(n)
+		}
+		x := atlasPage{Kind: "changes", Title: oneLine(cmp.Or(c.Title, "Without a title")), About: oneLine(cut("Before: "+c.base.String()+". After: "+c.head.String()+".", 400)),
+			Say: fmt.Sprintf("%s, %s seen to behave differently. %s", count(all, "changed function", "changed functions"), differ, c.Date), Do: "codetrace changes view -t " + inShell(c.file)}
+		if !c.here {
+			x.Say += ". It wasn't made here, so it can be made up"
+		}
+		if href != nil {
+			x.Href = href(c.file)
+		}
+		a.Pages = append(a.Pages, x)
 	}
 }
 

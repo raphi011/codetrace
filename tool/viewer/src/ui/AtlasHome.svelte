@@ -18,7 +18,8 @@
   const FEW = 8; let more = $state<Record<string, boolean>>({});
   const some = <T,>(id: string, l: T[]) => (more[id] ? l : l.slice(0, FEW));
   // What was made to be read, by the kind of atlasPage in atlas.go. Each new kind needs a name here.
-  const kinds = [{ id: 'path', name: 'Paths', says: 'Stories of tests in an order that introduces the project to someone new.' }].map((k) => ({ ...k, pages: D.pages.filter((p) => p.kind === k.id) })).filter((k) => k.pages.length);
+  const kinds = [{ id: 'path', name: 'Paths', says: 'Stories of tests in an order that introduces the project to someone new.' },
+    { id: 'changes', name: 'Changes', says: 'What a branch, or work that isn’t committed, does differently, beside its diff. Each compares two states of the code, which can be others than the one of this map.' }].map((k) => ({ ...k, pages: D.pages.filter((p) => p.kind === k.id) })).filter((k) => k.pages.length);
   const hot = $derived(D.hot[A.by]), of = (i: number) => D.fns[i][hot.by], most = $derived(hot.fns.length ? of(hot.fns[0]) : 1);
   const link = 'font-mono text-[13px] wrap-anywhere text-left hover:text-accent hover:underline', h2 = 'text-[19px] leading-tight font-semibold tracking-tight';
 </script>

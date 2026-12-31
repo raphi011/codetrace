@@ -38,6 +38,7 @@ func atlasCommand(args []string) {
 		a := ix.atlas(inDir(dir))
 		if len(names) == 0 {
 			a.addPaths(pathsOf(ix.Dir), nil)
+			a.addChanges(changesOf(ix.Dir), nil)
 			a.print()
 		}
 		for i, name := range names {
@@ -53,6 +54,7 @@ func atlasCommand(args []string) {
 	}
 	a := ix.atlas(inDir(ix.Dir))
 	a.addPaths(pathsOf(ix.Dir), nil)
+	a.addChanges(changesOf(ix.Dir), nil)
 	if out == "" {
 		home, err := indexHome(ix.Dir)
 		must(err)
@@ -208,9 +210,11 @@ func (a *atlas) print() {
 		fmt.Println("To see more calls:", a.Do.Record)
 	}
 
-	if len(a.Pages) > 0 {
-		fmt.Println("\nPaths, stories in an order for someone new:")
-		for _, p := range a.Pages {
+	for _, k := range []struct{ kind, head string }{{"path", "Paths, stories in an order for someone new:"}, {"changes", "What branches change, each between two states of the code that needn't be the one here:"}} {
+		for i, p := range slices.DeleteFunc(slices.Clone(a.Pages), func(p atlasPage) bool { return p.Kind != k.kind }) {
+			if i == 0 {
+				fmt.Println("\n" + k.head)
+			}
 			fmt.Printf("  %s (%s): %s\n", p.Title, p.Say, p.Do)
 		}
 	}

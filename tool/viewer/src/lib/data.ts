@@ -1,8 +1,8 @@
-import type { Review, Trace } from './types';
+import type { Changes, Review, Trace } from './types';
 
 // What codetrace puts into the page, see ../../../page.go: each value and the code of the runs once, packed as gzip in base64.
 type Run = Omit<Trace, 'nodes'> & { code: number; nodes: Record<'in' | 'out' | 'post' | 'vals', unknown>[] };
-interface Packed { values: string[]; codes: Partial<Trace>[]; runs: Run[]; review?: Review; of?: [number, number][] }
+interface Packed { values: string[]; codes: Partial<Trace>[]; runs: Run[]; review?: Review; changes?: Changes; of?: [number, number][] }
 
 /** What an element of the page holds, unpacked. */
 export async function unpack<T>(id: string): Promise<T | null> {
@@ -14,7 +14,7 @@ export async function unpack<T>(id: string): Promise<T | null> {
   }
   return t[0] === '{' ? JSON.parse(t) : null; // plain in tests
 }
-async function read(): Promise<Trace | Review | null> {
+async function read(): Promise<Trace | Review | Changes | null> {
   const d = await unpack<Packed>('trace');
   if (!d) return null;
   const { values } = d, put = (l: unknown) => ((l as number[] | null) || []).map((k) => values[k]);
@@ -23,6 +23,7 @@ async function read(): Promise<Trace | Review | null> {
     for (const x of r.origin.steps as unknown as Record<string, unknown>[]) for (const k of ['n', 'v', 'h', 'w']) x[k] = values[x[k] as number];
     return { ...r, ...d.codes[r.code] } as unknown as Trace;
   });
+  if (d.changes) { d.changes.runs = d.of!.map(([a, b]) => [runs[a] ?? null, runs[b] ?? null]); return d.changes; }
   if (!d.review) return runs[0];
   (d.review.findings ||= []).forEach((f, i) => { const [a, b] = d.of![i]; f.proof.before = a < 0 ? [] : [runs[a]]; f.proof.after = b < 0 ? [] : [runs[b]]; });
   return d.review;

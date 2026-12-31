@@ -172,6 +172,16 @@ func takeSnapshot(root, only, with string, but ...string) (*snapshot, error) {
 			list = append(list, entry{p, p})
 		}
 	}
+	more, err := s.asked(with)
+	if err != nil {
+		return nil, err
+	}
+	return s, s.fill(append(list, more...))
+}
+
+// asked lists what -with names.
+func (s *snapshot) asked(with string) (list []entry, err error) {
+	top, root := s.top, s.root
 	for _, w := range strings.Split(with, ",") {
 		if w == "" {
 			continue
@@ -208,7 +218,7 @@ func takeSnapshot(root, only, with string, but ...string) (*snapshot, error) {
 			return nil, err
 		}
 	}
-	return s, s.fill(list)
+	return list, nil
 }
 
 // fill copies the files into base and sorts out the links.
@@ -220,6 +230,11 @@ func (s *snapshot) fill(list []entry) error {
 	if s.base, err = filepath.EvalSymlinks(tmp); err != nil {
 		return err
 	}
+	return s.lay(list)
+}
+
+// lay copies files into base, unless it has them.
+func (s *snapshot) lay(list []entry) error {
 	to, err := os.OpenRoot(s.base) // it refuses to write anywhere else
 	if err != nil {
 		return err

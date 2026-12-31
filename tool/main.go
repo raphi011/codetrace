@@ -139,11 +139,12 @@ type Trace struct {
 	Test    string              `json:"test,omitempty"` // passed or failed, if the adapter tells
 	Why     string              `json:"why,omitempty"`  // what a failed test said
 
-	quiet map[int]int   // how often segments ran in calls that aren't recorded, or -1 where that isn't known
-	odd   []string      // what contradicts itself in it
-	known *knownLines   // its lines, once they were needed
-	jumps map[int][]int // the j of each call, also those that left nothing out
-	after *Trace        // the run with the fix, while a finding is checked
+	quiet  map[int]int   // how often segments ran in calls that aren't recorded, or -1 where that isn't known
+	odd    []string      // what contradicts itself in it
+	known  *knownLines   // its lines, once they were needed
+	jumps  map[int][]int // the j of each call, also those that left nothing out
+	after  *Trace        // the run with the fix, while a finding is checked
+	family [][]int       // see kidsOf
 }
 type Check struct {
 	Tool       string   `json:"tool,omitempty"` // the independent witness, if there was one
@@ -372,25 +373,28 @@ func few(s []string) []string {
 const usage = `codetrace: see what one test really did
 
   codetrace record -run TestName [-pkg ./api] [-view]   record a test into trace.json
-  codetrace view                                        open the trace as a page
-  codetrace serve [FOLDER]                              a list of all recordings there, each with a chat: ask an agent on this machine
+  codetrace view                                        open the recording as a page
+  codetrace serve [FOLDER]                              all projects, recordings and reviews there in one place, with an agent to ask
 
-For a whole project:
+For a whole project, first index, then the others:
   codetrace index              which tests reach which code, or -h for all it can do
+  codetrace atlas              the map: what calls what, where to start, what no test reaches. -text prints it
   codetrace find FUNCTION      the tests that reach a function, best first
-  codetrace path               stories in an order that introduces the project, or -h for all it can do
   codetrace behaviour FUNCTION what a function was given and what came of it, in all recordings of the index
-  codetrace atlas              one map of it: what calls what, where to start, what no test reaches. -text prints it
+  codetrace path               stories in an order that introduces the project, or -h for all it can do
 
-For an agent that explains the trace:
+For an agent that explains a recording, or for the terminal:
   codetrace guide              what to do, from start to end
   codetrace outline            the call tree with IDs
   codetrace show ID...         one call: lines that ran, values, results
   codetrace origin ID NAME     where a value came from: assignments, results and arguments, back to its inputs
   codetrace history [ID]       the objects that changed, or what is known of one from first to last
   codetrace annotate FILE      check notes and add the valid ones ("-" reads stdin)
-  codetrace notes              list the notes in the trace
-  codetrace guide WHAT         more of the skill: record, evidence, notes, story, path, review or copy
+  codetrace notes              list the notes in the recording
+  codetrace guide WHAT         more of the skill: record, evidence, notes, story, path, review, changes or copy
+
+For a branch, or work that isn't committed:
+  codetrace changes            what it changes in behaviour: records tests before and after, and compares them. -h for all it can do
 
 To review code, with findings that were run:
   codetrace review             list the findings, or -h for all it can do
@@ -431,6 +435,8 @@ func main() {
 		originCommand(a)
 	case "review":
 		review(a)
+	case "changes":
+		changesCommand(a)
 	case "index":
 		indexCommand(a)
 	case "find":

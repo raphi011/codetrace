@@ -9,7 +9,7 @@
   // The start page of codetrace serve: what was recorded in a folder, the newest first.
   const list = shelf.list!, good = list.cards.filter((c) => !c.bad), bad = list.cards.filter((c) => c.bad);
   let text = $state(''), last = '', input = $state<HTMLInputElement>(), ol = $state<HTMLElement>(), box: HTMLElement;
-  // A path of a project stands there, unless it's looked for.
+  // The paths and changes of a project stand there, unless it's looked for.
   const projects = list.projects ?? [], rows = good.filter((c) => !projects.some((p) => p.id === c.in));
   const shown = $derived(text.trim() ? matching(good, text) : rows), broken = $derived(matching(bad, text));
   /** Two with the same title are told apart by where they are, which is always there. */
@@ -46,14 +46,14 @@
     {#if projects.length}
       <ul class="mt-8 grid gap-3" aria-label="Projects">
         {#each projects as p (p.id)}
-          {const paths = good.filter((c) => c.in === p.id)}
+          {const own = good.filter((c) => c.in === p.id)}
           <li class="rounded-lg border bg-surface">
             <a href="map-{p.id}/" class="group flex items-center gap-4 rounded-lg px-4 py-3.5 -outline-offset-2 hover:bg-raised/50">
               <Map size={18} class="shrink-0 text-accent" aria-hidden="true" />
               <span class="min-w-0 flex-1"><span class="block text-[17px] leading-snug font-semibold wrap-anywhere">{p.name}</span><span class="mt-0.5 block text-[13px] leading-relaxed text-mut wrap-anywhere">Its map, where to start, and what each function did in {p.recordings === 1 ? '1 recording' : p.recordings + ' recordings'}</span>{#if projects.some((o) => o !== p && o.name === p.name)}<span class="block font-mono text-xs leading-relaxed text-mut wrap-anywhere">{p.dir}</span>{/if}</span>
               <ChevronRight size={18} class="shrink-0 text-mut group-hover:text-ink" aria-hidden="true" />
             </a>
-            {#if paths.length}<ul class="border-t px-4 py-2 pl-[3.125rem]">{#each paths as c (c.id)}<li class="py-1 leading-snug wrap-anywhere"><a class="font-medium text-accent hover:underline" href={shelf.href(c)}>{c.title}</a> <span class="text-[13px] text-mut">Path, {holds(c)}</span></li>{/each}</ul>{/if}
+            {#if own.length}<ul class="border-t px-4 py-2 pl-[3.125rem]">{#each own as c (c.id)}<li class="py-1 leading-snug wrap-anywhere"><a class="font-medium text-accent hover:underline" href={shelf.href(c)}>{c.title}</a> <span class="text-[13px] text-mut">{kind(c)}, {holds(c)}</span></li>{/each}</ul>{/if}
           </li>
         {/each}
       </ul>
@@ -68,7 +68,7 @@
           <li class="border-b">
             <a href={shelf.href(c)} data-id={c.id} class="group flex items-center gap-4 rounded-md px-3 py-3.5 -outline-offset-2 hover:bg-surface focus-visible:bg-surface" onclick={() => (last = c.id)}>
               <span class="min-w-0 flex-1">
-                <span class="flex flex-wrap items-baseline gap-x-3 text-[13px] text-mut"><span class="font-semibold {c.kind === 'review' ? 'text-warn' : c.steps ? 'text-accent' : ''}">{kind(c)}</span><time>{c.date}</time></span>
+                <span class="flex flex-wrap items-baseline gap-x-3 text-[13px] text-mut"><span class="font-semibold {c.kind !== 'trace' ? 'text-warn' : c.steps ? 'text-accent' : ''}">{kind(c)}</span><time>{c.date}</time></span>
                 <span class="mt-0.5 block text-[17px] leading-snug font-semibold text-pretty wrap-anywhere">{c.title}</span>
                 <span class="mt-1 block text-[13px] leading-relaxed text-mut wrap-anywhere">{facts(c)}</span>
                 <span class="block text-xs leading-relaxed text-mut wrap-anywhere"><span class="font-mono">{c.name}</span>{#if c.git}, <span title={c.git.subject}>at <span class="font-mono">{c.git.commit.slice(0, 7)}</span>{c.git.branch ? ' on ' + c.git.branch : ''}</span>{c.git.dirty ? ' with uncommitted changes' : ''}{/if}</span>
@@ -89,7 +89,7 @@
             {#each broken as c (c.id)}
               <li class="border-t border-dashed px-3 py-3">
                 <p class="text-[15px] font-medium wrap-anywhere">{c.title}</p>
-                <p class="mt-0.5 text-[13px] leading-normal text-mut wrap-anywhere"><span class="font-mono text-xs">{c.name}</span>: {c.bad}. {c.kind !== 'trace' ? 'How to go on:' : 'Record it again:'}</p>
+                <p class="mt-0.5 text-[13px] leading-normal text-mut wrap-anywhere"><span class="font-mono text-xs">{c.name}</span>: {c.bad}. {c.kind === 'changes' ? 'Make it again:' : c.kind !== 'trace' ? 'How to go on:' : 'Record it again:'}</p>
                 <code class="mt-1.5 block rounded-md bg-surface px-2.5 py-1.5 font-mono text-xs leading-relaxed wrap-anywhere select-all">{c.do}</code>
               </li>
             {/each}

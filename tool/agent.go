@@ -119,11 +119,19 @@ func open(name string, args []string, more func(*flag.FlagSet)) (*Trace, string,
 		args = fl.Args()[1:]
 	}
 	if f, id, ok := strings.Cut(*path, "#"); ok {
+		if b, err := os.ReadFile(f); err == nil && isChanges(b) {
+			t, err := openChanges(f).run(id)
+			must(err)
+			return t, *path, rest
+		}
 		return openReview(f).trace(id), *path, rest
 	}
 	b, err := os.ReadFile(*path)
 	if err != nil {
 		die("%v. Record one first: codetrace record -run TestName", err)
+	}
+	if isChanges(b) {
+		die("%s has what a branch changes, with several recordings. Name a test by its number, as in -t '%s#1', or '%[1]s#1/after' for the run after the change", *path, *path)
 	}
 	if isReview(b) {
 		die("%s is a review. Name a finding, as in -t '%s#ID', or '%[1]s#ID/after' for the run with its fix", *path, *path)
@@ -1396,7 +1404,7 @@ func annotate(args []string) {
 		f.BoolVar(&clear, "clear", false, "remove all notes first")
 	})
 	if strings.Contains(path, "#") {
-		die("a finding gets its story with codetrace review add, see codetrace guide review")
+		die("this is a part of a file with several runs. A finding gets its story with codetrace review add, and a branch its words with codetrace changes annotate")
 	}
 	added, bad, hide := 0, 0, false
 	if clear {

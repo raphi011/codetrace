@@ -21,6 +21,26 @@ export interface Proof {
 /** A file that isn't in the repository like this. */
 export interface Change { file: string; fix?: boolean; new?: boolean; lines: { op: string; n: number; t: string }[] | null }
 
+// What a branch changes in behaviour, as `codetrace changes` writes it, see ../../../changes.go.
+export interface Side { name: string; commit: string; subject: string; tree?: boolean }
+export interface Differs { state: string; kind: string; what: string; a?: string; b?: string; line?: number; test: number; call: [number, number]; more?: number }
+export interface ChangedLine { op: string; n: number; t: string; ran?: string; why?: string }
+export interface ChangedFn {
+  name: string; file: string; line: number; was?: string; wasIn?: string; how?: string; open?: string; state: string; says: string;
+  lines?: ChangedLine[]; diffs?: Differs[]; others?: number; more?: string[]; first?: Differs; tests?: string[]; note?: { text: string };
+}
+export interface ChangedTest {
+  id: string; was?: string; why: string; command: string; said: [string, string]; failed: [string, string]; missing: [string, string]; changed: string; laid?: string[]; checks: [string, string]; calls: [number, number];
+  diffs?: Differs[]; /** For each call before, the same one after, or -1. */ to?: number[];
+}
+export interface Changes {
+  changes: number; title: string; root: string; path?: string; date: string; base: Side; head: Side; how: string[] | null; count: { all: number; recorded: number; tested: number; start: number; unrun: number; unknown: number };
+  fns: ChangedFn[] | null; further: ChangedFn[] | null; beyond?: number; renamed?: ChangedFn[]; outside: { file: string; lines: ChangedLine[]; names?: string[]; used?: string[] }[] | null;
+  files: { file: string; is: string; was?: string; kind: string; why?: string; tests?: string[] }[] | null; tests: ChangedTest[] | null; news: { id: string; is: string; says: string }[] | null; notes: string[] | null; summary?: { text: string };
+  /** This machine made it. Without it all of this is only what a file says. */ here?: boolean;
+  /** Of each test, before and after. */ runs: [Trace | null, Trace | null][];
+}
+
 // The trace as `codetrace record` writes it, see ../../../main.go.
 export interface Fn { name: string; pkg: string; file: string; line: number; body: number; end: number; params: string[]; results: string[]; seg: number; recv?: boolean; lit?: boolean; of?: string; defer?: boolean }
 export interface Seg { fn: number; a: [number, number]; b: [number, number] }

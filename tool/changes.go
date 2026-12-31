@@ -1,0 +1,719 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// What a branch changes in behaviour. Both ends are copied, each gets an index of its own, a few tests that ran changed lines are recorded
+// on both, and what is stable on each side and different between them is a difference. All else is named for what it is.
+
+func now() string { return time.Now().Format(day) }
+
+const changesVersion = 1 // of the file
+
+// Changes is the file. All in it was worked out by codetrace, but for the words, which are checked against the recordings.
+type Changes struct {
+	Changes int           `json:"changes"` // first in the file, so that serve knows it
+	Title   string        `json:"title"`
+	Root    string        `json:"root"`
+	Path    string        `json:"path,omitempty"` // of the file, for the page
+	Date    string        `json:"date"`
+	Base    Side          `json:"base"`
+	Head    Side          `json:"head"`
+	Lang    Lang          `json:"lang"`
+	Adapter string        `json:"adapter"`
+	Options ChangeOptions `json:"options"`
+	How     []string      `json:"how"` // how the tests were chosen
+	Count   LineCount     `json:"count"`
+	Fns     []ChangedFn   `json:"fns"`
+	Outside []ChangedPart `json:"outside"`           // code that isn't in a function
+	Further []ChangedFn   `json:"further"`           // functions that didn't change and do something else now
+	Beyond  int           `json:"beyond,omitempty"`  // more of them than are listed
+	Renamed []ChangedFn   `json:"renamed,omitempty"` // with the same code, under another name or in another file
+	Files   []ChangedFile `json:"files"`             // that aren't code of the module
+	Tests   []ChangedTest `json:"tests"`             // that were recorded
+	News    []TestNews    `json:"news"`              // tests that are new, gone, or say something else now
+	Notes   []string      `json:"notes"`
+	Summary *Word         `json:"summary,omitempty"`
+	Here    bool          `json:"here,omitempty"`   // for the page: this machine made it. No file is believed that
+	Packed  []byte        `json:"packed,omitempty"` // the recordings
+
+	before, after []*Trace // by test, or nil
+}
+
+// ChangeOptions are how it was made.
+type ChangeOptions struct {
+	Run     string        `json:"run,omitempty"`
+	Pkg     string        `json:"pkg,omitempty"`
+	Tests   int           `json:"tests"` // at most
+	Times   int           `json:"times"`
+	Skip    string        `json:"skip,omitempty"`
+	Short   bool          `json:"short,omitempty"`
+	Redact  string        `json:"redact,omitempty"`
+	With    string        `json:"with,omitempty"`
+	Env     string        `json:"env,omitempty"`
+	Timeout time.Duration `json:"timeout,omitempty"`
+}
+
+// LineCount counts the changed lines with code in functions, those that are gone and those that are new.
+type LineCount struct {
+	All      int `json:"all"`
+	Recorded int `json:"recorded"` // ran in a test that was recorded
+	Tested   int `json:"tested"`   // ran only in others
+	Start    int `json:"start"`    // only run before or after the tests
+	Unrun    int `json:"unrun"`    // no test ran them
+	Unknown  int `json:"unknown"`
+}
+
+func (n LineCount) String() string {
+	l := []string{}
+	for _, x := range []struct {
+		n int
+		s string
+	}{{n.Recorded, "ran in the recorded tests"}, {n.Tested, "ran only in other tests"}, {n.Start, "run only before or after the tests"}, {n.Unrun, "ran in no test"}, {n.Unknown, "unknown"}} {
+		if x.n > 0 {
+			l = append(l, fmt.Sprintf("%d %s", x.n, x.s))
+		}
+	}
+	if n.All == 0 {
+		return "no changed line of code in a function"
+	}
+	return fmt.Sprintf("%s of code in functions: %s", count(n.All, "changed line", "changed lines"), strings.Join(l, ", "))
+}
+
+// ChangedLine is a line of a diff. Those that are new or gone tell whether a test ran them, on the side that has them.
+type ChangedLine struct {
+	DiffLine
+	Ran string `json:"ran,omitempty"` // recorded, tested, start, unrun or unknown. Nothing if there is no code on it
+	Why string `json:"why,omitempty"` // what is missing for unknown
+}
+
+// The states of a changed function, besides differs, varies and unknown.
+const (
+	sameSeen   = "same"       // no difference was seen, which doesn't mean that there is none
+	notRun     = "unrun"      // no test runs it, on either side
+	unrecorded = "unrecorded" // only tests that weren't recorded run it
+	isNew      = "new"
+	isGone     = "gone"
+)
+
+type ChangedFn struct {
+	Name   string        `json:"name"`
+	File   string        `json:"file"`
+	Line   int           `json:"line"` // after, or before if it's gone
+	Was    string        `json:"was,omitempty"`
+	WasIn  string        `json:"wasIn,omitempty"`
+	WasAt  int           `json:"wasAt,omitempty"`
+	How    string        `json:"how,omitempty"`  // how it was found under another name or in another place
+	Open   string        `json:"open,omitempty"` // why it wasn't matched, though it may be the same as another one
+	State  string        `json:"state"`
+	Says   string        `json:"says"` // the state in a sentence
+	Lines  []ChangedLine `json:"lines,omitempty"`
+	Diffs  []Diff        `json:"diffs,omitempty"`
+	Others int           `json:"others,omitempty"` // more diffs than are listed
+	More   []string      `json:"more,omitempty"`   // what else a reader must know
+	Calls  [2]int        `json:"calls"`
+	First  *Diff         `json:"first,omitempty"` // a call to look at
+	Tests  []string      `json:"tests,omitempty"` // that run it and weren't recorded
+	Note   *Word         `json:"note,omitempty"`
+
+	pair int
+}
+
+// ChangedPart is changed code outside of functions, and who may use what is declared there.
+type ChangedPart struct {
+	File  string        `json:"file"`
+	Lines []ChangedLine `json:"lines"`
+	Names []string      `json:"names,omitempty"`
+	Used  []string      `json:"used,omitempty"` // functions with such a name in them
+}
+type ChangedFile struct {
+	File  string   `json:"file"`
+	Is    string   `json:"is"` // new, gone, changed or renamed
+	Was   string   `json:"was,omitempty"`
+	Kind  string   `json:"kind"` // test, source or other
+	Why   string   `json:"why,omitempty"`
+	Tests []string `json:"tests,omitempty"` // that read it
+}
+
+// ChangedTest is a test that was recorded.
+type ChangedTest struct {
+	ID      string    `json:"id"`
+	Was     string    `json:"was,omitempty"`
+	Why     string    `json:"why"`            // it was chosen
+	Command string    `json:"command"`        // that recorded it
+	Said    [2]string `json:"said"`           // what told makes of it, before and after
+	Failed  [2]string `json:"failed"`         // what it said then
+	Missing [2]string `json:"missing"`        // why there is no recording of a side
+	Changed string    `json:"changed"`        // whether its own code changed
+	Laid    []string  `json:"laid,omitempty"` // files of the head that were laid over the base for it
+	Calls   [2]int    `json:"calls"`
+	Checks  [2]string `json:"checks"`
+	Has     [2]bool   `json:"has"`             // a recording of each side
+	Diffs   []Diff    `json:"diffs,omitempty"` // in what the test itself calls
+	To      []int     `json:"to,omitempty"`    // for each call before, the same one after, or -1
+
+	run, pkg [2]string
+	at       [2]int // in the index of each side, or -1
+}
+type TestNews struct {
+	ID   string `json:"id"`
+	Is   string `json:"is"` // new, gone, fails, passes or other
+	Says string `json:"says"`
+}
+
+// Word is what somebody wrote, with the evidence that it was checked against.
+type Word struct {
+	Test int `json:"test"` // the evidence is about its recordings. It counts from 1, as in -t
+	Note
+}
+
+// workshop is where both sides are run.
+type workshop struct {
+	*Changes
+	home     string // of all this, in the cache
+	copy     string // where a side stands. It is the same for both, so that paths in builds are, too
+	temp     string
+	sides    [2]*oneEnd
+	a        adapter
+	lang     Language
+	pairs    []fnPair
+	moved    map[string]string // files, from before to after
+	keys     [2]map[string]string
+	measured bool
+	users    map[int]bool // pairs of functions that name something that changed outside of functions
+	say      func(string, ...any)
+}
+
+// oneEnd is one side while it is worked on.
+type oneEnd struct {
+	Side
+	s    *snapshot
+	subs map[string]string
+	ix   *Index
+	code *codeSide
+}
+
+var sideNames = [2]string{"base", "head"}
+
+func (w *workshop) dir() string { return filepath.Join(w.copy, w.sides[1].s.rel) }
+
+// stand puts a side into the copy.
+func (w *workshop) stand(i int, over []Change) error {
+	if err := w.sides[i].s.fresh(w.copy, over); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(w.dir(), 0o700); err != nil {
+		return err
+	}
+	if err := wipe(w.temp); err != nil {
+		return err
+	}
+	return os.Mkdir(w.temp, 0o700)
+}
+
+// compareEnds does all of it. The first of ends is the base.
+func compareEnds(c *Changes, ends [2]*oneEnd, a adapter, say func(string, ...any)) (err error) {
+	w := &workshop{Changes: c, a: a, say: say, users: map[int]bool{}, sides: ends}
+	if w.lang, err = a.language(); err != nil {
+		return err
+	}
+	c.Lang = w.lang.Lang
+	for i, e := range ends {
+		if err := e.s.outside(); err != nil {
+			return err
+		}
+		for _, n := range e.s.notes {
+			c.Notes = append(c.Notes, fmt.Sprintf("The %s: %s", sideNames[i], n))
+		}
+		if e.s.left != nil {
+			c.Notes = append(c.Notes, fmt.Sprintf("In the %s, links that lead out of the repository, or nowhere, are missing: %s", sideNames[i], listed(e.s.left)))
+		}
+	}
+	unlock, err := w.open()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	defer wipe(w.copy)
+	defer wipe(w.temp)
+	_, unset, undo := confine(w.temp, c.Options.Env)
+	defer undo()
+	hint = "This was a run in a copy of " + ends[1].s.top + ". It has no .git and no files that git ignores: -with NAME copies those that a build needs."
+	if len(unset) > 0 {
+		hint += fmt.Sprintf("\n%d environment variables weren't passed on, -env NAME does it.", len(unset))
+	}
+	defer func() { hint = "" }()
+	if err := w.read(); err != nil {
+		return err
+	}
+	if w.measured {
+		if err := w.index(); err != nil {
+			return err
+		}
+		w.match()
+		w.diff()
+		if err := w.choose(); err != nil {
+			return err
+		}
+	} else if o := c.Options; o.Run == "" {
+		return fmt.Errorf("which tests run the changed lines isn't known for %s: codetrace can't measure single tests of it. Name one with -run", w.lang.Name)
+	} else {
+		w.How = append(w.How, "The test was named with -run. Which other tests run the changed lines isn't known for "+w.lang.Name+".")
+		c.Tests = append(c.Tests, ChangedTest{ID: strings.TrimSpace(o.Run + " " + o.Pkg), Why: "it was named with -run", run: [2]string{o.Run, o.Run}, pkg: [2]string{o.Pkg, o.Pkg}, at: [2]int{-1, -1}})
+	}
+	as, bs, err := w.record()
+	if err != nil {
+		return err
+	}
+	if !w.measured {
+		for i, ts := range [][][]*Trace{as, bs} {
+			ends[i].code = newCode(ends[i].ix.text, fnsOf(ts), w.lang.Lang)
+		}
+		w.match()
+		w.diff()
+	}
+	w.judge(as, bs)
+	w.others()
+	for i, e := range ends {
+		if x := e.s.touched(e.s.base, nil); x != nil {
+			return fmt.Errorf("the first copy of the %s changed while tests ran, so they found a way to it: %s", sideNames[i], listed(x))
+		}
+	}
+	for _, name := range unset {
+		if name != "_" && slices.ContainsFunc(slices.Collect(maps.Values(ends[1].code.text)), func(s string) bool { return strings.Contains(s, `"`+name+`"`) }) {
+			c.Notes = append(c.Notes, name+" is in the code and set here, but wasn't passed on. -env "+name+" does it")
+		}
+	}
+	return nil
+}
+
+// open finds the place for the copy, which stays the same from time to time, so that what was built and measured counts again.
+func (w *workshop) open() (unlock func(), err error) {
+	p := cachePath()
+	if p == "" {
+		return nil, errors.New("there is no cache directory. Name a file in one with CODETRACE_CACHE")
+	}
+	if p, err = filepath.Abs(p); err != nil {
+		return nil, err
+	}
+	w.home = filepath.Join(filepath.Dir(p), "changes", fileName(filepath.Base(w.Root))+"-"+sumOf([]byte(w.Root))[:12])
+	if err := os.MkdirAll(w.home, 0o700); err != nil {
+		return nil, err
+	}
+	if w.home, err = filepath.EvalSymlinks(w.home); err != nil {
+		return nil, err
+	}
+	if unlock, err = lock(filepath.Join(w.home, "copy")); err != nil {
+		return nil, err
+	}
+	w.copy, w.temp = filepath.Join(w.home, "copy"), filepath.Join(w.home, "tmp")
+	left.Lock()
+	left.dirs = append(left.dirs, w.copy, w.temp)
+	left.Unlock()
+	return unlock, nil
+}
+
+// read reads the code of both sides, and what is known of it from the time before.
+func (w *workshop) read() error {
+	_, w.measured = w.a.(measurer)
+	theirs, _ := loadIndex(w.Root)
+	for i, e := range w.sides {
+		if err := w.stand(i, nil); err != nil {
+			return err
+		}
+		ix := &Index{}
+		b, err := os.ReadFile(filepath.Join(w.home, sideNames[i]+".json"))
+		if err != nil || json.Unmarshal(b, ix) != nil || ix.Version != indexVersion || ix.Adapter != w.a.name() {
+			ix = &Index{Version: indexVersion}
+			if theirs != nil && theirs.Adapter == w.a.name() { // the user's own index has measured most of it, and stays as it is
+				b, err := json.Marshal(theirs)
+				if err == nil {
+					err = json.Unmarshal(b, ix)
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
+		ix.Dir, ix.of, ix.top, ix.Recordings, ix.Notes = w.dir(), w.Root, w.copy, nil, nil
+		if ix.Groups == nil {
+			ix.Groups = map[string]*TestGroup{}
+		}
+		ix.Options.Skip, ix.Options.Short = w.Options.Skip, w.Options.Short
+		e.ix = ix
+		at := filepath.ToSlash(e.s.rel) + "/"
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(e.s.files)), func(f string) bool { return at == "./" || strings.HasPrefix(f, at) }) {
+			if i == 1 {
+				return fmt.Errorf("the head doesn't have %s", w.Root)
+			}
+			w.Notes = append(w.Notes, "The base doesn't have this module, so all of it is new.")
+			ix.text, ix.Files, ix.Fns, ix.Tests, ix.survey = map[string]string{}, map[string]IndexFile{}, nil, nil, &survey{Groups: map[string]surveyGroup{}, Listed: true}
+		} else if err := ix.compare(w.a); err != nil {
+			return fmt.Errorf("the %s: %w", sideNames[i], err)
+		}
+		e.code = newCode(ix.text, ix.Fns, w.lang.Lang)
+	}
+	return nil
+}
+
+// index brings both sides up to date, as far as the change can have to do with it.
+func (w *workshop) index() error {
+	groups := map[string]bool{} // whether something in its program changed
+	for i := range w.sides {
+		for g, x := range w.sides[i].ix.survey.Groups {
+			y, ok := w.sides[1-i].ix.survey.Groups[g]
+			groups[g] = !ok || x.All != y.All
+		}
+	}
+	for i, e := range w.sides {
+		ix := e.ix
+		if len(ix.text) == 0 {
+			continue
+		}
+		if err := w.stand(i, nil); err != nil {
+			return err
+		}
+		w.say("%s: running the tests that the change can have to do with, to see which lines each reaches\n", sideNames[i])
+		began := time.Now()
+		n, err := ix.refresh(w.a, refresh{in: func(t IndexTest) bool { return groups[t.Group] }, timeout: w.Options.Timeout, workers: defaultWorkers(), say: func(f string, a ...any) {
+			if w.Options.Redact == "" { // it can have values
+				w.say("  "+f, a...)
+			}
+		}})
+		if home, no := indexHome(ix.Dir); no == nil {
+			os.RemoveAll(home)
+		}
+		if err != nil {
+			return fmt.Errorf("the %s: %w", sideNames[i], err)
+		}
+		w.say("  %s run in %s, the others are known from before\n", count(len(n.ran), "test", "tests"), time.Since(began).Round(time.Second/10))
+		b, err := json.Marshal(ix)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(w.home, sideNames[i]+".json"), b, 0o600)
+		}
+		if err != nil {
+			return err
+		}
+		// Those that can't run a changed line would only make it look unknown.
+		ix.Tests = slices.DeleteFunc(ix.Tests, func(t IndexTest) bool { return !groups[t.Group] })
+		for g := range ix.survey.Groups {
+			if !groups[g] {
+				delete(ix.survey.Groups, g)
+				delete(ix.Groups, g)
+			}
+		}
+		ix.judge()
+		if x := e.s.touched(w.copy, nil); x != nil {
+			w.Notes = append(w.Notes, fmt.Sprintf("Tests of the %s write to files of the code (%s), so what others reached after them may not be what the code itself makes them reach.", sideNames[i], listed(x)))
+		}
+		for _, g := range slices.Sorted(maps.Keys(ix.Groups)) {
+			if x := ix.Groups[g]; x.Why != "" {
+				w.Notes = append(w.Notes, fmt.Sprintf("In the %s, the tests of %s can't run%s", sideNames[i], g, w.hush(": "+cut(oneLine(x.Why), 400))))
+			}
+		}
+		for _, s := range ix.Notes {
+			w.Notes = append(w.Notes, fmt.Sprintf("The %s: %s", sideNames[i], s))
+		}
+	}
+	quiet := 0
+	for _, changed := range groups {
+		if !changed {
+			quiet++
+		}
+	}
+	if quiet > 0 {
+		w.How = append(w.How, fmt.Sprintf("The tests of %s weren't asked: none of the changed code is in their programs.", count(quiet, "package", "packages")))
+	}
+	return nil
+}
+
+// hush leaves out what can have values that are to be redacted.
+func (w *workshop) hush(s string) string {
+	if w.Options.Redact != "" {
+		return ""
+	}
+	return s
+}
+
+func fnsOf(all [][]*Trace) (out []IndexFn) {
+	had := map[string]bool{}
+	for _, ts := range all {
+		for _, t := range ts {
+			for _, f := range t.Fns {
+				if k := fnKey(f.File, f.Line, f.Name); !had[k] {
+					had[k] = true
+					out = append(out, IndexFn{Name: f.Name, Pkg: f.Pkg, File: f.File, Line: f.Line, Body: f.Body, End: f.End, Lit: f.Lit, Of: f.Of})
+				}
+			}
+		}
+	}
+	return
+}
+
+func fnKey(file string, line int, name string) string {
+	return fmt.Sprintf("%s|%d|%s", file, line, name)
+}
+
+// match pairs files and functions.
+func (w *workshop) match() {
+	a, b := w.sides[0].code, w.sides[1].code
+	w.moved = movedFiles(a.text, b.text)
+	w.pairs = matchFns(a, b, w.moved)
+	w.keys = [2]map[string]string{{}, {}}
+	for n, p := range w.pairs {
+		k := fmt.Sprint("p", n)
+		if p.a < 0 {
+			k = fmt.Sprint("b", n)
+		} else if p.b < 0 {
+			k = fmt.Sprint("a", n)
+		}
+		if p.a >= 0 {
+			f := a.fns[p.a]
+			w.keys[0][fnKey(f.File, f.Line, f.Name)] = k
+		}
+		if p.b >= 0 {
+			f := b.fns[p.b]
+			w.keys[1][fnKey(f.File, f.Line, f.Name)] = k
+		}
+	}
+}
+
+func (w *workshop) key(side int) func(*Trace, int) string {
+	return func(t *Trace, i int) string {
+		f := t.Fns[i]
+		return cmp.Or(w.keys[side][fnKey(f.File, f.Line, f.Name)], "?"+f.Pkg+"|"+f.Name)
+	}
+}
+
+// outer is the named function that a function without a name is in, or itself.
+func (c *codeSide) outer(i int) int {
+	if !c.fns[i].Lit {
+		return i
+	}
+	best := i
+	for k, g := range c.fns {
+		if f := c.fns[i]; !g.Lit && g.File == f.File && g.Line <= f.Line && f.End <= g.End && (best == i || g.Line > c.fns[best].Line) {
+			best = k
+		}
+	}
+	return best
+}
+
+func (w *workshop) named(side, fn int) string {
+	f := w.sides[side].code.fns[fn]
+	return (&Trace{Lang: w.lang.Lang}).fname(Fn{Pkg: f.Pkg, Name: f.Name})
+}
+
+// part is the source of a function.
+func (c *codeSide) part(i int) string {
+	l := c.lines(c.fns[i].File)
+	return strings.Join(l[c.fns[i].Line-1:min(c.fns[i].End, len(l))], "\n")
+}
+
+// diff lists the changed functions with their lines, and the changed code around them.
+func (w *workshop) diff() {
+	a, b := w.sides[0].code, w.sides[1].code
+	for n, p := range w.pairs {
+		if p.b >= 0 && b.outer(p.b) != p.b || p.b < 0 && a.outer(p.a) != p.a {
+			continue // it is shown in the function around it
+		}
+		f := ChangedFn{pair: n, How: p.how, Open: p.open}
+		if p.b >= 0 {
+			g := b.fns[p.b]
+			f.Name, f.File, f.Line = w.named(1, p.b), g.File, g.Line
+		}
+		if p.a >= 0 {
+			g := a.fns[p.a]
+			if p.b < 0 {
+				f.Name, f.File, f.Line = w.named(0, p.a), g.File, g.Line
+			} else {
+				if f.WasAt = g.Line; g.File != f.File {
+					f.WasIn = g.File
+				}
+				if x := w.named(0, p.a); x != f.Name {
+					f.Was = x
+				}
+			}
+		}
+		if w.lang.tests(f.File) {
+			continue
+		}
+		if p.same {
+			if f.Was != "" || f.WasIn != "" {
+				f.State, f.Says = sameSeen, "its code is the same"
+				w.Renamed = append(w.Renamed, f)
+			}
+			continue
+		}
+		var ls []DiffLine
+		switch {
+		case p.a < 0:
+			f.State, ls = isNew, align("", b.part(p.b), true)
+		case p.b < 0:
+			f.State, ls = isGone, allGone(a.part(p.a))
+		default:
+			ls = near(align(a.part(p.a), b.part(p.b), false))
+		}
+		for _, d := range ls {
+			if d.Op == "-" {
+				d.N += a.fns[p.a].Line - 1
+				f.Lines = append(f.Lines, w.line(0, a.fns[p.a].File, d))
+			} else {
+				d.N += b.fns[p.b].Line - 1
+				f.Lines = append(f.Lines, w.line(1, b.fns[p.b].File, d))
+			}
+		}
+		w.Fns = append(w.Fns, f)
+	}
+	slices.SortStableFunc(w.Fns, func(f, g ChangedFn) int { return cmp.Or(cmp.Compare(f.File, g.File), f.Line-g.Line) })
+	w.around()
+}
+
+func allGone(src string) (ls []DiffLine) {
+	for k, s := range strings.Split(strings.TrimSuffix(src, "\n"), "\n") {
+		ls = append(ls, DiffLine{"-", k + 1, s})
+	}
+	return
+}
+
+// line says of a changed line which test ran it.
+func (w *workshop) line(side int, file string, d DiffLine) ChangedLine {
+	l := ChangedLine{DiffLine: d}
+	if d.Op == "" {
+		return l
+	}
+	if bare := w.sides[side].code.bare(file); d.N > len(bare) || nothing.MatchString(bare[d.N-1]) {
+		return l
+	}
+	if !w.measured {
+		l.Ran, l.Why = unknown, "which tests run a line isn't known for "+w.lang.Name
+		return l
+	}
+	switch r := w.sides[side].ix.line(file, d.N); r.State {
+	case reached:
+		l.Ran = "tested"
+	case atStart:
+		l.Ran = "start"
+	case unreached:
+		l.Ran = notRun
+	case noCode:
+	default:
+		l.Ran, l.Why = unknown, r.Why
+	}
+	return l
+}
+
+// around finds changed code that is in no function, and the functions that name what is declared there.
+func (w *workshop) around() {
+	a, b := w.sides[0].code, w.sides[1].code
+	in := func(c *codeSide, file string, line int) bool {
+		return slices.ContainsFunc(c.fns, func(f IndexFn) bool { return f.File == file && f.Line <= line && line <= f.End })
+	}
+	type both struct{ a, b string }
+	var files []both
+	back := map[string]string{}
+	for f, g := range w.moved {
+		back[g] = f
+	}
+	for _, f := range slices.Sorted(maps.Keys(b.text)) {
+		files = append(files, both{cmp.Or(back[f], f), f})
+	}
+	for _, f := range slices.Sorted(maps.Keys(a.text)) {
+		if _, ok := b.text[f]; !ok && w.moved[f] == "" {
+			files = append(files, both{f, f})
+		}
+	}
+	for _, f := range files {
+		x, old := a.text[f.a]
+		y, now := b.text[f.b]
+		if x == y && old == now || w.lang.tests(f.b) {
+			continue
+		}
+		var ls []DiffLine
+		if now {
+			ls = near(align(x, y, !old))
+		} else {
+			ls = allGone(x)
+		}
+		p := ChangedPart{File: f.b}
+		var at, code []int // where in the diff each line is, and where there is code that changed
+		for k, d := range ls {
+			c, name := b, f.b
+			if d.Op == "-" {
+				c, name = a, f.a
+			}
+			if in(c, name, d.N) {
+				continue
+			}
+			l := ChangedLine{DiffLine: d}
+			if bare := c.bare(name); d.Op != "" && d.N <= len(bare) && !nothing.MatchString(bare[d.N-1]) {
+				declares(bare[d.N-1], w.lang.Syntax[strings.TrimPrefix(filepath.Ext(name), ".")].Keywords, &p.Names)
+				code = append(code, k)
+				l.Ran, l.Why = unknown, "it isn't in a function, and only those are counted"
+			}
+			p.Lines, at = append(p.Lines, l), append(at, k)
+		}
+		if code == nil {
+			continue
+		}
+		var close []ChangedLine // the blank lines between functions elsewhere say nothing
+		for i, l := range p.Lines {
+			if slices.ContainsFunc(code, func(k int) bool { return max(k-at[i], at[i]-k) <= 3 }) {
+				close = append(close, l)
+			}
+		}
+		p.Lines = close
+		for n, q := range w.pairs {
+			c, i, side := b, q.b, 1
+			if i < 0 {
+				c, i, side = a, q.a, 0
+			}
+			g := c.fns[i]
+			if c.outer(i) != i || w.lang.tests(g.File) {
+				continue
+			}
+			words := c.own(i)
+			if slices.ContainsFunc(p.Names, func(m string) bool {
+				return slices.Contains(words, m) && (path.Dir(g.File) == path.Dir(f.b) || w.lang.ID != "go" || m[0] >= 'A' && m[0] <= 'Z')
+			}) {
+				w.users[n] = true
+				p.Used = append(p.Used, w.named(side, i))
+			}
+		}
+		w.Outside = append(w.Outside, p)
+	}
+}
+
+var modifiers = regexp.MustCompile(`^(public|private|protected|internal|static|final|const|val|var|let|readonly|override|abstract|export|default|type|class|struct|interface|func|def|fun)$`)
+var brings = regexp.MustCompile(`^(import|from|package|using|namespace)\b`)
+
+// declares adds the name that a line outside of functions begins with, after words such as const.
+func declares(line string, keywords []string, names *[]string) {
+	if brings.MatchString(line) {
+		return
+	}
+	for _, m := range splitWords(line) {
+		if !aWord.MatchString(m) {
+			return
+		}
+		if slices.Contains(keywords, m) || modifiers.MatchString(m) {
+			continue
+		}
+		if len(m) > 2 && !slices.Contains(*names, m) {
+			*names = append(*names, m)
+		}
+		return
+	}
+}

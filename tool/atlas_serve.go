@@ -98,7 +98,9 @@ func (s *server) showMap(w http.ResponseWriter, r *http.Request, id string, rest
 			return
 		}
 		a := ix.atlas(inDir(ix.Dir))
-		a.addPaths(pathsOf(ix.Dir, s.places...), func(file string) string { return "../" + s.book(file, filepath.Dir(file)).id + "/" })
+		href := func(file string) string { return "../" + s.book(file, filepath.Dir(file)).id + "/" }
+		a.addPaths(pathsOf(ix.Dir, s.places...), href)
+		a.addChanges(changesOf(ix.Dir, s.places...), href)
 		page, err := s.mapPage(a, m)
 		if err != nil {
 			fail("The map can't be made: " + err.Error() + ".")

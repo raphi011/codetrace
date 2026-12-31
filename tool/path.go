@@ -514,8 +514,20 @@ func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 	return
 }
 
-// pathsOf finds the path files of a project: in its repository, and in other folders that were named.
+// pathsOf finds the path files of a project.
 func pathsOf(dir string, places ...string) (out []*Path) {
+	for _, file := range madeFor(dir, isPath, places...) {
+		if x, err := loadPath(file); err == nil {
+			if at, err := x.module(); err == nil && at == dir {
+				out = append(out, x)
+			}
+		}
+	}
+	return out
+}
+
+// madeFor finds the files that can be about a project, by how they begin: in its repository, and in other folders that were named.
+func madeFor(dir string, is func(start []byte) bool, places ...string) (out []string) {
 	seen, dirs, until := map[string]bool{}, 0, time.Now().Add(maxLook)
 	for _, top := range append([]string{topRepository(dir), dir}, places...) {
 		filepath.WalkDir(top, func(p string, e fs.DirEntry, err error) error {
@@ -535,23 +547,17 @@ func pathsOf(dir string, places ...string) (out []*Path) {
 			if !e.Type().IsRegular() || !strings.HasSuffix(p, ".json") || seen[p] {
 				return nil
 			}
-			seen[p] = true
-			if !startsPath(p) {
-				return nil
-			}
-			if x, err := loadPath(p); err == nil {
-				if at, err := x.module(); err == nil && at == dir {
-					out = append(out, x)
-				}
+			if seen[p] = true; startOf(p, is) {
+				out = append(out, p)
 			}
 			return nil
 		})
 	}
-	slices.SortFunc(out, func(a, b *Path) int { return strings.Compare(a.file, b.file) })
+	slices.Sort(out)
 	return out
 }
 
-func startsPath(file string) bool {
+func startOf(file string, is func([]byte) bool) bool {
 	f, err := os.Open(file)
 	if err != nil {
 		return false
@@ -559,7 +565,7 @@ func startsPath(file string) bool {
 	defer f.Close()
 	b := make([]byte, 200)
 	n, _ := io.ReadFull(f, b)
-	return isPath(b[:n])
+	return is(b[:n])
 }
 
 // parts says how much of each package the stories reach.

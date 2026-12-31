@@ -20,7 +20,9 @@ type pageData struct {
 	Codes  []pageCode `json:"codes"`
 	Runs   []pageRun  `json:"runs"`
 	Review *Review    `json:"review,omitempty"`
-	Of     [][2]int   `json:"of,omitempty"` // the runs before and after of each finding, or -1
+	Of     [][2]int   `json:"of,omitempty"` // the runs before and after of each finding or test, or -1
+
+	Changes *Changes `json:"changes,omitempty"`
 }
 type pageCode struct {
 	code
@@ -108,6 +110,19 @@ func dataOf(data any, edit *Editing) *pageData {
 			r.Findings[i], d.Of = &c, append(d.Of, of)
 		}
 		d.Review = &r
+	case *Changes:
+		for i, test := range x.Tests {
+			of := [2]int{-1, -1}
+			for side, t := range []*Trace{x.before[i], x.after[i]} {
+				if t != nil {
+					u := *t
+					u.Title = test.ID
+					of[side] = add(&u)
+				}
+			}
+			d.Of = append(d.Of, of)
+		}
+		d.Changes = x
 	default:
 		return nil
 	}

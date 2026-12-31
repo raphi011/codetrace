@@ -10,7 +10,7 @@
   let path = $state('');
   const more = $derived(parts(M, at)), root = $derived(O.of[at + path]);
   const object = $derived(objectAt(M, at));
-  const command = $derived(`codetrace origin ${call} ${/^\d+\.o/.test(at) ? 'return' + (M.T.nodes[call].out.length > 1 ? '.' + at.split('.o')[1] : '') : `'${name}'`}${viewer.review?.from() ?? ''}`);
+  const command = $derived(`codetrace origin ${call} ${/^\d+\.o/.test(at) ? 'return' + (M.T.nodes[call].out.length > 1 ? '.' + at.split('.o')[1] : '') : `'${name}'`}${viewer.review?.from() ?? viewer.walk?.from() ?? ''}`);
 </script>
 
 <section class="border-t px-4 py-3.5" aria-label="Where it came from">

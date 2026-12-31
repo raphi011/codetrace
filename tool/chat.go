@@ -305,14 +305,23 @@ type chat struct {
 // edition is the file at one time: a trace or a review. The agents get a copy, so that what
 // they read is what the reader sees.
 type edition struct {
-	t    *Trace  // nil for a review
-	r    *Review // nil for a trace
+	t    *Trace   // nil for a review
+	r    *Review  // nil for a trace
+	c    *Changes // of a branch, then both others are nil
 	hash string
 	copy string // its file
 }
 
 func editionOf(b []byte) (e edition, err error) {
 	e.hash = fmt.Sprintf("%x", sha256.Sum256(b))
+	if isChanges(b) {
+		if e.c, err = readChanges(b); errors.Is(err, errOtherChanges) {
+			return e, err
+		} else if err != nil {
+			return e, fmt.Errorf("can't be read: %w", err)
+		}
+		return e, nil
+	}
 	if isReview(b) {
 		e.r = &Review{}
 		if err := json.Unmarshal(b, e.r); err != nil { // it checks and unpacks all of it
@@ -337,6 +346,9 @@ func editionOf(b []byte) (e edition, err error) {
 }
 
 func (e edition) root() string {
+	if e.c != nil {
+		return e.c.Root
+	}
 	if e.r != nil {
 		return e.r.Root
 	}
@@ -346,6 +358,10 @@ func (e edition) root() string {
 // run finds what a page shows: the trace, or in a review a finding with the run before or after
 // its fix, written as in -t. There is no trace if it was never run like that.
 func (e edition) run(name string) (*Finding, *Trace, error) {
+	if e.c != nil {
+		t, err := e.c.run(name)
+		return nil, t, err
+	}
 	if e.r == nil {
 		if name != "" {
 			return nil, nil, errors.New("this is a trace, not a review")
@@ -367,8 +383,19 @@ func (e edition) run(name string) (*Finding, *Trace, error) {
 	return f, ts[0], nil
 }
 
+// closed is why agents and editors stay out, which so far they do of what a branch changes.
+func (e edition) closed(why string) string {
+	if why == "" && e.c != nil {
+		return "An agent can't be asked about a branch here yet. It can read this with codetrace changes show."
+	}
+	return why
+}
+
 // traces are the runs that the page can show.
 func (e edition) traces() (ts []*Trace) {
+	if e.c != nil {
+		return e.c.traces()
+	}
 	if e.r == nil {
 		return []*Trace{e.t}
 	}
@@ -397,7 +424,7 @@ func (c *chat) refresh() error {
 	if err != nil {
 		return fmt.Errorf("%s %w", c.path, err)
 	}
-	was := fmt.Sprint(v.r == nil, v.root())
+	was := fmt.Sprint(v.r == nil, v.c == nil, v.root())
 	if c.was != "" && c.was != was {
 		return errTurned
 	}
@@ -533,12 +560,20 @@ func (c *chat) page() (string, error) {
 	}
 	var talk any
 	var edit *Editing
-	if c.why == "" {
+	why := at.closed(c.why)
+	if why == "" {
 		talk = map[string]any{"key": c.token, "id": c.id, "root": c.root, "agents": offers, "trace": at.hash}
 	}
 	p, ok := put(viewer, "chat", talk)
 	if ok {
-		p, ok = put(p, "shelf", map[string]any{"id": c.id, "why": c.why})
+		about := map[string]any{"id": c.id, "why": why}
+		if at.c != nil && c.why == "" {
+			all := c.projects()
+			if i := slices.IndexFunc(all, func(p indexedProject) bool { return p.Dir == c.root }); i >= 0 {
+				about["map"] = map[string]string{"name": all[i].Name, "href": "../" + mapPrefix + all[i].ID + "/"}
+			}
+		}
+		p, ok = put(p, "shelf", about)
 	}
 	before, after, found := strings.Cut(p, csp)
 	if !ok || !found {
@@ -554,7 +589,9 @@ func (c *chat) page() (string, error) {
 		edit = editing(here(), ts...)
 	}
 	title, data := "", any(nil)
-	if at.r == nil {
+	if at.c != nil {
+		title, data = at.c.Title, at.c.page(c.path)
+	} else if at.r == nil {
 		title, data = at.t.Title, at.t
 	} else {
 		// Another copy, because page checks the findings again and writes that down.
@@ -638,8 +675,8 @@ func (c *chat) take(w http.ResponseWriter, r *http.Request, to any, hash func() 
 	}
 	c.refresh()
 	at := c.now()
-	if c.why != "" {
-		http.Error(w, c.why, http.StatusForbidden)
+	if why := at.closed(c.why); why != "" {
+		http.Error(w, why, http.StatusForbidden)
 		return edition{}, false
 	}
 	if at.hash == "" || hash() != at.hash {

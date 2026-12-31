@@ -634,7 +634,7 @@ var profilePiece = regexp.MustCompile(`^(.+):(\d+)\.(\d+),(\d+)\.(\d+) \d+ (\d+)
 // reads are the files and variables that a test looked at, as Go's own cache of test results has them. Those outside of the repository
 // don't count.
 func (p *goProgram) reads(log string) (out []string) {
-	top, pwd := topRepository(p.ix.Dir), p.dir
+	top, pwd := p.ix.repository(), p.dir
 	for _, l := range strings.Split(log, "\n") {
 		op, name, ok := strings.Cut(l, " ")
 		if !ok || strings.ContainsAny(name, "\r\n") {

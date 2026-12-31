@@ -5,6 +5,7 @@ import { enlarge } from './enlarge.svelte';
 import { nav, PRIVATE } from './history.svelte';
 import { Model } from './model';
 import { Desk } from './review.svelte';
+import { Walk } from './changes.svelte';
 import { build, rowFor, type Act, type Row, type Turn } from './rows';
 import type { Evidence } from './types';
 import { bare } from './values';
@@ -38,6 +39,8 @@ export class Viewer {
   M = $state.raw<Model | null>(null);
   /** The review that the trace belongs to, if it's one. */
   review = $state.raw<Desk | null>(null);
+  /** The changes of a branch that the trace belongs to, if it's one. */
+  walk = $state.raw<Walk | null>(null);
   view = $state<View>('read');
   /** The current call, and the one picked in the call tree. */
   act = $state(0); sel = $state(-1);
@@ -96,7 +99,7 @@ export class Viewer {
 
   constructor() {
     const ui = load(UI); this.theme = ui.theme || 'system'; this.editor = ui.editor || ''; this.sizes = ui.sizes || {};
-    if (given && 'review' in given) this.review = new Desk(this, given); else if (given) this.begin(new Model(given));
+    if (given && 'review' in given) this.review = new Desk(this, given); else if (given && 'changes' in given) this.walk = new Walk(this, given); else if (given) this.begin(new Model(given));
   }
   /** Starts to read a trace, with nothing opened yet. */
   begin(M: Model) {
@@ -286,7 +289,7 @@ export class Viewer {
   ask() {
     const M = this.M!, T = M.T, x = M.notes.story[this.step];
     return this.copy('ask', this.view === 'story' ? `In ${T.title}, I'm at step ${this.step + 1} of the story, "${x.title}". It shows ${x.show.map((w) => `call #${w.call} (${M.full(w.call)}, lines ${w.from} to ${w.to}${w.in ? ', in the run with the fix, option' + this.review?.from(w.in) : ''})`).join(', ')}. Run "codetrace show ID${this.review?.from('') ?? ''}" to see what a call did, then answer: `
-      : `In ${T.title}, look at call #${this.act} (${M.label(this.act)}). Run "codetrace show ${this.act}${this.review?.from() ?? ''}" to see what it did, then answer: `);
+      : `In ${T.title}, look at call #${this.act} (${M.label(this.act)}). Run "codetrace show ${this.act}${this.review?.from() ?? this.walk?.from() ?? ''}" to see what it did, then answer: `);
   }
 
   // ---- notes
@@ -304,13 +307,13 @@ export class Viewer {
   /** Single keys, unless the reader is typing or a dialog is open. */
   key(e: KeyboardEvent) {
     if (!this.palette && enlarge.key(e)) return;
-    if (this.review?.closed) return; // the overview has keys of its own
+    if (this.review?.closed || this.walk?.closed) return; // the overview has keys of its own
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { if (!this.M) return; e.preventDefault(); this.palette = !this.palette; return; }
     const el = e.target as HTMLElement | null;
     if (e.key === 'Escape' && !this.palette && !e.defaultPrevented && !el?.closest?.('[role=dialog]:not([data-enlarged]),[role=menu]') && (this.panels.length || (this.valsOn && this.w < 900))) { e.preventDefault(); void this.panelClose(); return; }
     if (!this.M || this.palette || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || /INPUT|SELECT|TEXTAREA/.test(el?.tagName || '') || el?.closest?.('[role=dialog]:not([data-enlarged]),[role=menu],[role=separator]')) return;
     if (e.key === '/') { e.preventDefault(); this.palette = true; return; }
-    if (this.review?.key(e.key)) { e.preventDefault(); return; }
+    if (this.review?.key(e.key) || this.walk?.key(e.key)) { e.preventDefault(); return; }
     if (e.key === 'n') return void nav.visit(() => this.nextHit(1), { step: 'hit' });
     if (e.key === 'N') return void nav.visit(() => this.nextHit(-1), { step: 'hit' });
     if (this.view === 'story') { const d = ({ ArrowRight: 1, j: 1, ArrowLeft: -1, k: -1 } as Record<string, number>)[e.key]; if (d) { e.preventDefault(); nav.visit(() => this.toStep(this.step + d), { step: 'story' }); } return; }
@@ -323,13 +326,13 @@ export const viewer = new Viewer();
 // What the address has of all this: the view with its call, line or step, what the side panel shows, and which trace they're about.
 nav.part({
   read() {
-    const v = viewer, M = v.M; if (!M || v.review?.closed) return {};
+    const v = viewer, M = v.M; if (!M || v.review?.closed || v.walk?.closed) return {};
     const { act, view, panels } = v, line = v.place;
     const at = view === 'story' ? `story.${v.step + 1}` : view === 'read' ? `read.${act}` + (line ? '.' + line : '') : view === 'calls' ? `calls.${v.sel < 0 ? act : v.sel}` : '';
     return { at, panel: panels.slice(-5).map((p) => sayPanel(M, p)).filter(Boolean).join('_'), t: mark(M).id };
   },
   write(get, saved) {
-    const v = viewer, M = v.M; if (!M || v.review?.closed) return;
+    const v = viewer, M = v.M; if (!M || v.review?.closed || v.walk?.closed) return;
     // Without a mark the address was made for this trace just now, by the map of codetrace serve.
     const same = !get('t') || get('t') === mark(M).id, [view, n, line, q] = same ? get('at').split('.') : [''];
     v.recall(view, /^\d+$/.test(n) ? +n : -1, line === 'ret' ? line : +line || undefined, same ? get('panel').split('_') : [], saved, +q || undefined);

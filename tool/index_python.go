@@ -37,7 +37,7 @@ func pythonStep(exe, work, step string, job map[string]any) (*exec.Cmd, error) {
 }
 
 func (python) survey(ix *Index) (*survey, error) {
-	exe, err := interpreter(ix.Dir)
+	exe, err := interpreter(ix.home())
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (python) survey(ix *Index) (*survey, error) {
 	for _, n := range append(slices.Clone(pyFiles), ".python-version", ".pytest.ini", "pytest.toml", ".pytest.toml") {
 		for d := ix.Dir; ; d = filepath.Dir(d) { // pytest looks above, too
 			shared = append(shared, d+"/"+n+" "+hashFile(filepath.Join(d, n)))
-			if d == topRepository(ix.Dir) || d == filepath.Dir(d) {
+			if d == ix.repository() || d == filepath.Dir(d) {
 				break
 			}
 		}
@@ -141,7 +141,7 @@ type pythonProgram struct {
 }
 
 func (python) program(ix *Index, group string, o measuring) (program, error) {
-	exe, err := interpreter(ix.Dir)
+	exe, err := interpreter(ix.home())
 	if err != nil {
 		return nil, err
 	}
@@ -185,8 +185,8 @@ func (p *pythonProgram) step(name, run string) (m measured, out string, err erro
 		}
 	}
 	slices.Sort(files)
-	c, err := pythonStep(p.exe, p.o.work, name, map[string]any{"mode": "count", "dir": p.ix.Dir, "home": p.ix.Dir, "files": files, "pkg": "", "run": run, "redact": "", "calls": 0,
-		"out": p.o.work, "pytest_too": usesPytest(p.ix.Dir), "top_dir": topRepository(p.ix.Dir)})
+	c, err := pythonStep(p.exe, p.o.work, name, map[string]any{"mode": "count", "dir": p.ix.Dir, "home": p.ix.home(), "files": files, "pkg": "", "run": run, "redact": "", "calls": 0,
+		"out": p.o.work, "pytest_too": usesPytest(p.ix.Dir), "top_dir": p.ix.repository()})
 	if err != nil {
 		return m, "", err
 	}

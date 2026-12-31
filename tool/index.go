@@ -44,7 +44,18 @@ type Index struct {
 	survey *survey
 	values map[string]string  // of inputs, as they are now
 	code   map[string][][]int // by file: where each line has code
+
+	of, top string // where Dir is a copy of, and the top of that copy, as it has no .git
 }
+
+// repository is the top of what Dir is in, and home is where its environment is.
+func (ix *Index) repository() string {
+	if ix.top != "" {
+		return ix.top
+	}
+	return topRepository(ix.Dir)
+}
+func (ix *Index) home() string { return cmp.Or(ix.of, ix.Dir) }
 
 // IndexOptions are how the tests run, and stay for the next refresh.
 type IndexOptions struct {

@@ -9,6 +9,8 @@
   import Behaviour from './ui/Behaviour.svelte';
   import Atlas from './ui/Atlas.svelte';
   import Broken from './ui/Broken.svelte';
+  import Changes from './ui/Changes.svelte';
+  import ChangesBar from './ui/ChangesBar.svelte';
   import CallTree from './ui/CallTree.svelte';
   import Chat from './ui/Chat.svelte';
   import Finding from './ui/Finding.svelte';
@@ -35,7 +37,7 @@
   $effect(() => { const f = () => (viewer.night = night.matches); night.addEventListener('change', f); return () => night.removeEventListener('change', f); });
   $effect.pre(() => { document.documentElement.dataset.theme = viewer.dark ? 'dark' : 'light'; });
   $effect(() => nav.follow());
-  $effect(() => { const r = viewer.review; if (r?.closed) document.title = r.R.title; else if (viewer.M) document.title = viewer.M.T.title; });
+  $effect(() => { const r = viewer.review; if (r?.closed) document.title = r.R.title; else if (viewer.walk) document.title = viewer.walk.C.title; else if (viewer.M) document.title = viewer.M.T.title; });
 
   const outline = $derived(viewer.sizes.outline ?? 248), panel = $derived(viewer.sizes.panel ?? (viewer.w > 1200 ? 420 : 360));
   // The chat takes its room from the whole page, which then fits itself into what is left.
@@ -50,9 +52,9 @@
 
 <div class="relative flex h-full overflow-hidden">
 <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-  {#if atlas}<Atlas />{:else if behaviour}<Behaviour />{:else if shelf.list}<Shelf />{:else if path.first}<PathPage />{:else if viewer.review?.closed}<Overview />{:else}
+  {#if atlas}<Atlas />{:else if behaviour}<Behaviour />{:else if shelf.list}<Shelf />{:else if path.first}<PathPage />{:else if viewer.review?.closed}<Overview />{:else if viewer.walk?.closed}<Changes />{:else}
   <TopBar />
-  {#if viewer.review}<FindingBar />{:else if path.at >= 0}<PathBar />{/if}
+  {#if viewer.review}<FindingBar />{:else if path.at >= 0}<PathBar />{:else if viewer.walk}<ChangesBar />{/if}
   <!-- What fails says so: a page that only stops looks frozen. -->
   <svelte:boundary>{#snippet failed(e, again)}<Broken {e} {again} />{/snippet}
   {#if viewer.M}

@@ -15,6 +15,7 @@
   <p class="mt-1 font-mono text-[13px] text-mut wrap-anywhere">{e instanceof Error ? e.message : String(e)}</p>
   <div class="mt-4 flex gap-2">
     {#if viewer.review}<button class={button} onclick={() => viewer.review!.leave()}>All findings</button>{/if}
+    {#if viewer.walk}<button class={button} onclick={() => viewer.walk!.leave()}>All changes</button>{/if}
     <button class={button} onclick={again}>Try again</button>
   </div>
 </div>

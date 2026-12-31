@@ -300,6 +300,33 @@ read 2 of 2, next none
 		t.Errorf("%+v", a.Pages)
 	}
 	has(t, printed(t, a.print), "  The office (2 stops): codetrace path view ")
+	// So does what a branch of it changes. One that says that it's of another project stays in the list.
+	walk, js := changesFileOf(t)
+	put1(dir, "docs/other.json", string(js))
+	c := openChanges(walk)
+	c.Root, c.Date = dir, "2026-01-02 03:04"
+	put1(dir, "docs/changes.json", string(must1(c.pack())))
+	in := map[string]card{}
+	for _, c := range s.list().Cards {
+		in[c.Name] = c
+	}
+	own, other := in["docs/changes.json"], in["docs/other.json"]
+	if own.Kind != "changes" || own.In != l.Projects[0].ID || other.Kind != "changes" || other.In != "" {
+		t.Errorf("%+v\n%+v", own, other)
+	}
+	if code, page := get(own.ID + "/"); code != 200 || !strings.Contains(page, `"map":{"href":"../`+at+`"`) {
+		t.Error("the changes have no way to the map:", code)
+	}
+	if _, page := get(other.ID + "/"); strings.Contains(page, `"map":{`) {
+		t.Error("the changes of another project lead to this map")
+	}
+	a = must1(openIndex(dir)).atlas("")
+	a.addChanges(changesOf(dir), nil)
+	if len(a.Pages) != 1 || a.Pages[0].Kind != "changes" || !strings.HasPrefix(a.Pages[0].Say, "1 changed function, 1 seen to behave differently. 2026-01-02 03:04. It wasn't made here") || !strings.Contains(a.Pages[0].About, "Before: main, aaaaaaaaaa") {
+		t.Errorf("%+v", a.Pages)
+	}
+	must(os.Remove(filepath.Join(dir, "docs/changes.json")))
+	must(os.Remove(filepath.Join(dir, "docs/other.json")))
 	if code, page = get(id + "/?" + url.Values{"path": {id}}.Encode()); code != 404 || !strings.Contains(page, "isn't in it any more") {
 		t.Error(code)
 	}

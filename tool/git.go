@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +40,7 @@ const ownDiff = `f() { git diff --no-index --no-ext-diff --no-textconv -- "$2" "
 var namedProgram = regexp.MustCompile(`^(filter|diff|merge)\..*\.(clean|smudge|process|required|textconv|command|driver)$|^diff\.external$`)
 
 // These read neither files of the working tree nor changes, so no filter has a part in them.
-var plainGit = []string{"config", "ls-files", "rev-parse", "log", "cat-file", "symbolic-ref"}
+var plainGit = []string{"config", "ls-files", "rev-parse", "log", "cat-file", "symbolic-ref", "ls-tree", "merge-base", "rev-list"}
 
 // gitEnv is env for a git that looks at the repository in dir, which can be somebody else's. It reads,
 // and starts no program that the repository names: no filters, hooks, pagers, monitors or fetches.
@@ -137,9 +138,15 @@ func gitOut(dir string, args ...string) (string, error) {
 }
 
 func runGit(env []string, dir string, args ...string) (string, error) {
+	return feedGit(env, dir, nil, args...)
+}
+
+// feedGit is runGit with something to read.
+func feedGit(env []string, dir string, in io.Reader, args ...string) (string, error) {
 	ctx, stop := context.WithTimeout(context.Background(), gitTime)
 	defer stop()
 	c := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "--no-optional-locks", "-C", dir}, args...)...)
+	c.Stdin = in
 	c.Env, c.WaitDelay = env, time.Second // or what it started could keep the pipe open
 	out := &most{left: gitMost}
 	c.Stdout = out

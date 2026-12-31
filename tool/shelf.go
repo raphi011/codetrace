@@ -77,7 +77,7 @@ type glanced struct {
 // card is what the list says of a file.
 type card struct {
 	ID       string         `json:"id"`
-	Kind     string         `json:"kind"` // trace, review or path
+	Kind     string         `json:"kind"` // trace, review, path or changes
 	Title    string         `json:"title"`
 	Name     string         `json:"name"` // where it is
 	Project  string         `json:"project"`
@@ -85,16 +85,18 @@ type card struct {
 	Date     string         `json:"date"`
 	Git      *Git           `json:"git"`
 	Calls    int            `json:"calls"`
-	Steps    int            `json:"steps"`    // of a path the stops
-	Findings map[string]int `json:"findings"` // by severity
-	Proven   int            `json:"proven"`   // as the file says
-	Changed  int            `json:"changed"`  // files that aren't as they were recorded, or -1 if nobody looked
-	Closed   string         `json:"closed"`   // why agents and editors stay out
-	Bad      string         `json:"bad"`      // why it can't be opened
-	In       string         `json:"in"`       // the project whose map leads to it
-	Do       string         `json:"do"`       // what helps then
+	Steps    int            `json:"steps"`            // of a path the stops
+	States   map[string]int `json:"states,omitempty"` // of changed functions
+	Findings map[string]int `json:"findings"`         // by severity
+	Proven   int            `json:"proven"`           // as the file says
+	Changed  int            `json:"changed"`          // files that aren't as they were recorded, or -1 if nobody looked
+	Closed   string         `json:"closed"`           // why agents and editors stay out
+	Bad      string         `json:"bad"`              // why it can't be opened
+	In       string         `json:"in"`               // the project whose map leads to it
+	Do       string         `json:"do"`               // what helps then
 
 	root, command string
+	base, head    Side // of changes
 	sums          map[string]string
 }
 type shelf struct {
@@ -231,6 +233,9 @@ func (s *server) list() shelf {
 			x.Closed = err.Error()
 		} else {
 			x.Changed = x.moved(root, disk, until)
+			if i := slices.IndexFunc(out.Projects, func(p indexedProject) bool { return p.Dir == root }); i >= 0 && x.Kind == "changes" {
+				x.In = out.Projects[i].ID
+			}
 		}
 		if t, err := time.ParseInLocation(day, x.Date, time.Local); err == nil {
 			mod = t
@@ -323,6 +328,9 @@ var goCommand = regexp.MustCompile("^go test -run ([^ ]+) ([^ ]+)$")
 func (c card) redo(here, name string) string {
 	if c.Kind == "review" {
 		return "codetrace guide review"
+	}
+	if c.Kind == "changes" {
+		return "codetrace changes -t " + inShell(name)
 	}
 	m := goCommand.FindStringSubmatch(c.command)
 	if m == nil || strings.ContainsFunc(c.command+c.root, func(r rune) bool { return r < ' ' || r == 0x7f }) {
@@ -435,6 +443,8 @@ func (c *card) fill(r *jsonReader) (err error) {
 			r.into(&v)
 			if kind, fits = "trace", v == version || v == 3; key == "review" {
 				kind, fits = "review", v == reviewVersion || v == 2
+			} else if key == "changes" {
+				kind, fits = "changes", v == changesVersion
 			} else if key != "version" {
 				panic(trouble{errOther})
 			}
@@ -448,6 +458,34 @@ func (c *card) fill(r *jsonReader) (err error) {
 			return
 		}
 		switch key {
+		case "base":
+			r.into(&c.base)
+		case "head":
+			var h Side
+			if r.into(&h); h.Commit != "" {
+				c.head = h
+				c.Git = &Git{Commit: h.Commit, Subject: h.Subject, Dirty: h.Tree}
+			}
+		case "fns":
+			if !fits {
+				panic(trouble{errOld})
+			}
+			if c.Kind != "changes" {
+				r.value(0)
+				return
+			}
+			c.States = map[string]int{}
+			r.list(func() {
+				r.object(func(key string) {
+					if key != "state" {
+						r.value(0)
+						return
+					}
+					s := ""
+					r.into(&s)
+					c.States[s]++
+				})
+			})
 		case "root":
 			r.into(&c.root)
 			c.Project = filepath.Base(filepath.FromSlash(c.root))
@@ -465,9 +503,11 @@ func (c *card) fill(r *jsonReader) (err error) {
 			if !fits {
 				panic(trouble{errOld})
 			}
-			switch key {
-			case "check":
+			if key == "check" || c.Kind == "changes" {
 				r.value(0)
+				return
+			}
+			switch key {
 			case "files":
 				c.sums = map[string]string{}
 				r.object(func(name string) {
@@ -483,6 +523,10 @@ func (c *card) fill(r *jsonReader) (err error) {
 				r.list(func() { r.value(0); c.Calls++ })
 			}
 		case "notes":
+			if c.Kind == "changes" { // sentences
+				r.value(0)
+				return
+			}
 			r.object(func(key string) {
 				if key == "story" {
 					r.list(func() { r.value(0); c.Steps++ })

@@ -8,7 +8,7 @@ About 5 to 8 stories in an order that introduces a codebase to someone new. The 
 4. **Write the stories**, one after the other in the order of the path, each as in [SKILL.md](SKILL.md) from step 3 on, with `-t` and the recording. Write each to the file that its stop names in `notes`, not with `annotate`, then run `path record` again: it takes the story when all of it holds, and says what doesn't.
 5. **Fill in the words** of the path, last, when you know what each story tells.
 6. **Check**: `codetrace path check docs/path.json`. Done when it exits with 0, and you have told the user which packages the path leaves out, and whether that is on purpose.
-7. **Show** it: `codetrace path view docs/path.json`, or `codetrace serve`, which lists it first. `-no-open` only writes the pages.
+7. **Show** it: `codetrace path view docs/path.json`, or `codetrace serve`, which lists it at its project. `-no-open` only writes the pages.
 
 ## The file
 
