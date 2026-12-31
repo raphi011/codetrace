@@ -643,6 +643,9 @@ func outline(args []string) {
 			g = " (background " + t.Lang.Task + ", meanwhile)"
 		} else if n.Go {
 			g = " (" + t.Lang.Task + ")"
+			if n.Back {
+				g = " (" + t.Lang.Task + " that this call started, maybe for another)"
+			}
 		} else if f.Defer {
 			g = " (deferred)"
 		} else if n.Via != "" {

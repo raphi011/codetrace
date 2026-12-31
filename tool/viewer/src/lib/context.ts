@@ -4,7 +4,7 @@ import type { Change, Finding, Note, Trace } from './types';
 import { cut, tidy } from './values';
 import { nav } from './history.svelte';
 import { viewer } from './viewer.svelte';
-import { threw } from './words';
+import { shared, threw } from './words';
 
 /** Something the reader added to a question: a name to show, facts from the trace for the agent, and the way back to it. */
 export interface Ctx { key: string; name: string; text: string; /** Something of it is missing or shortened. */ short: boolean; go: () => unknown }
@@ -79,7 +79,7 @@ const span = (a: number, b: number) => Array.from({ length: Math.max(0, b - a + 
 const where = (M: Model, i: number) => { const f = M.fn(i); return `${f.file}:${f.line}-${f.end}`; };
 function head(M: Model, i: number): string {
   const n = M.T.nodes[i];
-  return `Call #${i} ${M.full(i)}, ${where(M, i)}` + (n.up >= 0 ? `, called by #${n.up} ${M.full(n.up)}${n.line ? ' at line ' + n.line : ''}` : '') + (n.via ? `, through ${n.via}` : '') + (n.go ? `, in its own ${M.T.lang.task}` : '') + (n.bg ? `, on a background ${M.T.lang.task}, placed by time` : '') + (n.waits?.length ? `, suspended ${n.waits.length}×` : '') + (n.dropped ? ', cancelled while it waited' : '');
+  return `Call #${i} ${M.full(i)}, ${where(M, i)}` + (n.up >= 0 ? `, called by #${n.up} ${M.full(n.up)}${n.line ? ' at line ' + n.line : ''}` : '') + (n.via ? `, through ${n.via}` : '') + (shared(M, i) ? `, on a ${M.T.lang.task} that this one started, maybe for another` : n.go ? `, in its own ${M.T.lang.task}` : '') + (n.bg ? `, on a background ${M.T.lang.task}, placed by time` : '') + (n.waits?.length ? `, suspended ${n.waits.length}×` : '') + (n.dropped ? ', cancelled while it waited' : '');
 }
 
 export function call(i: number, M = viewer.M!): Ctx {

@@ -113,10 +113,10 @@ An expression can span lines, and what throws in it can be reported at its first
 
 - `"own": true`, in an `e` without `tok`, or in an `o` without `of`: code of a test, or the framework that runs the tests, made this call itself, while no recorded call was open there. Each function on the stack in between has to be a test's own and to name what it calls. A function in a variable, a callback and a method that is only called like a test don't count.
 - `tok`: only for the thing that the `g` started. A thread of a pool or a timer runs what others give it later, so it has no tok for that. A task that is handed to it can have one of its own.
-- `"back": true`: nobody knows who gave it that. It is for what an event loop called back, also below the call that runs the loop, and for a `tok` that can be another's, such as one of a thread that a library goes on using.
+- `"back": true`: nobody knows who gave it that. It is for what an event loop called back, also below the call that runs the loop, and for a `tok` that can be another's, such as one of a thread that a library goes on using, or of one that begins in a library: what that runs first can have come from anyone. A timer that others can set off again is such a thing, too.
 - `cs` where code of the project that isn't recorded, such as a test, called it on this thread, also through a library, and `via` without `cs` where a library's thread did.
 
-Leave a mark out if you aren't sure: then a count is refused. With a wrong one, a count that lacks calls passes as a fact. The core itself looks whether the line of a call or a start names the function, or has the inner function written there. So give the right line.
+Leave a mark out if you aren't sure: then a count is refused. With a wrong one, a count that lacks calls passes as a fact. The core itself looks whether the line of a call or a start names the function, or has the inner function written there. So give the right line. If there is a `flow`, it asks its `calls` instead, where `to` -1 without a `name` is a function that anyone can have given.
 
 **What isn't known.** `j` with `to` -1 says it of what follows in the segments that the line is in. A call that never ended, as the process exited or was stopped, ran up to the line of the open call that it made. If there is none, the core only knows the last line that something was recorded of, and calls what comes after it unknown: neither shown as run nor taken as evidence.
 

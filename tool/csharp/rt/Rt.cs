@@ -499,6 +499,7 @@ namespace Codetrace
                 var tests = name.StartsWith("xunit", StringComparison.OrdinalIgnoreCase) || name.StartsWith("nunit", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Microsoft.VisualStudio.Test", StringComparison.Ordinal) || name.StartsWith("Microsoft.TestPlatform", StringComparison.Ordinal) || name.StartsWith("MSTest", StringComparison.Ordinal) || name.StartsWith("testhost", StringComparison.Ordinal);
                 if (!test)
                 {
+                    if (t.FullName == "System.Threading.TimerQueueTimer") return true; // whoever set it off last
                     if (!own && !tests && !name.StartsWith("System", StringComparison.Ordinal) && name != "mscorlib" && name != "netstandard") return true;
                     continue;
                 }

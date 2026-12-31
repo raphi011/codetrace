@@ -49,7 +49,7 @@ export interface Loop { fn: number; line: number; body: number; end: number; seg
 export interface Def { /** type, func, field, const, var, param or package */ kind?: string; sig: string; name?: string; file?: string; line?: number; url?: string }
 export interface Val { q: number; line: number; n: string[]; v: string[] }
 export interface Call {
-  fn: number; up: number; at: number; from: number; to: number; g: number; line?: number; via?: string; go?: boolean; bg?: boolean; main?: boolean;
+  fn: number; up: number; at: number; from: number; to: number; g: number; line?: number; via?: string; go?: boolean; bg?: boolean; /** With `go`: the thread was started there, but can run this for another. */ back?: boolean; main?: boolean;
   in: string[]; out: string[]; post: string[]; panic?: number; threw?: string; open?: boolean; dropped?: boolean; waits?: unknown[]; /** Of each time that a segment started at `q` and was left early: after which line, and where it went on, or 0, or -1 if nothing tells. */ stops?: [q: number, line: number, back: number][]; segs: [number, number][]; vals: Val[];
   /** Calls that were counted, not recorded. */
   rest?: Rest[];

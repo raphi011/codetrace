@@ -35,13 +35,20 @@ type whereabouts struct {
 	busy        map[[2]int]bool
 	at          map[int]int // the call that began with an event
 	steps       map[int]int // see step
-	first       int         // the first call that nothing here made
+	written     map[[4]int]int
+	source      map[int][]int // by function, its calls in the source
+	first       int           // the first call that nothing here made
 }
 
 func (t *Trace) whereabouts() *whereabouts {
 	if t.found == nil {
 		w := &whereabouts{calls: map[int][]int{}, rest: map[int][]int{}, outside: map[int]int{}, tests: map[int]int{}, counted: map[int]bool{}, lines: map[string][]string{},
-			ends: map[int]int{}, makers: map[int][]int{}, later: map[[2]int]bool{}, busy: map[[2]int]bool{}, at: map[int]int{}, steps: map[int]int{}, first: -1}
+			ends: map[int]int{}, makers: map[int][]int{}, later: map[[2]int]bool{}, busy: map[[2]int]bool{}, at: map[int]int{}, steps: map[int]int{}, written: map[[4]int]int{}, source: map[int][]int{}, first: -1}
+		if t.Flow != nil {
+			for k, c := range t.Flow.Calls {
+				w.source[c.Fn] = append(w.source[c.Fn], k)
+			}
+		}
 		for i, n := range t.Nodes {
 			w.at[n.From] = i
 			if n.Up < 0 && (w.first < 0 || n.From < t.Nodes[w.first].From) {
@@ -159,7 +166,7 @@ func (t *Trace) inside(i, j int, over map[int]bool) (in bool, by int) {
 		if s := t.step(x); s != sure && !out && lost < 0 && !(s == inPlace && t.madeElsewhere(i, n.Fn, false)) && !t.madeElsewhere(i, n.Fn, true) {
 			lost = x
 		}
-		if doubt < 0 && (n.Bg || n.Go && t.step(x) != sure) {
+		if doubt < 0 && (n.Bg || n.Go && (n.Back || !t.Check.Starts)) {
 			doubt = x
 		}
 		if n.Up == i {
@@ -242,6 +249,58 @@ func (t *Trace) shown(x int) int {
 
 // written tells whether function by names fn at a line, or has it written there. start is for what runs on its own from there.
 func (t *Trace) written(by, fn, line int, start bool) int {
+	w := t.whereabouts()
+	key := [4]int{by, fn, line, btoi(start)}
+	s, ok := w.written[key]
+	if !ok {
+		if s = t.byText(by, fn, line, start); t.Flow != nil {
+			s = t.byFlow(by, fn, line, start)
+		}
+		w.written[key] = s
+	}
+	return s
+}
+
+// byFlow asks what the adapter knows of the calls at a line. One that only the run tells is of a function that anyone can have given
+// it, except where it is a method of an interface: that is named.
+func (t *Trace) byFlow(by, fn, line int, start bool) int {
+	w, p, f := t.whereabouts(), t.Fns[by], t.Fns[fn]
+	parts := strings.Split(plainFn(f.Name), ".")
+	named, deferred, there := false, false, false
+	for _, k := range w.source[by] {
+		c := t.Flow.Calls[k]
+		it := c.To == fn || c.To == -1 && c.Name != "" && c.Name == parts[len(parts)-1]
+		if c.How == "defer" {
+			if any := c.To == -1 && c.Name == ""; any && !start && line >= c.At[0] {
+				return unsure
+			}
+			deferred = deferred || it && line >= c.At[0]
+			continue
+		}
+		if start != (c.How == "go") || line < c.At[0] || line > c.At[2] {
+			continue
+		}
+		there = true
+		if c.To == -1 && c.Name == "" {
+			return unsure
+		}
+		named = named || it
+	}
+	switch {
+	case named:
+		return sure
+	case start:
+		return unsure
+	case f.Lit && writtenIn(p, f) && (line >= f.Line && line <= f.End || f.Defer):
+		return inPlace
+	case deferred && (!there || line == p.End):
+		return sure
+	}
+	return unsure
+}
+
+// byText is byFlow for a language whose adapter doesn't know its calls: it reads the line.
+func (t *Trace) byText(by, fn, line int, start bool) int {
 	p, f := t.Fns[by], t.Fns[fn]
 	if f.Lit {
 		switch {
@@ -254,42 +313,31 @@ func (t *Trace) written(by, fn, line int, start bool) int {
 		}
 		return unsure
 	}
-	w := t.whereabouts()
-	src, ok := w.lines[p.File]
-	if !ok {
-		src = strings.Split(t.Files[p.File], "\n")
-		w.lines[p.File] = src
-	}
+	src := t.bare(p.File)
 	if line < 1 || line > len(src) {
 		return unsure
 	}
+	s := src[line-1]
 	parts := strings.Split(plainFn(f.Name), ".")
 	name := parts[len(parts)-1]
 	bareName := start                                       // no arguments have to follow
-	if len(parts) > 1 && (name == "get" || name == "set") { // a property of C#
+	if len(parts) > 1 && (name == "get" || name == "set") { // a property of C# or Kotlin
 		name, bareName = parts[len(parts)-2], true
 	}
+	short := false
 	if len(parts) > 1 && (name == "new" || name == "__init__") {
 		name = parts[len(parts)-2]
-		if p := strings.Index(src[line-1], "new("); f.Name != "" && strings.HasSuffix(f.Name, ".new") && p >= 0 { // C# can leave the type out
-			return sure
-		}
+		short = strings.HasSuffix(f.Name, ".new") && strings.Contains(s, "new(") // C# can leave the type out
 	}
-	for s, k := src[line-1], 0; k < len(s); {
-		at := strings.Index(s[k:], name)
-		if at < 0 {
-			break
-		}
-		at += k
-		k = at + len(name)
-		if at > 0 && isWord.MatchString(s[at-1:at]) || !bareName && !called.MatchString(s[k:]) || bareName && k < len(s) && isWord.MatchString(s[k:k+1]) {
-			continue
-		}
+	if !start && t.callsValue(p, src, s, name) {
+		return unsure
+	}
+	if short || nameIn(s, name, bareName) && !(start && t.variable(p, src, name)) {
 		return sure
 	}
-	if !start && !strings.Contains(src[line-1], "(") { // it left the function there, so this was deferred
+	if !start && (!strings.Contains(s, "(") || strings.HasPrefix(strings.TrimSpace(s), "}")) { // it left the function there, so this was deferred
 		for _, s := range src[p.Line-1 : line-1] {
-			if _, d, ok := strings.Cut(s, "defer "); ok && regexp.MustCompile(`(?:^|[^\pL\pN_])`+regexp.QuoteMeta(name)+`\(`).MatchString(d) {
+			if _, d, ok := strings.Cut(s, "defer "); ok && nameIn(d, name, false) && !t.callsValue(p, src, d, name) {
 				return sure
 			}
 		}
@@ -297,8 +345,108 @@ func (t *Trace) written(by, fn, line int, start bool) int {
 	return unsure
 }
 
-var isWord = regexp.MustCompile(`[\pL\pN_$]`)
-var called = regexp.MustCompile(`^\s*(?:<[^()]*>|\[[^()]*\])?\s*[({]`)
+// nameIn tells whether a line has a name, with arguments behind it unless it is bare.
+func nameIn(s, name string, bare bool) bool {
+	for k := 0; ; {
+		at := strings.Index(s[k:], name)
+		if at < 0 {
+			return false
+		}
+		at += k
+		k = at + len(name)
+		if at > 0 && isWord.MatchString(s[at-1:at]) || !bare && !called.MatchString(s[k:]) || bare && k < len(s) && isWord.MatchString(s[k:k+1]) {
+			continue
+		}
+		return true
+	}
+}
+
+// callsValue tells whether a line can call a function that is kept in a variable, beside or instead of the one with the name.
+func (t *Trace) callsValue(p Fn, src []string, s, name string) bool {
+	if valued.MatchString(keyword.ReplaceAllString(s, " ")) {
+		return true
+	}
+	for _, m := range handed.FindAllStringSubmatch(resultOf.ReplaceAllString(s, ")"), -1) {
+		if m[1] != name && (m[1] != "get" || strings.HasPrefix(strings.TrimSpace(m[2]), ")")) {
+			return true
+		}
+	}
+	if strings.HasSuffix(p.File, ".java") {
+		return false // a variable can't be called there
+	}
+	for _, m := range bareCall.FindAllStringSubmatch(s, -1) {
+		if t.variable(p, src, m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// variable tells whether a name is a variable where function p is, or one of its class that has a function.
+func (t *Trace) variable(p Fn, src []string, name string) bool {
+	if strings.HasSuffix(p.File, ".java") {
+		return false
+	}
+	q := `(?:^|[^\pL\pN_$.])` + regexp.QuoteMeta(name)
+	set := regexp.MustCompile(q + `\s*(?::=|=[^=>]|=$|,[^()]*:=|:[^:=]|\s+in\s|->|=>)|[\pL\pN_>?\]]\s+` + regexp.QuoteMeta(name) + `\s*(?:[;,){]|$)`)
+	for _, g := range t.Fns { // also those around it
+		if g.File != p.File || g.Line > p.Line || g.End < p.End {
+			continue
+		}
+		if slices.Contains(g.Params, name) {
+			return true
+		}
+		for _, s := range src[max(g.Line-1, 0):min(g.End, len(src))] {
+			if set.MatchString(leading.ReplaceAllString(s, " (")) {
+				return true
+			}
+		}
+	}
+	for _, s := range src {
+		if strings.Contains(s, name) && ofFunction.MatchString(s) && set.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// bare has the lines of a file without comments and texts. What a text works out stays.
+func (t *Trace) bare(file string) []string {
+	w := t.whereabouts()
+	src, ok := w.lines[file]
+	if !ok {
+		re := remark
+		if strings.HasSuffix(file, ".py") {
+			re = remarkPy
+		}
+		for _, s := range strings.Split(t.Files[file], "\n") {
+			src = append(src, re.ReplaceAllStringFunc(s, func(s string) string {
+				if q := strings.IndexAny(s, "\"'`"); q >= 0 && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "#") && (q > 0 || strings.Contains(s, "${")) {
+					return " " + strings.Join(worked.FindAllString(s, -1), " ") + " "
+				}
+				return " "
+			}))
+		}
+		w.lines[file] = src
+	}
+	return src
+}
+
+var (
+	inlineFun  = regexp.MustCompile(`\binline\b.*\bfun\b`)
+	isWord     = regexp.MustCompile(`[\pL\pN_$]`)
+	called     = regexp.MustCompile(`^\s*(?:<[^()]*>|\[[^()]*\])?\s*[({]`)
+	bareCall   = regexp.MustCompile(`(?:^|[^\pL\pN_$.])([\pL_$][\pL\pN_$]*)\s*(?:!|\?\.)?\(`)
+	valued     = regexp.MustCompile(`[)\]]\s*!?\(`) // f()() and l[0]()
+	keyword    = regexp.MustCompile(`\b(?:if|while|for|switch|when|catch|using|lock|synchronized|foreach)\s*\((?:[^()]|\([^()]*\))*\)`)
+	handed     = regexp.MustCompile(`\.\s*(invoke|Invoke|DynamicInvoke|run|apply|accept|call|get|__call__)\s*\((.*)`)
+	resultOf   = regexp.MustCompile(`\)\s*\.\s*get\s*\(\s*\)`) // of a future, as in submit(x).get()
+	leading    = regexp.MustCompile(`\b(?:return|throw|yield|await|raise|in|else|not|and|or|is|del|new|import)\s`)
+	ofFunction = regexp.MustCompile(`->|\b(?:Func|Action|Predicate|delegate|Callable|event)\b`)
+	worked     = regexp.MustCompile(`\{[^{}]*\}`)
+	remark     = regexp.MustCompile("\\$?@?\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|`[^`]*`|//.*|/\\*.*?(?:\\*/|$)")
+	remarkPy   = regexp.MustCompile("[fF]?\"(?:[^\"\\\\]|\\\\.)*\"|[fF]?'(?:[^'\\\\]|\\\\.)*'|#.*")
+)
 var typeArgs = regexp.MustCompile(`[<\[].*[>\]]`)
 
 func plainFn(name string) string { return typeArgs.ReplaceAllString(name, "") }
@@ -332,11 +480,16 @@ func (t *Trace) madeElsewhere(i, fn int, later bool) bool {
 		w.makers[fn] = makers
 	}
 	w.busy[key] = true
-	is, over := len(makers) > 0, t.over(i)
+	is, over := false, t.over(i)
+	for _, k := range makers { // the function around it has to be one whose calls are seen
+		is = is || !t.Fns[k].Lit
+	}
+	some := false
 	for _, k := range makers {
-		if is = is && !w.counted[k]; !is {
+		if is = is && !w.counted[k] && !t.inlined(t.Fns[k]); !is {
 			break
 		}
+		some = some || len(w.calls[k]) > 0
 		for _, c := range w.calls[k] {
 			if later && t.Nodes[c].From < t.end(i) {
 				is = false
@@ -348,11 +501,26 @@ func (t *Trace) madeElsewhere(i, fn int, later bool) bool {
 			}
 		}
 	}
+	is = is && some // it ran, so something made it
 	delete(w.busy, key)
 	if len(w.busy) == 0 || !is {
 		w.later[key] = is
 	}
 	return is
+}
+
+// inlined tells whether Kotlin puts the code of a function where it is called, so that its calls aren't recorded.
+func (t *Trace) inlined(f Fn) bool {
+	if !strings.HasSuffix(f.File, ".kt") || f.Lit {
+		return false
+	}
+	src := t.bare(f.File)
+	for l := max(f.Line, 1); l <= min(max(f.Body, f.Line), len(src)); l++ {
+		if inlineFun.MatchString(src[l-1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // end is when call i and all that it is known to have started had ended, or after all if some never did.
@@ -403,8 +571,12 @@ func (t *Trace) settled(i int, c tally, name string) error {
 		if c.outside > 0 {
 			where = append(where, "in what was only counted")
 		}
-		return fmt.Errorf("the recording is sure of %s of %s, but %s ran %s, and nothing tells whether this call started that. Say what they did with evidence on those calls themselves",
-			count(c.n, "call", "calls"), name, count(c.loose, "more", "more"), strings.Join(where, " and "))
+		do := "Say what they did with evidence on those calls themselves"
+		if !t.Check.Starts {
+			do = "This recording doesn't say which starts are sure, as older ones don't: record it again"
+		}
+		return fmt.Errorf("the recording is sure of %s of %s, but %s ran %s, and nothing tells whether this call started that. %s",
+			count(c.n, "call", "calls"), name, count(c.loose, "more", "more"), strings.Join(where, " and "), do)
 	}
 	if !t.Check.Late {
 		return nil

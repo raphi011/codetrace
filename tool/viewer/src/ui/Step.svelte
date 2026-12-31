@@ -5,6 +5,7 @@
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import { tick } from 'svelte';
   import { edge, grow, joined, snippets, type Line, type Span } from '../lib/around';
+  import { shared } from '../lib/words';
   import { chat } from '../lib/chat.svelte';
   import * as from from '../lib/context';
   import type { Model } from '../lib/model';
@@ -86,7 +87,7 @@
           <span class="min-w-0 shrink-[999] truncate font-mono text-xs text-mut" title={place}>{place.slice(0, slash)}</span><span class="min-w-0 shrink-[9] truncate font-mono text-xs text-mut" title={place}>{place.slice(slash)}</span>
           <div class="ml-auto flex shrink-0 items-center gap-1 pl-3">
             {#if both}<span class="text-xs font-medium text-mut">{g.parts[0].show.in === 'after' ? 'with the fix' : 'as it is'}</span>{/if}<Foreign file={f.file} from={g.parts[0].show.from} to={g.parts[g.parts.length - 1].show.to} {M} short />
-            {#if M.T.nodes[g.call].bg}<span class="text-xs text-mut" title="On a background {M.T.lang.task}">{tight ? 'background' : `on a background ${M.T.lang.task}`}</span>{/if}
+            {#if M.T.nodes[g.call].bg}<span class="text-xs text-mut" title="On a background {M.T.lang.task}">{tight ? 'background' : `on a background ${M.T.lang.task}`}</span>{:else if shared(M, g.call)}<span class="truncate text-xs text-mut" title={shared(M, g.call)}>{tight ? 'maybe for another' : shared(M, g.call)}</span>{/if}
             <Add what={() => from.call(g.call, M)} name={M.label(g.call)} />
             <button class="flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium text-mut hover:bg-raised hover:text-ink" title="Open in Read" aria-label="Open in Read" onclick={() => read(g.parts[0], g.call)}><BookOpen size={14} aria-hidden="true" />{#if !tight}Read{/if}</button>
             <OpenIn file={f.file} line={g.parts[0].show.mark?.[0] ?? g.parts[0].show.from} {M} short={tight} />

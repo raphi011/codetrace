@@ -7,7 +7,7 @@
   import { enlarge } from '../lib/enlarge.svelte';
   import { nav } from '../lib/history.svelte';
   import { viewer } from '../lib/viewer.svelte';
-  import { threw } from '../lib/words';
+  import { shared, threw } from '../lib/words';
   import Add from './Add.svelte';
   import Bits from './Bits.svelte';
   import Enlarge from './Enlarge.svelte';
@@ -43,7 +43,7 @@
       {const risk = $derived(M.risky(i))}
       {const on = $derived(viewer.sel === i)}
       {const out = $derived(n.panic ? threw(M, i, 80) : M.outs(i, 80))}
-      {const tag = $derived([n.bg ? 'in the background' : n.go ? 'in parallel' : '', risk ? 'possible problem' : '', n.rest?.length ? `+ ${n.rest.reduce((a, x) => a + x.n, 0)} calls only counted` : ''].filter(Boolean).join(', '))}
+      {const tag = $derived([n.bg ? 'in the background' : n.go ? shared(M, i) || 'in parallel' : '', risk ? 'possible problem' : '', n.rest?.length ? `+ ${n.rest.reduce((a, x) => a + x.n, 0)} calls only counted` : ''].filter(Boolean).join(', '))}
       <div class="group relative flex items-stretch {on ? 'bg-accent/10 before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-accent' : 'hover:bg-surface'}">
         <div class="flex min-w-0 items-stretch pl-3 {small ? 'shrink-0' : lead + ' shrink-0'}">
           {#each { length: M.depth[i] }}<span aria-hidden="true" class="shrink-0 border-l" style:width="{step}px"></span>{/each}

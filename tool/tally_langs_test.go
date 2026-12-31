@@ -73,6 +73,25 @@ def many():
 
 def soon():
     asyncio.get_running_loop().call_soon(mark)
+
+
+def send():
+    jobs.put(mark)
+
+
+def shadowed():
+    while (mark := jobs.get()) is not None:
+        mark()
+
+
+def told():
+    while (f := jobs.get()) is not None:
+        f()  # such as mark()
+
+
+def beside():
+    while (f := jobs.get()) is not None:
+        f() if f else mark()
 `), 0o600))
 	must(os.WriteFile(filepath.Join(dir, "test_shop.py"), []byte(`import asyncio
 import threading
@@ -104,6 +123,24 @@ def test_queue():
     t.join()
 
 
+def test_shadowed():
+    shop.send()
+    shop.jobs.put(None)
+    shop.shadowed()
+
+
+def test_told():
+    shop.send()
+    shop.jobs.put(None)
+    shop.told()
+
+
+def test_beside():
+    shop.send()
+    shop.jobs.put(None)
+    shop.beside()
+
+
 async def queued():
     q = asyncio.Queue()
     t = asyncio.create_task(shop.awork(q))
@@ -128,10 +165,13 @@ def test_over():
     asyncio.run(over())
 `), 0o600))
 	for test, truth := range map[string]map[string]string{
-		"test_pool":   {"test_shop.test_pool": "2?", "shop.submit_plain": "0?", "shop.submit": "1?", "shop.plain": "0? 0? 0?", "shop.timer": "1?"},
-		"test_done":   {"test_shop.test_done": "1", "shop.on_done": "1?", "shop.on_done.lambda1": "1"},
-		"test_queue":  {"test_shop.test_queue": "1?", "shop.work": "1", "shop.give": "1?", "shop.give.lambda1": "1", "shop.plain": "0?"},
-		"test_aqueue": {"test_shop.test_aqueue": "1", "test_shop.queued": "1", "shop.awork": "1", "shop.agive": "1?", "shop.agive.lambda1": "1", "shop.plain": "0?"},
+		"test_pool":     {"test_shop.test_pool": "2?", "shop.submit_plain": "0?", "shop.submit": "1?", "shop.plain": "0? 0? 0?", "shop.timer": "1?"},
+		"test_done":     {"test_shop.test_done": "1", "shop.on_done": "1?", "shop.on_done.lambda1": "1"},
+		"test_shadowed": {"test_shop.test_shadowed": "1", "shop.send": "?", "shop.shadowed": "1"},
+		"test_told":     {"test_shop.test_told": "1", "shop.send": "?", "shop.told": "1"},
+		"test_beside":   {"test_shop.test_beside": "1", "shop.send": "?", "shop.beside": "1"},
+		"test_queue":    {"test_shop.test_queue": "1?", "shop.work": "1", "shop.give": "1?", "shop.give.lambda1": "1", "shop.plain": "0?"},
+		"test_aqueue":   {"test_shop.test_aqueue": "1", "test_shop.queued": "1", "shop.awork": "1", "shop.agive": "1?", "shop.agive.lambda1": "1", "shop.plain": "0?"},
 	} {
 		everyNumber(t, recorded(t, "-lang", "python", "-dir", dir, "-run", test), "shop.mark", truth)
 	}
@@ -183,6 +223,12 @@ class Desk {
     fun watch(f: CompletableFuture<Int>) { f.thenAccept { mark() } }
     fun done(f: CompletableFuture<Int>) { f.complete(1) }
     fun submit(p: ExecutorService): Future<*> = p.submit { mark() }
+    fun give(l: MutableList<() -> Unit>) { l.add(::note) }
+    fun note() { mark() }
+    fun shadowed(l: List<() -> Unit>) { for (note in l) note() }
+    fun told(l: List<() -> Unit>) {
+        for (f in l) f() // such as note()
+    }
 }
 `)
 	put("test/kotlin/shop/DeskTest.kt", `package shop
@@ -210,8 +256,15 @@ class DeskTest {
         val s = Desk(); val j = Job()
         Pools.old.submit { s.onEnd(j) }.get(); Pools.old.submit { s.plain(); j.complete() }.get(); s.plain()
     }
+    @Test fun shadows() { val s = Desk(); val l = mutableListOf<() -> Unit>(); s.give(l); s.shadowed(l) }
+    @Test fun tells() { val s = Desk(); val l = mutableListOf<() -> Unit>(); s.give(l); s.told(l) }
     @Test fun watches() { val s = Desk(); val f = CompletableFuture<Int>(); s.watch(f); s.plain(); s.done(f) }
-    @Test fun submits() { val s = Desk(); val p = Executors.newSingleThreadExecutor(); s.plain(); s.submit(p).get(); s.submit(p).get(); s.plain(); p.shutdown() }
+    @Test fun submits() { val s = Desk(); val p = Executors.newSingleThreadExecutor(); 
+        s.plain()
+        s.submit(p).get()
+        s.submit(p).get()
+        s.plain(); p.shutdown()
+    }
 }
 
 object Pools { val old: ExecutorService = Executors.newSingleThreadExecutor() }
@@ -225,6 +278,8 @@ object Pools { val old: ExecutorService = Executors.newSingleThreadExecutor() }
 		"works":   {"shop.DeskTest.works": "1", "shop.DeskTest.works.lambda1": "1", "shop.DeskTest.works.lambda2": "1", "shop.Desk.work": "1", "shop.Desk.offer": "1?", "shop.Desk.offer.lambda1": "1", "shop.Desk.plain": "0?"},
 		"ends":    {"shop.DeskTest.ends": "1", "shop.DeskTest.ends.lambda1": "1?", "shop.DeskTest.ends.lambda2": "0?", "shop.Desk.onEnd": "1?", "shop.Desk.onEnd.lambda1": "1", "shop.Desk.plain": "0?"},
 		"pooled":  {"shop.DeskTest.pooled": "1", "shop.DeskTest.pooled.lambda1": "1?", "shop.DeskTest.pooled.lambda2": "1", "shop.Desk.onEnd": "1?", "shop.Desk.onEnd.lambda1": "1", "shop.Desk.plain": "0? 0"},
+		"shadows": {"shop.DeskTest.shadows": "1", "shop.Desk.give": "?", "shop.Desk.shadowed": "1", "shop.Desk.note": "1"},
+		"tells":   {"shop.DeskTest.tells": "1", "shop.Desk.give": "?", "shop.Desk.told": "1", "shop.Desk.note": "1"},
 		"watches": {"shop.DeskTest.watches": "1", "shop.Desk.watch": "1", "shop.Desk.watch.lambda1": "1", "shop.Desk.plain": "0", "shop.Desk.done": "1?"},
 		"submits": {"shop.DeskTest.submits": "2", "shop.Desk.submit": "1", "shop.Desk.submit.lambda1": "1", "shop.Desk.plain": "0"},
 	} {
@@ -263,6 +318,14 @@ public class Desk
     public void End() => jobs.CompleteAdding();
     public void OnCancel(CancellationToken t) => t.Register(() => Mark());
     public void Stop(CancellationTokenSource c) => c.Cancel();
+    public void Arm(Timer t) => t.Change(5, Timeout.Infinite);
+    readonly Queue<Func<int>> given = new();
+    public void Send() => given.Enqueue(Mark);
+    public void Told()
+    {
+        while (given.TryDequeue(out var f)) f(); // such as Mark()
+    }
+    public void Beside() { while (given.TryDequeue(out var f)) if (f == null) Mark(); else f(); }
 }
 `)
 	put("DeskTest.cs", `using Xunit;
@@ -274,6 +337,9 @@ public class DeskTest
     [Fact] public void Tocks() { var s = new Desk(); var d = new ManualResetEventSlim(); s.Tock(d); d.Wait(); s.Plain(); }
     [Fact] public async Task Awaits() { var s = new Desk(); var a = new TaskCompletionSource(); s.Await(a.Task); s.Plain(); a.SetResult(); await Task.Delay(30); }
     [Fact] public void Works() { var s = new Desk(); var t = new Thread(s.Work); t.Start(); s.Give(); s.Plain(); s.End(); t.Join(); }
+    [Fact] public void Arms() { var s = new Desk(); var d = new ManualResetEventSlim(); using var t = new Timer(_ => { s.Mark(); d.Set(); }); s.Arm(t); d.Wait(); s.Plain(); }
+    [Fact] public void Tells() { var s = new Desk(); s.Send(); s.Told(); }
+    [Fact] public void Besides() { var s = new Desk(); s.Send(); s.Beside(); }
     [Fact] public void Cancels() { var s = new Desk(); var c = new CancellationTokenSource(); s.OnCancel(c.Token); s.Plain(); s.Stop(c); s.Plain(); }
 }
 `)
@@ -282,6 +348,9 @@ public class DeskTest
 		"Tocks":   {"DeskTest.Tocks": "1?", "Desk.Tock": "1?", "Desk.Tock.lambda1": "1", "Desk.Plain": "0"},
 		"Awaits":  {"DeskTest.Awaits": "1", "Desk.Await": "1?", "Desk.Await.lambda1": "1", "Desk.Plain": "0?"},
 		"Works":   {"DeskTest.Works": "1", "Desk.Work": "1", "Desk.Give": "1?", "Desk.Give.lambda1": "1", "Desk.Plain": "0?", "Desk.End": "0?"},
+		"Arms":    {"DeskTest.Arms": "1?", "DeskTest.Arms.lambda1": "1", "Desk.Arm": "1?", "Desk.Plain": "0"},
+		"Tells":   {"DeskTest.Tells": "1", "Desk.Send": "?", "Desk.Told": "1"},
+		"Besides": {"DeskTest.Besides": "1", "Desk.Send": "?", "Desk.Beside": "1"},
 		"Cancels": {"DeskTest.Cancels": "1", "Desk.OnCancel": "1", "Desk.OnCancel.lambda1": "1", "Desk.Stop": "1?", "Desk.Plain": "0"},
 	} {
 		whole := map[string]string{}

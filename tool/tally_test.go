@@ -142,6 +142,8 @@ func TestTallyOld(t *testing.T) {
 		for k := range 4 {
 			if err := tr.prove(&Ev{Call: call(t, tr, "p.a"), Check: "calls", Fn: "p.mark", Value: text(fmt.Sprint(k))}); (err == nil) != strings.HasPrefix(n, fmt.Sprint(k)) {
 				t.Errorf("%s: %d calls: %v", n, k, err)
+			} else if strings.HasPrefix(n, "-1") && !strings.Contains(err.Error(), "record it again") {
+				t.Errorf("%s: %v", n, err)
 			}
 		}
 	}
@@ -163,7 +165,8 @@ func TestTallyMadeBefore(t *testing.T) {
 }
 
 // everyNumber tries every number for how often each call called fn. truth has them by the name of a caller, in the order of the calls.
-// Those with a ? are true, but nothing in the recording shows that, or not in each run. No other number may pass.
+// Those with a ? are true, but nothing in the recording shows that, or not in each run. A ? alone is of one that gave the work
+// away: no number may pass at all. No other number may pass.
 func everyNumber(t *testing.T, tr *Trace, fn string, truth map[string]string) {
 	t.Helper()
 	seen, total := map[string]int{}, 0
@@ -192,7 +195,7 @@ func everyNumber(t *testing.T, tr *Trace, fn string, truth map[string]string) {
 		for n := range total + 3 {
 			err := tr.prove(&Ev{Call: i, Check: "calls", Fn: fn, Value: text(fmt.Sprint(n))})
 			if s := fmt.Sprint(n); err == nil && s != want {
-				t.Errorf("%s: %s passes with %d calls, and made %s", tr.Command, tr.ref(i), n, want)
+				t.Errorf("%s: %s passes with %d calls, and not with %q", tr.Command, tr.ref(i), n, want)
 			} else if err != nil && s == want && !doubt {
 				t.Errorf("%s: %s: %v", tr.Command, tr.ref(i), err)
 			}
