@@ -877,7 +877,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel string, src []byt
 var lineComment = regexp.MustCompile(`(?m)^//line |/\*line `)
 
 // goSays are lines that say how the test went, not why.
-var goSays = regexp.MustCompile(`^\s*(?:=== |--- |\?\s|ok\s|PASS$|FAIL|coverage:|exit status|testing: warning|\d+ calls)|^\s*$`)
+var goSays = regexp.MustCompile(`^\s*(?:=== |--- |\?\s|ok\s|PASS$|FAIL|coverage:|exit status|testing: warning|warning: GOCOVERDIR|\d+ calls)|^\s*$`)
 
 // why is what a failed test said: its first lines, or the panic.
 func why(out string) string {

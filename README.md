@@ -21,6 +21,8 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 | `notes` | lists the notes, `annotate -drop ID` removes one |
 | `guide` | the skill for agents, `guide notes` one part of it |
 | `review` | findings about the code that were run, see below |
+| `index` | which tests reach which code of the whole project, see below |
+| `find FUNCTION` | the tests that reach a function, best first |
 
 `codetrace outline` lists only the focus of a trace that has one; `outline -all` lists every call.
 
@@ -47,6 +49,24 @@ The list and the page tell what was measured from what the reviewer says. They a
 A review file from someone else can be made up, results and recordings too. So the list, the page and the chat say "not checked here" for each finding that this machine didn't run as it is in the file. `run` and `verify` note what they ran in the user's cache, next to `functions.json`. `verify` checks such a review by running the tests in it, which are programs that can do all that you can. It first tells what it would run: the code, the test, the options, the adapter and the files it adds. Read those first, then answer its question, or give `-yes` in a script. What the page shows of a test or a fix is always worked out from what would run.
 
 A review holds your source, real values and the names of uncommitted files. Add `review.json` and `review.html` to `.gitignore`.
+
+## A whole project
+    codetrace index -dir shop
+    codetrace find Store.Reserve -dir shop
+    codetrace index record -dir shop -run '^TestCreateOrder$' -pkg ./api
+
+`index` runs each test on its own under the language's coverage, without recording it, and notes which functions and lines it reaches. Run it again after a change: only those tests run that the change can have to do with. `find` lists the tests of a function, best first: those that are up to date and passed, then those that run most of it, then those that reach the fewest other functions. It takes a name such as `Store.Reserve` or a place such as `stock/stock.go:21`, and `-record` records the first test right away.
+
+Coverage doesn't tell which function called which. Only recordings do, so `index record` makes one for the index, and `index add trace.json` copies one that you have. `codetrace index status` says what is known and what isn't up to date, and runs nothing.
+
+- What nobody knows is called unknown. A test that ends its process or is stopped leaves no coverage, and while there is one, no function counts as reached by none.
+- That a test reaches a line means that it began the piece of code with it. If a panic left it before the line, only a recording shows that.
+- It works for Go, and for Python with pytest or unittest. For Java, Kotlin, C# and other adapters `index` refuses: there the index only has what recordings show.
+- Each test has a process of its own, so a large suite takes longer than usual the first time. `-pkg` and `-run` choose some tests, `-short` is that of `go test`. Tests of one Go package never run at once, and `-p 1` also keeps packages apart, such as for a database that they share.
+- Go: `init` functions and `TestMain` run for every test, so they count for none. Files with cgo or `//line` comments aren't looked at.
+- Nobody sees what other programs do that a test starts, nor when something changes outside of the repository. `index -all` runs all tests again.
+
+The index is in your user cache folder and holds names, source and real values. `index remove` deletes it. [tool/INDEX.md](tool/INDEX.md) describes the file and what other code can ask it.
 
 ## The skill
 `tool/skill` is a skill for coding agents: recording, notes, stories and reviews. `codetrace guide` prints the same files. To have it in every repository, link it once, for Claude Code with

@@ -17,6 +17,14 @@ The test runs twice, once untouched under the language's coverage tool and once 
 - **Slow or hanging test:** each run is stopped after 10 minutes. `-timeout 30m` allows more, and `-timeout 1m` is enough to see where a test hangs: what it did until then is recorded, and the call that hangs is still open.
 - **Failing test:** it is recorded as well. A build error is printed instead.
 
+## Which test to record
+`codetrace index` runs every test of a Go or Python project once, on its own and unrecorded. Ask the user first if the suite is large or needs a database, or narrow it with `-pkg ./api`. After a change it only runs what has to run again. It writes to the user's cache, not to the project.
+
+- `codetrace find Service.Create`, or `find orders/orders.go:40`: the tests that reach it, best first, with the command that records the first one. A test that runs most of the function and little else explains it best.
+- `no test reaches it` is a fact. `unknown` isn't: the line says what is missing, such as a test that was stopped. Say so, and don't call the function untested.
+- Which function calls which only recordings show: `codetrace index record -run '^TestCreate$' -pkg ./api` makes one for the index, `index add trace.json` copies one. Where no recording has a call, nobody looked: it's no proof that there is none.
+- For other languages `index` refuses. `index record` works, and all else stays unknown.
+
 ## How far to trust it
 - `0 mismatches`: the recording has all that the coverage tool saw.
 - Mismatches are grouped by what is known of their cause, `codetrace outline -mismatches` lists all. Record once more: what only a first run does, such as setup, is gone then. Goroutines and threads can do more in one run than in the other. For a function that is still named, find out why before you explain it, and tell the reader how many are left.

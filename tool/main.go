@@ -363,6 +363,10 @@ const usage = `codetrace: see what one test really did
   codetrace view                                        open the trace as a page
   codetrace serve [FOLDER]                              a list of all recordings there, each with a chat: ask an agent on this machine
 
+For a whole project:
+  codetrace index              which tests reach which code, or -h for all it can do
+  codetrace find FUNCTION      the tests that reach a function, best first
+
 For an agent that explains the trace:
   codetrace guide              what to do, from start to end
   codetrace outline            the call tree with IDs
@@ -406,6 +410,10 @@ func main() {
 		show(a)
 	case "review":
 		review(a)
+	case "index":
+		indexCommand(a)
+	case "find":
+		find(a)
 	case "adapter":
 		adapterCommand(a)
 	case "annotate":

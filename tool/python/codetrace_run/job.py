@@ -21,6 +21,7 @@ class Job:
         self.names, self.files = self.files, {os.path.join(self.dir, *rel.split("/")): rel for rel in self.files}
         self.said = {"ran": 0, "failed": False, "names": [], "message": "", "skipped": "", "framework": "", "ended": False}
         self.active = False
+        self.skip = None  # for the index: tells of code whose lines don't count
         self.pid = os.getpid()
         if self.home == self.dir:
             self.home = ""
@@ -41,6 +42,8 @@ class Job:
             def each(frame, why, arg):
                 f = frame.f_code.co_filename
                 if f not in files:
+                    return None
+                if self.skip and self.skip(frame.f_code):
                     return None
                 if frame.f_globals.get("__name__") in ("__main__", "<run_path>"):  # started by its path: the other run doesn't record it
                     self.said["main"] = self.said.get("main") or files[f]
@@ -341,16 +344,19 @@ class Job:
                         job.said["names"].append(report.nodeid)
                     job.said["message"] = job.said["message"] or getattr(getattr(report.longrepr, "reprcrash", None), "message", "") or report.longreprtext[-1000:]
 
+        sys.argv[:] = ["pytest"]
+        code = pytest.main([*self.options(), *files], plugins=[Plugin()])
+        if code not in (0, 1, 5) and not self.said["failed"]:
+            sys.exit(f"pytest ended with {code!r}")
+
+    def options(self):
         # Each run has a cache of its own: the project's stays as it is, and the second run finds nothing of the first.
         args = ["-o", "cache_dir=" + os.path.join(self.work, self.mode + "-cache")]
         if importlib.util.find_spec("xdist"):
             args += ["-n", "0"]
         if importlib.util.find_spec("pytest_cov"):
             args += ["--no-cov"]
-        sys.argv[:] = ["pytest"]
-        code = pytest.main([*args, *files], plugins=[Plugin()])
-        if code not in (0, 1, 5) and not self.said["failed"]:
-            sys.exit(f"pytest ended with {code!r}")
+        return args
 
     def rewrites(self):
         """pytest compiles tests itself, to explain an assert. The marks go in before."""
@@ -382,6 +388,13 @@ TEST = re.compile(r"^test.*\.py$|_tests?\.py$|^conftest\.py$")
 
 
 def main(path):
+    with open(path, encoding="utf-8") as f:
+        index = json.load(f).get("index")
+    if index:  # one of the steps for codetrace index
+        from . import index as steps
+
+        steps.main(path, index)
+        return
     job = Job(path)
     os.chdir(job.dir)
     if job.mode == "finish":
