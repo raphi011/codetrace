@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowRight, BookOpen, Library, Scale, ClipboardCopy, Code, CornerDownLeft, Eye, EyeOff, ListTree, MessageSquarePlus, MessageSquareText, Maximize2, Moon, Search, SquareStack, Sun, TriangleAlert, Undo2, Workflow } from '@lucide/svelte';
+  import { ArrowRight, BookOpen, Library, Map as MapIcon, Scale, ClipboardCopy, Code, CornerDownLeft, Eye, EyeOff, ListTree, MessageSquarePlus, MessageSquareText, Maximize2, Moon, Search, SquareStack, Sun, TriangleAlert, Undo2, Workflow } from '@lucide/svelte';
   import { Command, Dialog } from 'bits-ui';
   import { tick, untrack } from 'svelte';
   import { chat } from '../lib/chat.svelte';
@@ -36,7 +36,8 @@
       { name: viewer.view === 'story' ? 'Copy this step as prompt' : 'Copy this call as prompt', icon: ClipboardCopy, run: () => viewer.ask() },
       { name: `Ask about ${chat.here()?.name}`, key: 'c', icon: MessageSquarePlus, run: () => talk(() => chat.addHere()), if: chat.on && !!chat.here() },
       { name: chat.open ? 'Close the chat' : 'Open the chat', icon: MessageSquareText, run: () => talk(() => (chat.open ? chat.hide() : chat.show())), if: chat.on },
-      { name: 'All recordings', icon: Library, run: () => location.assign(shelf.home), if: shelf.on },
+      { name: `Map of ${shelf.map?.name}`, icon: MapIcon, run: () => location.assign(shelf.map!.href), if: !!shelf.map },
+      { name: 'All projects and recordings', icon: Library, run: () => location.assign(shelf.home), if: shelf.on },
       { name: viewer.dark ? 'Use the light theme' : 'Use the dark theme', icon: viewer.dark ? Sun : Moon, run: () => { viewer.theme = viewer.dark ? 'light' : 'dark'; viewer.keepUi(); } },
       { name: 'Licences', icon: Scale, run: () => licences.show() },
     ] as Action[]).filter((a) => a.if !== false && a.name.toLowerCase().includes(low));

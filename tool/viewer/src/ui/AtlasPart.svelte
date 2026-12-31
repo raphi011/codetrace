@@ -11,7 +11,7 @@
   const sides = $derived([{ name: 'Called by', of: A.around(u, false), none: 'No recording has a call from another package.' }, { name: 'Calls', of: A.around(u, true), none: 'No recording has a call into another package.' }]);
 </script>
 
-<h1 class="font-mono text-xl leading-tight font-semibold wrap-anywhere">{plain(own?.path ?? u.name)}</h1>
+<h1 class="font-mono text-[22px] leading-tight font-semibold sm:text-[26px] wrap-anywhere">{plain(own?.path ?? u.name)}</h1>
 {#if own?.doc}<p class="mt-2 max-w-[75ch] leading-relaxed text-pretty">{plain(own.doc)}</p>{/if}
 <div class="mt-3 flex items-center gap-3 text-[13px] text-mut"><AtlasBar fns={u.fns} class="h-2 w-40" />{u.kind === 'folder' ? count(u.pkgs, 'package') + ', ' : ''}{count(u.fns.length, 'function')}</div>
 
@@ -25,5 +25,5 @@
   {/each}
 </div>
 
-{#if A.parts.length > 1}<section class="mt-9"><h2 class="mb-4 text-[17px] font-semibold">Inside</h2><AtlasMap /></section>{/if}
-<section class="mt-9"><h2 class="mb-2 text-[17px] font-semibold">Functions</h2><AtlasList fns={u.fns} /></section>
+{#if A.parts.length > 1}<section class="mt-9"><h2 class="mb-4 text-[19px] leading-tight font-semibold tracking-tight">Inside</h2><AtlasMap /></section>{/if}
+<section class="mt-9"><h2 class="mb-2 text-[19px] leading-tight font-semibold tracking-tight">Functions</h2><AtlasList fns={u.fns} /></section>

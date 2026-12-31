@@ -16,7 +16,14 @@
   let mine = false;
   // The ring shows only after Tab, as the focus also comes here by itself.
   let tab = false, ring = $state(false);
+  // Another width breaks lines elsewhere, so what is at the top is remembered, and put back once the rows have their new heights.
+  let first: Place = [], wide = 0, settle: ReturnType<typeof setTimeout> | undefined;
+  const hold = () => {
+    if (!list || settle || box.clientWidth !== wide) return;
+    const y = list.getScrollOffset(), k = list.findItemIndex(y); first = y > 0 && viewer.rows[k] ? [[viewer.rows[k].key, top(k) - y]] : [];
+  };
   const follow = () => {
+    hold();
     if (!mine || !list) return;
     const r = viewer.rows[list.findItemIndex(list.getScrollOffset() + 100)];
     if (r && r.i >= 0 && r.i !== viewer.act) viewer.act = r.i;
@@ -54,9 +61,17 @@
         if (to) to.focus({ preventScroll: true }); else box.focus({ preventScroll: true });
       },
     };
+    wide = box.clientWidth;
+    const sizes = new ResizeObserver(() => {
+      if (box.clientWidth === wide) return;
+      wide = box.clientWidth; clearTimeout(settle);
+      const put = () => { if (first.length) me.restore(first); };
+      requestAnimationFrame(put); settle = setTimeout(() => { put(); settle = undefined; }, 150);
+    });
+    sizes.observe(box);
     viewer.reader = me; me.focus!();
     const kept = nav.keep('read', { save: () => me.place().slice(0, 40), restore: (p: Place) => me.restore(p) });
-    return () => { kept(); if (viewer.reader === me) viewer.reader = null; };
+    return () => { kept(); sizes.disconnect(); clearTimeout(settle); if (viewer.reader === me) viewer.reader = null; };
   });
 </script>
 

@@ -45,11 +45,19 @@
   const beside = $derived(chat.on && chat.open && inner >= 900), talk = $derived(Math.max(300, Math.min(viewer.sizes.chat ?? 400, inner - 560)));
   $effect.pre(() => { viewer.w = beside ? inner - talk : inner; });
   $effect.pre(() => { editors.start = chat.on ? chat.edit : null; });
+  // The server makes a map or the page of a function when it's asked for, which can take seconds. The browser hardly shows it, so the page does.
+  let going = $state(false), soon: ReturnType<typeof setTimeout> | undefined;
+  function leaves(e: MouseEvent) {
+    const a = (e.target as Element | null)?.closest?.('a'); if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target || a.origin !== location.origin || (a.pathname === location.pathname && a.search === location.search)) return;
+    clearTimeout(soon); soon = setTimeout(() => (going = true), 300);
+  }
+  const stays = () => { clearTimeout(soon); going = false; };
   const aside = $derived(viewer.panel || viewer.valsOn);
 </script>
 
-<svelte:window bind:innerWidth={inner} onkeydown={(e) => { if (!atlas && !shelf.list && !behaviour && !chat.key(e)) viewer.key(e); }} />
+<svelte:window bind:innerWidth={inner} onkeydown={(e) => { if (!atlas && !shelf.list && !behaviour && !chat.key(e)) viewer.key(e); }} onclick={leaves} onpagehide={stays} onpageshow={stays} />
 
+{#if going}<div role="status" class="going fixed inset-x-0 top-0 z-50 h-0.5 overflow-hidden"><span class="sr-only">Opening</span></div>{/if}
 <div class="relative flex h-full overflow-hidden">
 <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
   {#if atlas}<Atlas />{:else if behaviour}<Behaviour />{:else if shelf.list}<Shelf />{:else if path.first}<PathPage />{:else if viewer.review?.closed}<Overview />{:else if viewer.walk?.closed}<Changes />{:else}

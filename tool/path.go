@@ -100,6 +100,7 @@ type StopReport struct {
 	recording int  // or -1
 	other     bool // it was made with other options than the stop has
 	behind    bool // the file with its notes has another story by now
+	untold    bool // there is no story anywhere, so somebody has to write one
 	calledFor map[int]bool
 	shown     map[int]bool
 }
@@ -480,7 +481,8 @@ func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 	case len(f.steps) == 0 && len(steps) > 0:
 		say(stopUntold, "the recording doesn't have the story of %s", s.Notes)
 	case len(f.steps) == 0:
-		say(stopUntold, "the recording has no story")
+		x.untold = true
+		say(stopUntold, "nobody has written a story for it. codetrace guide path says how, and codetrace path record adds it")
 	case f.fault != "":
 		say(stopWrong, "the recording doesn't show what the story says: %s", f.fault)
 	case len(steps) > 0 && sayings(steps) != sayings(f.steps):

@@ -20,7 +20,7 @@
 <div role="group" aria-label="Sidebar" class="flex shrink-0 gap-1 bg-surface p-1 {flat ? 'h-10 overflow-x-auto border-t' : 'w-9 flex-col border-l'}">
   {#each tabs as t (t.id)}
     {const on = $derived(viewer.tab === t.id)}
-    <button class="relative flex items-center gap-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors hover:bg-raised hover:text-ink {flat ? 'px-3' : 'w-7 pt-2.5 pb-2.5 [writing-mode:vertical-rl]'} {on ? 'bg-raised text-ink' : 'text-mut'}" title={on ? 'Collapse the sidebar' : t.tip} aria-pressed={on} onclick={() => viewer.toTab(t.id)}>
+    <button class="relative flex items-center gap-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors hover:bg-raised hover:text-ink {flat ? 'grow justify-center px-2' : 'w-7 pt-2.5 pb-2.5 [writing-mode:vertical-rl]'} {on ? 'bg-raised text-ink' : 'text-mut'}" title={on ? 'Collapse the sidebar' : t.tip} aria-pressed={on} onclick={() => viewer.toTab(t.id)}>
       {#if on}<span class="absolute bg-accent {flat ? 'inset-x-1 -top-1 h-0.5' : 'top-1 bottom-1 -left-1 w-0.5'}" aria-hidden="true"></span>{/if}
       <t.icon size={14} class="shrink-0" aria-hidden="true" />{t.name}
     </button>

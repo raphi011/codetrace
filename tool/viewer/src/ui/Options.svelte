@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { Settings2 } from '@lucide/svelte';
+  import { Map, Settings2 } from '@lucide/svelte';
   import { Popover } from 'bits-ui';
   import { licences } from '../lib/licences.svelte';
+  import { shelf } from '../lib/shelf.svelte';
   import { viewer } from '../lib/viewer.svelte';
   import Themes from './Themes.svelte';
 
@@ -21,6 +22,8 @@
   <Popover.Trigger class="grid size-8 shrink-0 place-items-center rounded-md text-mut hover:bg-raised hover:text-ink data-[state=open]:bg-raised data-[state=open]:text-ink" title="Options" aria-label="Options"><Settings2 size={16} /></Popover.Trigger>
   <Popover.Portal>
     <Popover.Content align="end" sideOffset={6} collisionPadding={8} class="pop z-50 w-80 max-w-[calc(100vw-16px)] rounded-xl border bg-bg p-1.5 shadow-pop">
+      <!-- The bar has no room for it then. -->
+      {#if shelf.map && viewer.w < 560}<a class="mb-1.5 flex items-center gap-2 rounded-md px-2.5 py-1.5 font-medium hover:bg-raised" href={shelf.map.href}><Map size={15} class="shrink-0 text-mut" aria-hidden="true" /><span class="min-w-0 wrap-anywhere">Map of {shelf.map.name}</span></a>{/if}
       {@render flip('Explanations', "The agent's notes between the code", viewer.notes, () => viewer.toggleNotes())}
       {@render flip("Code that didn't run", 'Dimmed, where it would be', viewer.skip, () => viewer.toggleSkip())}
       {#if pre}{@render flip('Setup calls', `${pre} outside the request`, viewer.setup, () => viewer.toggleSetup())}{/if}

@@ -211,6 +211,7 @@ type Witness struct {
 // Missing is a test that reaches the function without a recording of the code as it is now.
 type Missing struct {
 	Test string `json:"test"`
+	Has  bool   `json:"has,omitempty"` // it has a recording, which says nothing about the function and the test as they are now. Why says why not
 	Why  string `json:"why,omitempty"`
 	Do   string `json:"do"`
 }
@@ -317,11 +318,17 @@ func (ix *Index) behaviour(fn int, one bool, load func(int) (*Trace, error), pat
 			m.Why = "the test has changed since its recording"
 		case h.Recording >= 0:
 			m.Why = "its recording is of older code"
+		case ix.before(ix.Tests[h.Test].ID) >= 0:
+			m.Why = "its recording has no call of this function"
 		case h.Old:
 			m.Why = "it reached this before something changed"
 		}
+		m.Has = ix.before(ix.Tests[h.Test].ID) >= 0
 		b.Missing = append(b.Missing, m)
 	}
+	slices.SortStableFunc(b.Missing, func(x, y Missing) int { // those without any come first
+		return map[bool]int{true: 1}[x.Has] - map[bool]int{true: 1}[y.Has]
+	})
 	for _, i := range r.Maybe {
 		b.Maybe = append(b.Maybe, oneLine(ix.Tests[i].ID))
 	}

@@ -279,7 +279,23 @@ func fileName(s string) string {
 	return s[:min(len(s), 60)]
 }
 
-var errNoIndex = errors.New("there is no index of this folder yet. codetrace index makes one, or codetrace index record -run TestName for a language whose tests it can't measure")
+// errNoIndex says how to make one, for the folder that was asked for.
+var errNoIndex = &noIndex{}
+
+type noIndex struct{ at string }
+
+func (e *noIndex) Error() string {
+	return "there is no index of this folder yet. codetrace index" + e.at + " makes one, or codetrace index record -run TestName" + e.at + " for a language whose tests it can't measure"
+}
+func (e *noIndex) Is(err error) bool { _, ok := err.(*noIndex); return ok }
+
+// fromHere is the option that a command needs to be about a folder, when it's typed where this one was.
+func fromHere(dir string) string {
+	if here, err := realDir("."); err == nil && here == dir {
+		return ""
+	}
+	return inDir(dir)
+}
 
 // openIndex loads the index of a module and compares it with the code as it is now. It runs no test and writes nothing.
 func openIndex(dir string) (*Index, error) {
@@ -313,7 +329,7 @@ func loadIndex(dir string) (*Index, error) {
 	}
 	b, err := os.ReadFile(filepath.Join(home, "index.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, errNoIndex
+		return nil, &noIndex{fromHere(dir)}
 	} else if err != nil {
 		return nil, err
 	}

@@ -4,29 +4,33 @@
   import { licences } from '../lib/licences.svelte';
   import { nav } from '../lib/history.svelte';
   import { holds, kind, matching, shelf, type Card } from '../lib/shelf.svelte';
+  import Command from './Command.svelte';
   import Themes from './Themes.svelte';
 
   // The start page of codetrace serve: what was recorded in a folder, the newest first.
   const list = shelf.list!, good = list.cards.filter((c) => !c.bad), bad = list.cards.filter((c) => c.bad);
-  let text = $state(''), last = '', input = $state<HTMLInputElement>(), ol = $state<HTMLElement>(), box: HTMLElement;
+  let text = $state(''), last = '', input = $state<HTMLInputElement>(), box: HTMLElement;
   // The paths and changes of a project stand there, unless it's looked for.
   const projects = list.projects ?? [], rows = good.filter((c) => !projects.some((p) => p.id === c.in));
   const shown = $derived(text.trim() ? matching(good, text) : rows), broken = $derived(matching(bad, text));
   /** Two with the same title are told apart by where they are, which is always there. */
   const facts = (c: Card) => [c.project, c.lang, holds(c)].filter(Boolean).join(' · ');
-  const links = () => [...(ol?.querySelectorAll<HTMLElement>('a') ?? [])];
+  /** All that the arrow keys go through, in the order of the page. The field is between the projects and the recordings. */
+  const links = () => [...box.querySelectorAll<HTMLElement>('main li a')], below = (e: HTMLElement) => !!input && !!(input.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING);
   onMount(() => {
     const stop = nav.keep('shelf', { save: () => ({ text, last, y: box.scrollTop }), restore: (was: { text: string; last: string; y: number }) => { text = was.text; last = was.last; requestAnimationFrame(() => { box.scrollTop = was.y; links().find((e) => e.dataset.id === last)?.focus({ preventScroll: true }); }); } });
     input?.focus({ preventScroll: true }); return stop;
   });
   function key(e: KeyboardEvent) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-    const typing = e.target === input, all = links(), at = all.indexOf(document.activeElement as HTMLElement);
+    const typing = e.target === input, all = links(), first = Math.max(0, all.findIndex(below)), on = all.indexOf(document.activeElement as HTMLElement);
     if (e.key === '/' && !typing) { e.preventDefault(); input?.select(); return; }
     if (e.key === 'Escape' && text) { e.preventDefault(); text = ''; input?.focus(); return; }
-    if (e.key === 'Enter' && typing && !e.isComposing) { e.preventDefault(); all[0]?.click(); return; }
+    if (e.key === 'Enter' && typing && !e.isComposing) { e.preventDefault(); if (text.trim()) all.find(below)?.click(); return; }
     const d = e.key === 'ArrowDown' || (e.key === 'j' && !typing) ? 1 : e.key === 'ArrowUp' || (e.key === 'k' && !typing) ? -1 : 0; if (!d || !all.length) return;
-    e.preventDefault(); if (at + d < 0) input?.focus(); else all[Math.min(all.length - 1, at + d)].focus();
+    e.preventDefault(); const to = on < 0 ? (typing && d < 0 ? first - 1 : typing || !projects.length ? first : 0) : on + d;
+    // The field is one of the stops on the way.
+    if (to < 0 || (on >= 0 && input && below(all[on]) !== (all[to] ? below(all[to]) : true))) { input?.focus(); input?.scrollIntoView({ block: 'nearest' }); } else all[Math.min(all.length - 1, to)].focus();
   }
 </script>
 
@@ -37,7 +41,7 @@
     <header class="flex items-start gap-4">
       <div class="min-w-0 flex-1">
         <h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em]">{projects.length ? (projects.length === 1 ? 'Project' : 'Projects') : 'Recordings'}</h1>
-        <p class="mt-2 font-mono text-xs text-mut wrap-anywhere">{list.places.join(', ')}</p>
+        <p class="mt-2 font-mono text-xs leading-relaxed text-mut wrap-anywhere">{#each list.places as p}<span class="block">{p}</span>{/each}</p>
       </div>
       <Themes />
     </header>
@@ -50,20 +54,20 @@
           <li class="rounded-lg border bg-surface">
             <a href="map-{p.id}/" class="group flex items-center gap-4 rounded-lg px-4 py-3.5 -outline-offset-2 hover:bg-raised/50">
               <Map size={18} class="shrink-0 text-accent" aria-hidden="true" />
-              <span class="min-w-0 flex-1"><span class="block text-[17px] leading-snug font-semibold wrap-anywhere">{p.name}</span><span class="mt-0.5 block text-[13px] leading-relaxed text-mut wrap-anywhere">Its map, where to start, and what each function did in {p.recordings === 1 ? '1 recording' : p.recordings + ' recordings'}</span>{#if projects.some((o) => o !== p && o.name === p.name)}<span class="block font-mono text-xs leading-relaxed text-mut wrap-anywhere">{p.dir}</span>{/if}</span>
+              <span class="min-w-0 flex-1"><span class="block text-[17px] leading-snug font-semibold wrap-anywhere">{p.name}</span><span class="mt-0.5 block text-[13px] leading-relaxed text-mut wrap-anywhere">{p.recordings ? `Its map, where to start, and what each function did in ${p.recordings === 1 ? '1 recording' : p.recordings + ' recordings'}` : 'Its map. Nothing is recorded yet, and the map says how to begin'}</span>{#if projects.some((o) => o !== p && o.name === p.name)}<span class="block font-mono text-xs leading-relaxed text-mut wrap-anywhere">{p.dir}</span>{/if}</span>
               <ChevronRight size={18} class="shrink-0 text-mut group-hover:text-ink" aria-hidden="true" />
             </a>
             {#if own.length}<ul class="border-t px-4 py-2 pl-[3.125rem]">{#each own as c (c.id)}<li class="py-1 leading-snug wrap-anywhere"><a class="font-medium text-accent hover:underline" href={shelf.href(c)}>{c.title}</a> <span class="text-[13px] text-mut">{kind(c)}, {holds(c)}</span></li>{/each}</ul>{/if}
           </li>
         {/each}
       </ul>
-      <h2 class="mt-12 text-[19px] font-semibold tracking-tight">Recordings</h2>
+      <h2 class="mt-12 text-[19px] leading-tight font-semibold tracking-tight">Recordings</h2>
     {/if}
 
     {#if rows.length || broken.length}
       <label class="{projects.length ? 'mt-4' : 'mt-8'} flex h-10 items-center gap-2.5 rounded-lg border bg-surface px-3 focus-within:border-accent"><Search size={16} class="shrink-0 text-mut" aria-hidden="true" /><input bind:this={input} bind:value={text} type="text" placeholder="Filter by title, project, branch or file" aria-label="Filter the recordings" class="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-mut" /></label>
       <p class="sr-only" aria-live="polite">{shown.length} of {good.length} shown</p>
-      <ol bind:this={ol} class="mt-4 border-t">
+      <ol class="mt-4 border-t">
         {#each shown as c (c.id)}
           <li class="border-b">
             <a href={shelf.href(c)} data-id={c.id} class="group flex items-center gap-4 rounded-md px-3 py-3.5 -outline-offset-2 hover:bg-surface focus-visible:bg-surface" onclick={() => (last = c.id)}>
@@ -84,13 +88,13 @@
 
       {#if broken.length}
         <section aria-labelledby="broken" class="mt-12">
-          <h2 id="broken" class="text-[17px] font-semibold">Can't be opened</h2>
+          <h2 id="broken" class="text-[19px] leading-tight font-semibold tracking-tight">Can't be opened</h2>
           <ul class="mt-3">
             {#each broken as c (c.id)}
               <li class="border-t border-dashed px-3 py-3">
                 <p class="text-[15px] font-medium wrap-anywhere">{c.title}</p>
                 <p class="mt-0.5 text-[13px] leading-normal text-mut wrap-anywhere"><span class="font-mono text-xs">{c.name}</span>: {c.bad}. {c.kind === 'changes' ? 'Make it again:' : c.kind !== 'trace' ? 'How to go on:' : 'Record it again:'}</p>
-                <code class="mt-1.5 block rounded-md bg-surface px-2.5 py-1.5 font-mono text-xs leading-relaxed wrap-anywhere select-all">{c.do}</code>
+                <div class="mt-1.5"><Command text={c.do} /></div>
               </li>
             {/each}
           </ul>
@@ -100,9 +104,15 @@
       <section class={projects.length ? 'mt-3' : 'mt-12 border-t pt-8'}>
         <h2 class="{projects.length ? 'text-[15px]' : 'text-[17px]'} font-semibold">{projects.length ? 'None besides those of the index' : 'Nothing was recorded here yet'}</h2>
         <p class="mt-2 max-w-[60ch] leading-relaxed text-mut">Record a test in your project, then reload this page:</p>
-        <code class="mt-3 block rounded-md bg-surface px-3.5 py-2.5 font-mono text-[13px] select-all">codetrace record -run TestName</code>
+        <div class="mt-3 max-w-[60ch]"><Command text="codetrace record -run TestName" /></div>
         <p class="mt-4 max-w-[60ch] leading-relaxed text-mut">Recordings somewhere else show up when you name their folder: <code class="font-mono text-[13px] text-ink">codetrace serve FOLDER</code></p>
         {#if list.cut}<p class="mt-4 text-[13px] text-mut">Not all of this folder was looked at.</p>{/if}
+      </section>
+    {/if}
+    {#if !projects.length}
+      <section class="mt-10"><h2 class="text-[15px] font-semibold">To see a whole project</h2>
+        <p class="mt-1 max-w-[60ch] leading-relaxed text-mut">An index gives it a map here: its packages, where to start, and what each function did. Run this in the project, then reload this page:</p>
+        <div class="mt-3 max-w-[60ch]"><Command text="codetrace index && codetrace atlas -record 5 -no-open" /></div>
       </section>
     {/if}
     <button class="mt-12 text-xs text-mut hover:text-ink" onclick={() => licences.show()}>Licences</button>

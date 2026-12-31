@@ -150,7 +150,7 @@ It is what was seen, not a specification, so it says in how many calls, recordin
 
 It is made from the index, runs no test without `-record`, and opens a page that says what is here and where to start:
 
-- **Map:** the packages and which call each other, callers above. Many packages are put together by their folder. A click on a package narrows to it, down to its files and functions. A line leads to its calls.
+- **Map:** the packages and which call each other, callers above, or from left to right where they call each other in a long chain. Many packages are put together by their folder. A click on a package narrows to it, down to its files and functions. A line leads to its calls.
 - **Where to start:** the paths that were made for the project, what its branches change, functions named `main`, and the main flows: the calls from outside that ran the most different functions, with what they called in other packages.
 - **Hot spots:** the functions that the most tests reach, that the most others call, or that were called most. The page says what it counts.
 - **What no test reaches,** and apart from it what isn't known, by the reason.
@@ -161,7 +161,7 @@ Only recordings show who calls whom, so the page says how many functions they ha
 
 `-record 5` first records up to five tests into the index: each time the one that passed and reaches the most functions of which no recording has a call yet. For a language whose tests `index` can't measure there is nothing to choose by, so record those that you know with `index record`.
 
-In `codetrace serve` the map is the home of the project: the start page has one entry for each project with an index, and all else that is known of it is reached from its map. It is made anew each time you open it, and a call opens in its recording. The page of `codetrace atlas` is a file, so there it shows the commands instead: for a call, a path and the page of a function. The file is beside the index in your user cache folder, or where `-o` says. It holds source and names, so keep it out of the repository, as `trace.html`.
+In `codetrace serve` the map is the home of the project: the start page has one entry for each project with an index, and all else that is known of it is reached from its map. Its recordings, paths and changes have a link back to it. It is made anew each time you open it, and a call opens in its recording. The page of `codetrace atlas` is a file, so there it shows the commands instead: for a call, a path and the page of a function. The file is beside the index in your user cache folder, or where `-o` says. It holds source and names, so keep it out of the repository, as `trace.html`.
 
 ## A path for someone new
     codetrace path propose -dir shop -o shop/path.json
@@ -222,7 +222,7 @@ A review holds your source, real values and the names of uncommitted files. Add 
     codetrace serve
     codetrace serve -t review.json
 
-The first has an entry for each project with an index, with its map, its paths and its changes, and below them the recordings and reviews in this folder and four levels below, the newest first, with what is in them and whether the code has changed since. Type to filter, and use the arrow keys and `Enter`. `serve FOLDER` or several files list those instead. Files are recognised by what is in them, if their name ends in `.json`. Links and folders such as `node_modules`, `vendor` and `build` are left out. What can't be opened is listed apart, with the reason and mostly the command that records it again. A new recording is there when you open the list again.
+The first has an entry for each project with an index, with its map, its paths and its changes, and below them the recordings and reviews in this folder and four levels below, the newest first, with what is in them and whether the code has changed since. Type to filter, and use the arrow keys and `Enter`. The arrow keys go through the projects, too. `serve FOLDER` or several files list those instead. Files are recognised by what is in them, if their name ends in `.json`. Links and folders such as `node_modules`, `vendor` and `build` are left out. What can't be opened is listed apart, with the reason and mostly the command that records it again. A new recording is there when you open the list again.
 
 `-t FILE` opens one directly. The books button in the top bar leads to the list, and `Ctrl K` to the other recordings. The browser's back returns to where you were in each.
 

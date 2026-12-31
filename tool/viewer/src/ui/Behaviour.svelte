@@ -1,16 +1,17 @@
 <script lang="ts">
-  import { ArrowLeft, Library, Map, TriangleAlert } from '@lucide/svelte';
+  import { ArrowLeft, TriangleAlert } from '@lucide/svelte';
   import { behaviour, count, page, place, range, reach, often, says, unseen, type Contact, type Place } from '../lib/behaviour';
   import { licences } from '../lib/licences.svelte';
+  import Command from './Command.svelte';
   import Functions from './Functions.svelte';
   import Seen from './Seen.svelte';
-  import Themes from './Themes.svelte';
+  import Where from './Where.svelte';
 
   // What one function did in all recordings: seen, not promised.
   const P = behaviour!, b = P.fn, begun = b ? unseen(b) : [], MOST = 12;
   let allTests = $state(false);
   const missing = $derived(allTests ? b?.missing ?? [] : (b?.missing ?? []).slice(0, 5));
-  const h2 = 'text-[17px] font-semibold tracking-[-0.005em]', text = 'text-[13px] leading-relaxed text-mut';
+  const h2 = 'text-[19px] leading-tight font-semibold tracking-tight', text = 'text-[13px] leading-relaxed text-mut';
 </script>
 
 {#snippet places(title: string, about: string, l: Place[])}
@@ -43,15 +44,12 @@
 
 <div class="min-h-0 flex-1 overflow-y-auto">
   <main class="mx-auto max-w-[1280px] px-4 pt-6 pb-24 sm:px-8 sm:pt-8">
-    <header class="flex items-start gap-4">
-      <div class="min-w-0 flex-1">
-        {#if P.served}<nav class="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-[13px]"><a class="flex items-center gap-1.5 text-mut hover:text-ink" href="../../"><Library size={14} aria-hidden="true" />Start page</a>{#if P.map}<a class="flex items-center gap-1.5 text-mut hover:text-ink" href={P.map + (b ? '#' + new URLSearchParams({ key: b.key }) : '')}><Map size={14} aria-hidden="true" />{b ? 'On the map' : 'Map'} of {P.project}</a>{/if}{#if b}<a class="flex items-center gap-1.5 text-mut hover:text-ink" href="./"><ArrowLeft size={14} aria-hidden="true" />All functions</a>{/if}</nav>{/if}
+    <Where home={P.served ? '../../' : ''} map={P.map && P.project ? { name: P.project, href: P.map + (b ? '#' + new URLSearchParams({ key: b.key }) : '') } : null} tip={b ? 'Shows the function there' : ''}>{#if P.served && b}<a class="flex items-center gap-1.5 text-mut hover:text-ink" href="./"><ArrowLeft size={14} aria-hidden="true" />All functions</a>{/if}</Where>
+    <header>
         {#if b}
           <h1 class="font-mono text-[22px] leading-tight font-semibold wrap-anywhere sm:text-[26px]">{b.name}</h1>
-          <p class="mt-1.5 font-mono text-xs text-mut wrap-anywhere">{b.file}:{b.line}–{b.end}{#if b.of}<span class="font-sans">, inside of {b.of}</span>{/if}</p>
-        {:else}<h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em]">Functions{P.project ? ' of ' + P.project : ''}</h1>{/if}
-      </div>
-      <Themes />
+          <p class="mt-1.5 font-mono text-xs text-mut wrap-anywhere">{b.file}:{b.line}{b.end > b.line ? `–${b.end}` : ''}{#if b.of}<span class="font-sans">, inside of {b.of}</span>{/if}</p>
+        {:else}<h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em] wrap-anywhere">Functions{P.project ? ' of ' + P.project : ''}</h1>{/if}
     </header>
     {#if P.note}<p role="alert" class="mt-6 flex gap-2.5 rounded-lg border px-3.5 py-2.5 wrap-anywhere"><TriangleAlert size={16} class="mt-0.5 shrink-0 text-warn" aria-hidden="true" />{P.note}</p>{/if}
 
@@ -76,11 +74,16 @@
 
       {#if b.missing?.length}
         <section class="mt-10">
-          <h2 class={h2}>Tests without a recording</h2>
+          <h2 class={h2}>Tests to record</h2>
           <p class="mt-1 max-w-[70ch] {text}">They reach the function, and what it does there now nobody has seen.{b.now?.unnamed ? ' Some recordings are of a test that isn’t known, which can be one of these.' : ''} To record one, then reload this page{P.served ? '' : ' after writing it again'}:</p>
-          <ul class="mt-3 border-t">
-            {#each missing as m}<li class="border-b py-2.5"><p class="wrap-anywhere">{m.test}{#if m.why}<span class="text-[13px] text-mut">, {m.why}</span>{/if}</p><code class="mt-1.5 block rounded-md bg-surface px-2.5 py-1.5 font-mono text-xs leading-relaxed wrap-anywhere select-all">{m.do}</code></li>{/each}
-          </ul>
+          {#each [{ name: 'Without a recording', all: missing.filter((m) => !m.has) }, { name: 'With one that doesn’t count any more', all: missing.filter((m) => m.has) }] as g}
+            {#if g.all.length}
+              <h3 class="mt-5 text-[13px] font-semibold">{g.name}</h3>
+              <ul class="mt-2 border-t">
+                {#each g.all as m}<li class="border-b py-2.5"><p class="wrap-anywhere">{m.test}{#if m.why}<span class="text-[13px] text-mut">, {m.why}</span>{/if}</p><div class="mt-1.5"><Command text={m.do} /></div></li>{/each}
+              </ul>
+            {/if}
+          {/each}
           {#if b.missing.length > missing.length}<button class="mt-2 rounded-md px-2 py-1 text-[13px] text-accent hover:bg-surface" onclick={() => (allTests = true)}>{b.missing.length - missing.length} more</button>{/if}
         </section>
       {/if}

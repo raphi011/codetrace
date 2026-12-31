@@ -172,6 +172,9 @@ func TestCalled(t *testing.T) {
 2: id = 1
 == of a.A: 0,2. Called 2 times in this trace.
 == of a.B: 1. Called 6 times in this trace, 5 only counted.
+== named a.Shop.Pay.func1, Shop.Pay.func1, Pay.func1
+== named a.pay.func2, pay.func2, pay.func2
+== named a.Shop.Pay, Shop.Pay, Pay
 == colours id[t-mut] = []01a2c5c9…9617[]
 `[1:])
 }

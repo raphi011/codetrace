@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Folder } from '@lucide/svelte';
-  import { arrange, atlas, byTests, count, MOST_LINES, type Line, type Unit } from '../lib/atlas.svelte';
+  import { arrange, atlas, byTests, count, MOST_LINES, type Box, type Line, type Unit } from '../lib/atlas.svelte';
   import { plain } from '../lib/markdown';
   import AtlasBar from './AtlasBar.svelte';
 
@@ -18,11 +18,24 @@
   /** Whether a line straight down would run behind a box between the two, and so look like one from there. */
   const blocked = (x1: number, y1: number, x2: number, y2: number) => L.boxes.some((b) => b.y > y1 && b.y + H < y2 && [0, 0.5, 1].some((t) => { const x = x1 + (x2 - x1) * ((b.y + t * H - y1) / (y2 - y1)); return x > b.x - 4 && x < b.x + W + 4; }));
   function path(l: Line) {
-    const a = L.at.get(l.from)!, b = L.at.get(l.to)!, x1 = a.x + W / 2, x2 = b.x + W / 2, down = b.y > a.y, bulge = 26 + Math.min(110, Math.abs(b.y - a.y) / 9);
+    const a = L.at.get(l.from)!, b = L.at.get(l.to)!; if (L.flow) return across(a, b); const x1 = a.x + W / 2, x2 = b.x + W / 2, down = b.y > a.y, bulge = 26 + Math.min(110, Math.abs(b.y - a.y) / 9);
     if (down && !blocked(x1, a.y + H, x2, b.y)) { const y1 = a.y + H, y2 = b.y - 2, d = Math.max(20, (y2 - y1) / 2); return `M${x1} ${y1}C${x1} ${y1 + d} ${x2} ${y2 - d} ${x2} ${y2}`; }
     // Around what is in between: on the left if it goes down, and on the right if it goes up, against the order.
     const y1 = a.y + H / 2, y2 = b.y + H / 2; if (down) { const x = Math.max(-14, Math.min(a.x, b.x) - bulge); return `M${a.x} ${y1}C${x} ${y1} ${x} ${y2} ${b.x - 2} ${y2}`; }
     const x = Math.min(width + 14, Math.max(a.x, b.x) + W + bulge); return `M${a.x + W} ${y1}C${x} ${y1} ${x} ${y2} ${b.x + W + (b.unit.kind === 'folder' ? 5 : 2)} ${y2}`;
+  }
+  /** The same if the boxes go from left to right in bands: to the next one, over those in between, or below them if it goes back. */
+  function across(a: Box, b: Box) {
+    const x1 = a.x + W / 2, x2 = b.x + W / 2, by = b.col! - a.col!;
+    if (a.band !== b.band) {
+      const down = b.band! > a.band!, y1 = down ? a.y + H : a.y, y2 = down ? b.y - 2 : b.y + H + 2, d = (y2 - y1) / 2;
+      // Past a band in between, where the boxes leave room, so that it doesn't look like a line of one of these.
+      if (Math.abs(b.band! - a.band!) > 1) { const g = b.col ? b.x - L.flow / 2 : b.x + W + L.flow / 2, s = down ? 1 : -1, o = g < x2 ? -30 : 30; return `M${x1 + o} ${y1}C${x1 + o} ${y1 + 22 * s} ${g} ${y1 + 6 * s} ${g} ${y1 + 34 * s}L${g} ${y2 - 34 * s}C${g} ${y2 - 6 * s} ${x2 + o} ${y2 - 24 * s} ${x2 + o} ${y2}`; }
+      return `M${x1} ${y1}C${x1} ${y1 + d} ${x2} ${y2 - d} ${x2} ${y2}`;
+    }
+    if (by === 1) { const y1 = a.y + H / 2, y2 = b.y + H / 2, x = (a.x + W + b.x) / 2; return `M${a.x + W} ${y1}C${x} ${y1} ${x} ${y2} ${b.x - 2} ${y2}`; }
+    if (by > 1) { const y = Math.min(a.y, b.y) - 14 - by * 8; return `M${x1 + 20} ${a.y}C${x1 + 50} ${y} ${x2 - 50} ${y} ${x2 - 20} ${b.y - 2}`; }
+    const y = Math.max(a.y, b.y) + H + 14 - by * 8; return `M${x1 - 20} ${a.y + H}C${x1 - 50} ${y} ${x2 + 50} ${y} ${x2 + 20} ${b.y + H + 2}`;
   }
   const says = (l: Line) => `${plain(A.units.get(l.from)!.short)} calls ${plain(A.units.get(l.to)!.short)}: ${l.n ? count(l.n, 'pair') + ' of functions' : 'only before a change'}`;
 </script>
@@ -53,5 +66,5 @@
 </div>
 <p class="mt-3 text-[13px] leading-relaxed text-mut">
   {#if !lines.length}No recording has a call between these, so nothing is known of who calls whom.
-  {:else}Callers are above what they call, as far as recordings show it.{few ? ' Click a line for its calls.' : ` ${count(lines.length, 'line')} are too many to read at once: point at a box to see its own.`} Where there is no line, no recording has a call, which doesn't prove that there is none.{/if}
+  {:else}Callers are {L.flow ? 'before what they call, from left to right and then down' : 'above what they call'}, as far as recordings show it.{few ? ' Click a line for its calls.' : ` ${count(lines.length, 'line')} are too many to read at once: point at a box to see its own.`} Where there is no line, no recording has a call, which doesn't prove that there is none.{/if}
 </p>

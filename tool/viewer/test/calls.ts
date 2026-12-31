@@ -19,5 +19,7 @@ export function calls(say: (s: string) => void) {
   const f = { pkg: 'a', file: 'a.go', line: 1, end: 2, params: [], results: [] }, n = (fn: number, more = {}) => ({ fn, up: -1, at: 0, from: 0, to: 0, segs: [], vals: [], post: {}, in: [], out: [], ...more });
   const M = new Model({ fns: [{ ...f, name: 'A' }, { ...f, name: 'B' }], names: ['a.A', 'a.B'], nodes: [n(0, { rest: [{ q: 0, fn: 1, by: -1, n: 3 }] }), n(1), n(0)], rest: [{ q: 0, fn: 1, by: 0, n: 2 }], same: [], hides: [], segs: [], loops: [], files: {} } as unknown as Trace);
   for (const i of [0, 1]) say(`== of ${M.full(i)}: ${alike(M, i).join()}. ${times(M, alike(M, i))}.`);
+  const names = new Model({ fns: [{ ...f, name: 'Shop.Pay.func1', of: 'Shop.Pay', defer: true }, { ...f, name: 'pay.func2', of: 'pay' }, { ...f, name: 'Shop.Pay' }], names: ['a.Shop.Pay.func1', 'a.pay.func2', 'a.Shop.Pay'], nodes: [n(0), n(1), n(2)], rest: [], same: [], hides: [], segs: [], loops: [], files: {} } as unknown as Trace);
+  for (const i of [0, 1, 2]) say(`== named ${names.label(i)}, ${names.bare(i)}, ${names.short(i)}`);
   say('== colours ' + bits('id = 01a2c5c9…9617').map((b) => `${b.t}[${b.c}]`).join(''));
 }

@@ -35,11 +35,11 @@
 <svelte:window onkeydown={key} />
 
 <header class="flex h-12 shrink-0 items-center gap-2 border-b bg-bg px-3 sm:gap-3 sm:px-4">
-  <nav class="flex min-w-0 flex-1 items-center gap-1 text-[15px]" aria-label="Where">
-    <button class="max-w-52 shrink-0 truncate rounded px-1 font-semibold hover:bg-raised max-sm:max-w-28" onclick={() => A.go('')} title="All of {name}">{name}</button>
-    {#each way as u, k (u.id)}<span class="text-mut" aria-hidden="true">›</span><button class="min-w-0 truncate rounded px-1 font-mono text-[13px] hover:bg-raised {k === way.length - 1 ? 'font-medium' : 'text-mut max-sm:hidden'}" title={plain(u.name)} aria-current={k === way.length - 1 ? 'page' : undefined} onclick={() => A.go(u.id)}>{plain(u.short)}</button>{/each}
+  <nav class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-[15px]" aria-label="Where">
+    <button class="max-w-64 truncate rounded px-1 font-semibold -outline-offset-2 hover:bg-raised {viewer.small ? 'min-w-10' : 'shrink-0'}" onclick={() => A.go('')} title="All of {name}">{viewer.small ? name.split('/').pop() : name}</button>
+    {#each way as u, k (u.id)}<span class="text-mut" aria-hidden="true">›</span><button class="min-w-0 truncate rounded px-1 font-mono text-[13px] -outline-offset-2 hover:bg-raised {k === way.length - 1 ? 'font-medium' : 'text-mut max-sm:hidden'}" title={plain(u.name)} aria-current={k === way.length - 1 ? 'page' : undefined} onclick={() => A.go(u.id)}>{plain(u.short)}</button>{/each}
   </nav>
-  <label class="flex h-8 w-64 min-w-24 shrink items-center gap-2 rounded-md border bg-surface px-2.5 text-[13px] focus-within:border-accent"><Search size={14} class="shrink-0 text-mut" aria-hidden="true" /><input bind:this={input} bind:value={A.text} type="text" placeholder="Find package or function" aria-label="Find a package or a function" class="min-w-0 flex-1 bg-transparent outline-none placeholder:text-mut" />{#if A.text}<button aria-label="Clear" onclick={() => (A.text = '')}><X size={13} class="text-mut" /></button>{/if}</label>
+  <label class="flex h-8 w-64 min-w-24 shrink items-center max-sm:w-52 gap-2 rounded-md border bg-surface px-2.5 text-[13px] focus-within:border-accent"><Search size={14} class="shrink-0 text-mut" aria-hidden="true" /><input bind:this={input} bind:value={A.text} type="text" placeholder="Find package or function" aria-label="Find a package or a function" class="min-w-0 flex-1 bg-transparent outline-none placeholder:text-mut" />{#if A.text}<button aria-label="Clear" onclick={() => (A.text = '')}><X size={13} class="text-mut" /></button>{/if}</label>
   <ShelfButton /><span class="max-sm:hidden"><Themes /></span>
 </header>
 <div class="relative flex min-h-0 flex-1">

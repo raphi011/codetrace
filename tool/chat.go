@@ -567,7 +567,7 @@ func (c *chat) page() (string, error) {
 	p, ok := put(viewer, "chat", talk)
 	if ok {
 		about := map[string]any{"id": c.id, "why": why}
-		if at.c != nil && c.why == "" {
+		if c.why == "" {
 			all := c.projects()
 			if i := slices.IndexFunc(all, func(p indexedProject) bool { return p.Dir == c.root }); i >= 0 {
 				about["map"] = map[string]string{"name": all[i].Name, "href": "../" + mapPrefix + all[i].ID + "/"}

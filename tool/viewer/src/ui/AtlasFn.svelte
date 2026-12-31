@@ -7,7 +7,7 @@
   import { plain } from '../lib/markdown';
   import type { Model } from '../lib/model';
   import { viewer } from '../lib/viewer.svelte';
-  import AtlasCommand from './AtlasCommand.svelte';
+  import Command from './Command.svelte';
   import AtlasEdge from './AtlasEdge.svelte';
   import AtlasProof from './AtlasProof.svelte';
 
@@ -61,12 +61,12 @@
 
 <section class="mt-5"><h3 class="font-semibold">What it did</h3>
   <p class="mt-0.5 text-[13px] text-mut">{f.seen.length ? 'What it was given and what came of it, over all recordings.' : 'No recording has a call of it. Its page says which lines no test runs, and which tests to record.'}</p>
-  {#if A.behaviour(i)}<a class="mt-1 inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:underline" href={A.behaviour(i)}>{f.seen.length ? 'See what it did' : 'Open its page'}<ArrowRight size={13} aria-hidden="true" /></a>{:else}<div class="mt-1.5"><AtlasCommand text={A.makes(i)} /></div>{/if}
+  {#if A.behaviour(i)}<a class="mt-1 inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:underline" href={A.behaviour(i)}>{f.seen.length ? 'See what it did' : 'Open its page'}<ArrowRight size={13} aria-hidden="true" /></a>{:else}<div class="mt-1.5"><Command text={A.makes(i)} /></div>{/if}
 </section>
 
 <section class="mt-5"><h3 class="font-semibold">Recordings{#if f.seen.length}<span class="ml-1.5 font-normal text-mut">{f.seen.length + f.fewer}</span>{/if}</h3>
   {#if f.seen.length}<ul class="mt-1">{#each f.seen as s}<li class="flex flex-wrap items-baseline gap-x-2 border-t py-1.5"><AtlasProof recording={s.recording} call={s.call} old={!!s.old} /><span class="text-xs text-mut wrap-anywhere">{count(s.calls, 'call')}{D.recordings[s.recording].failed ? ', the test failed' : ''}{D.recordings[s.recording].checked ? '' : ', not checked'}{s.old ? ': ' + plain(s.old) : ''}</span></li>{/each}</ul>{#if f.fewer}<p class="text-[13px] text-mut">… {f.fewer} more</p>{/if}
-  {:else}<p class="mt-0.5 text-[13px] text-mut">None has a call of it.{best ? ' This records its best test:' : ''}</p>{#if best}<div class="mt-1.5"><AtlasCommand text={D.tests[best.test].do} /></div>{/if}{/if}
+  {:else}<p class="mt-0.5 text-[13px] text-mut">None has a call of it.{best ? ' This records its best test:' : ''}</p>{#if best}<div class="mt-1.5"><Command text={D.tests[best.test].do} /></div>{/if}{/if}
 </section>
 
 <section class="mt-5"><h3 class="font-semibold">Source</h3>

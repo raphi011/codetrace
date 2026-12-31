@@ -13,7 +13,7 @@ import (
 func behaviourCommand(args []string) {
 	file, out := "", ""
 	page, quiet, all := false, false, false
-	k := telling{others: 3, show: true}
+	k := telling{others: 3, show: true, told: map[string]bool{}}
 	dir, names, _ := flags("behaviour FUNCTION", "what a function was given and what came of it, in all recordings of the index. The function is named as in Service.Create, or by its place, as in orders/orders.go:40", args, func(fl *flag.FlagSet) {
 		fl.StringVar(&file, "t", "", "look only at this recording, without the index")
 		fl.IntVar(&k.ways, "n", 10, "how many ways through the function to print")

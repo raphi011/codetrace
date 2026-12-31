@@ -22,7 +22,7 @@
     return c.slice(k);
   });
   const above = $derived(viewer.chain.slice(0, viewer.chain.length - crumbs.length));
-  const name = (i: number) => (viewer.small ? M.bare(i).replace(/^\w+\./, '') : M.label(i));
+  const name = (i: number) => (viewer.small ? M.short(i) : M.label(i));
   const button = 'flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors hover:bg-raised';
 </script>
 

@@ -69,9 +69,11 @@ export class Model {
   pkg(i: number) { return this.fn(i).pkg; }
   /** orders.Service.Place, the name that notes and hiding use. */
   full(i: number) { return this.T.names[this.T.nodes[i].fn]; }
-  /** Without the package. A function inside another one goes by the name of that one. */
-  bare(i: number) { const f = this.fn(i); return f.of ? f.of + (f.defer ? ' (deferred)' : ' (inner)') : f.name; }
-  label(i: number) { return this.full(i).slice(0, -this.fn(i).name.length) + this.bare(i); }
+  /** Without the package. A function inside another one has that one's name and a number, as in takeBack.func1: the map, the terminal and codetrace find call it the same. */
+  bare(i: number) { return this.fn(i).name; }
+  label(i: number) { return this.full(i); }
+  /** Also without the type, where there is little room. Of a function inside another one that stays which it is. */
+  short(i: number) { const f = this.fn(i), at = (f.of || f.name).indexOf('.'); return f.name.slice(at + 1); }
   /** A CSS colour for a package: only the busiest have one, so no two share it. */
   hue(pkg: string) { const h = this.hues.get(pkg); return h === undefined ? 'var(--p-other)' : `var(--p${h})`; }
   hueOf(i: number) { return this.hue(this.pkg(i)); }

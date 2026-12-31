@@ -22,7 +22,7 @@ export interface Line { n: number; text: string; is: State }
 export interface Behaviour {
   name: string; key: string; file: string; line: number; end: number; of?: string; panicked: string; state: State; why?: string; reached: number;
   code: Line[]; never: Place[]; unknown: Place[]; now: Observed | null; older: Observed[] | null; callers: Contact[]; callees: Contact[];
-  recordings: Witness[] | null; missing: { test: string; why?: string; do: string }[] | null; maybe?: string[]; notes?: string[];
+  recordings: Witness[] | null; missing: { test: string; /** It has a recording that says nothing about the code as it is now. */ has?: boolean; why?: string; do: string }[] | null; maybe?: string[]; notes?: string[];
 }
 export interface Listed { name: string; key: string; file: string; line: number; state: State; tests: number; calls: number; counted: number; old: number }
 export interface Page { fn?: Behaviour; fns?: Listed[]; lang?: Lang; project?: string; note?: string; served?: boolean; /** The address of its map. */ map?: string }

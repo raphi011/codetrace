@@ -146,7 +146,7 @@ func TestBehaviourWays(t *testing.T) {
 		t.Errorf("errors %+v", e)
 	}
 	s := printed(t, func() { b.print(telling{ways: 9, others: 9}) })
-	has(t, s, "Seen in this recording, not a promise: 8 calls.", "7 more were only counted, so nobody has seen what they did", "the recording doesn't tell what", redacted, "panicked")
+	has(t, s, "Seen in this recording, not promised: 8 calls.", "7 more were only counted, so nobody has seen what they did", "the recording doesn't tell what", redacted, "panicked")
 	for _, never := range []string{"always", "never fails", "Never ran"} {
 		if strings.Contains(s, never) {
 			t.Errorf("it says %q:\n%s", never, s)
@@ -258,6 +258,11 @@ func TestBehaviourIndex(t *testing.T) {
 	if o == nil || o.Calls != 3 || o.Recordings != 1 || len(o.Tests) != 1 || len(b.Missing) != 2 || b.Reached != 3 {
 		t.Fatalf("%+v missing %+v", o, b.Missing)
 	}
+	// Those without any recording come before those whose recording says nothing about it.
+	if slices.ContainsFunc(b.Missing, func(m Missing) bool { return m.Has }) {
+		t.Errorf("a test without a recording has one: %+v", b.Missing)
+	}
+	has(t, printed(t, func() { b.print(telling{ways: 9, others: 9}) }), "2 tests reach the function and have no recording. To record:")
 	if len(o.Ways) != 2 || o.Ways[0].Calls != 2 || o.Ways[1].End != endError || o.Ways[1].Example.Gave[0] != "2" {
 		t.Errorf("ways %+v", o.Ways)
 	}
@@ -333,7 +338,7 @@ func TestBehaviourIndex(t *testing.T) {
 	// The test can give it something else now, but the function is the same.
 	src, test := tillFiles["till/till.go"], tillFiles["till/till_test.go"]
 	put1(dir, "till/till_test.go", strings.Replace(test, `x.Pay(1, "b")`, `x.Pay(2, "b")`, 1))
-	if b = pay(); b.Now.Calls != 1004 || len(b.Missing) != 1 || b.Missing[0].Why != "the test has changed since its recording" || !strings.HasSuffix(b.Missing[0].Test, "TestPays") {
+	if b = pay(); b.Now.Calls != 1004 || len(b.Missing) != 1 || b.Missing[0].Why != "the test has changed since its recording" || !b.Missing[0].Has || !strings.HasSuffix(b.Missing[0].Test, "TestPays") {
 		t.Errorf("after a change of a test: %+v missing %+v", b.Now, b.Missing)
 	}
 	put1(dir, "till/till_test.go", test)
@@ -356,7 +361,10 @@ func TestBehaviourIndex(t *testing.T) {
 	if b.Now != nil || len(b.Older) != 1 || b.Older[0].Why != "the function was different then" || !strings.Contains(strings.Join(b.Older[0].Source, "\n"), `"gift"`) || len(b.Missing) != 3 || !b.Callees[0].Old {
 		t.Errorf("after a change: now %+v older %+v missing %+v", b.Now, b.Older, b.Missing)
 	}
-	has(t, printed(t, func() { b.print(telling{ways: 2, others: 2, show: true}) }), "No recording has a call of it as it is now", "Before a change. This says nothing about the function as it is now", "Unknown whether they ran", "its recording is of older code")
+	if !slices.ContainsFunc(b.Missing, func(m Missing) bool { return m.Has }) {
+		t.Errorf("no test has a recording of older code: %+v", b.Missing)
+	}
+	has(t, printed(t, func() { b.print(telling{ways: 2, others: 2, show: true}) }), "they have one that doesn't count any more. To record:", "No recording has a call of it as it is now", "Before a change. This says nothing about the function as it is now", "Unknown whether they ran", "its recording is of older code")
 }
 
 // Generators give values on the way, and coroutines are functions like others.
@@ -405,5 +413,51 @@ func TestBehaviourTool(t *testing.T) {
 	// The command looks at the file it was given, not at the index.
 	f := filepath.Join(t.TempDir(), "r.json")
 	writeTrace(t, f, callsOf(false, gave1("1|2", "3|nil")))
-	has(t, printed(t, func() { behaviourCommand([]string{"p.f", "-t", f}) }), "Seen in this recording, not a promise: 1 call.", "f(a=1, b=2) -> 3, nil")
+	has(t, printed(t, func() { behaviourCommand([]string{"p.f", "-t", f}) }), "Seen in this recording, not promised: 1 call.", "f(a=1, b=2) -> 3, nil")
+}
+
+// A closure has one name everywhere, which can be given back to codetrace, and what is the same for all matches is said once.
+func TestBehaviourNames(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	dir := madeProject(t, map[string]string{"go.mod": "module yard\n\ngo 1.25\n", "a/a.go": `package a
+
+func Lift(n int) int {
+	f := func(k int) int { return k + 1 }
+	return f(n)
+}
+`, "b/b.go": `package b
+
+func Lift(n int) int { return n * 2 }
+`, "all_test.go": `package yard
+
+import (
+	"testing"
+
+	"yard/a"
+	"yard/b"
+)
+
+func TestAll(t *testing.T) { a.Lift(1); b.Lift(2) }
+`})
+	indexed(t, dir, nil)
+	printed(t, func() { indexCommand([]string{"record", "-dir", dir, "-run", "^TestAll$"}) })
+	ix := must1(openIndex(dir))
+	tr := must1(ix.trace(0))
+	names := 0
+	for i := range tr.Nodes {
+		if fns, err := ix.find(tr.name(i)); err != nil || len(fns) != 1 || ix.fname(fns[0]) != tr.name(i) {
+			t.Errorf("%s: %v %v", tr.name(i), fns, err)
+		} else if tr.name(i) == "a.Lift.func1" {
+			names++
+		}
+	}
+	if names != 1 {
+		t.Error("no closure was recorded")
+	}
+	s := printed(t, func() { behaviourCommand([]string{"-dir", dir, "Lift"}) })
+	if strings.Count(s, "Seen, not promised") != 2 || strings.Count(s, waySays) != 1 || strings.Count(s, "R1#4 is call 4") != 1 {
+		t.Error(s)
+	}
 }

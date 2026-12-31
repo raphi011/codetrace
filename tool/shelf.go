@@ -714,7 +714,7 @@ func (s *server) listPage(note string) string {
 	p, ok := put(viewer, "shelf", map[string]any{"list": s.list(), "note": note})
 	if before, after, found := strings.Cut(p, csp); ok && found {
 		p = before + servedCSP + after
-		if p, err := pageFrom(p, "Recordings", nil, nil); err == nil {
+		if p, err := pageFrom(p, "codetrace", nil, nil); err == nil {
 			return p
 		}
 	}

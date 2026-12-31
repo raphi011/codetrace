@@ -34,8 +34,8 @@ export interface AtlasData {
 export interface Unit { id: string; kind: 'folder' | 'package' | 'file' | 'function'; name: string; /** Its last part. */ short: string; fns: number[]; pkgs: number; up: string }
 /** Calls from one unit to another. */
 export interface Line { from: string; to: string; edges: AEdge[]; /** Pairs of functions, as they are now. */ n: number }
-export interface Box { unit: Unit; x: number; y: number }
-export interface Layout { boxes: Box[]; at: Map<string, Box>; h: number; /** Where those begin that no recorded call leads to or from, or -1. */ apart: number }
+export interface Box { unit: Unit; x: number; y: number; /** Where it stands if the map flows: its band, and its column in there. */ band?: number; col?: number }
+export interface Layout { boxes: Box[]; at: Map<string, Box>; h: number; /** Where those begin that no recorded call leads to or from, or -1. */ apart: number; /** The gap between two columns if it goes from left to right and then down, or 0 if from top to bottom. */ flow: number }
 
 export const STATES: { id: State; name: string; says: string }[] = [
   { id: 'reached', name: 'Reached', says: 'A test that is up to date runs it' }, { id: 'start', name: 'Around tests', says: 'It only runs before or after the tests, such as init' },
@@ -177,9 +177,13 @@ export class Atlas {
   }
 }
 
+/** At least so much is between two columns of a map that flows, and above each band, where the lines over other boxes run. */
+const ACROSS = 48, ABOVE = 30;
+
 /**
  * Puts callers above what they call. Where calls go round in a circle, the fewest go upwards that a simple rule finds: the one of
- * whose calls the largest share leads out comes first. Boxes with no recorded call to or from another one stand apart, as nobody knows their place.
+ * whose calls the largest share leads out comes first. A long chain would be a tower with one box in each row, so it goes from left to
+ * right in bands, as text does. Boxes with no recorded call to or from another one stand apart, as nobody knows their place.
  */
 export function arrange(units: Unit[], lines: Line[], width: number, w: number, h: number): Layout {
   const gap = 16, deep = 52, per = Math.max(1, Math.floor((width + gap) / (w + gap))), linked = new Set(lines.flatMap((l) => [l.from, l.to]));
@@ -202,17 +206,25 @@ export function arrange(units: Unit[], lines: Line[], width: number, w: number, 
   const put = (row: string[], end: number) => {
     for (let k = 0; k < row.length; k += per) {
       const part = row.slice(k, k + per), x0 = (width - part.length * (w + gap) + gap) / 2;
-      part.forEach((id, j) => { const b = { unit: get.get(id)!, x: Math.round(x0 + j * (w + gap)), y }; boxes.push(b); at.set(id, b); }); y += h + (k + per < row.length ? gap : end);
+      part.forEach((id, j) => { const b: Box = { unit: get.get(id)!, x: Math.round(x0 + j * (w + gap)), y }; boxes.push(b); at.set(id, b); }); y += h + (k + per < row.length ? gap : end);
     }
   };
-  for (const row of rows) {
+  const across = Math.floor((width + ACROSS) / (w + ACROSS)), flow = across > 2 && rows.length > across && rows.length > 4 && order.length <= rows.length * 1.5 && rows.every((r) => r.length < 4) ? Math.min(96, Math.floor((width - across * w) / (across - 1))) : 0;
+  if (flow) {
+    for (let k = 0; k < rows.length; k += across) {
+      const band = rows.slice(k, k + across), tall = Math.max(...band.map((r) => r.length)) * (h + gap) - gap; y += ABOVE;
+      band.forEach((row, col) => row.forEach((id, j) => { const b = { unit: get.get(id)!, x: col * (w + flow), y: Math.round(y + (tall - row.length * (h + gap) + gap) / 2) + j * (h + gap), band: k / across, col }; boxes.push(b); at.set(id, b); }));
+      y += tall + deep / 2;
+    }
+    y += deep / 2;
+  } else for (const [k, row] of rows.entries()) {
     // Below those that call them, so that the lines are short.
     const middle = (id: string) => { const l = (into.get(id) ?? []).map((x) => at.get(x.from)?.x).filter((x) => x !== undefined); return l.length ? l.reduce((a, b) => a + b, 0) / l.length : width / 2; };
-    const key = new Map(row.map((id) => [id, middle(id)])); row.sort((a, b) => key.get(a)! - key.get(b)! || rank.get(a)! - rank.get(b)!); put(row, deep);
+    const key = new Map(row.map((id) => [id, middle(id)])); row.sort((a, b) => key.get(a)! - key.get(b)! || rank.get(a)! - rank.get(b)!); put(row, row.length === 1 && rows[k + 1]?.length === 1 ? 36 : deep);
   }
   const rest = units.filter((u) => !linked.has(u.id)).map((u) => u.id); let apart = -1;
   if (rest.length) { if (rows.length) y += 8; apart = y; y += rows.length ? 32 : 0; put(rest, gap); }
-  return { boxes, at, h: Math.max(0, y - (rest.length ? gap : deep)), apart };
+  return { boxes, at, h: Math.max(0, y - (rest.length ? gap : deep)), apart, flow };
 }
 
 const data = await unpack<AtlasData>('atlas');

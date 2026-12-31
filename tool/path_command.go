@@ -279,6 +279,35 @@ func pathCheck(args []string) {
 	}
 }
 
+// together puts stops that lack the same into one line.
+func together(faults []string) (out []string) {
+	at := map[string]int{}
+	for _, f := range faults {
+		n, what, ok := strings.Cut(strings.TrimPrefix(f, "stop "), " lacks ")
+		if !ok || !strings.HasPrefix(f, "stop ") {
+			out = append(out, f)
+		} else if i, was := at[what]; was {
+			stops := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(strings.TrimSuffix(out[i], " lacks "+what), " lack "+what), "stops "), "stop ")
+			out[i] = "stops " + stops + ", " + n + " lack " + what
+		} else {
+			at[what] = len(out)
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// untouched is how many functions there are, if no story reaches one of them.
+func (r *PathReport) untouched() (fns int) {
+	for _, x := range r.Parts {
+		if x.Told+x.Ran > 0 {
+			return 0
+		}
+		fns += x.Fns
+	}
+	return fns
+}
+
 // print says it on the terminal, and whether all is well.
 func (r *PathReport) print() bool {
 	good := len(r.Faults) == 0
@@ -300,18 +329,27 @@ func (r *PathReport) print() bool {
 		}
 	}
 	fmt.Println("What the stories reach:")
-	for _, x := range r.Parts {
+	parts := r.Parts
+	if fns := r.untouched(); fns > 0 {
+		fmt.Printf("  NOTHING yet, as no stop has a story that holds: %s in %s\n", count(fns, "function", "functions"), count(len(parts), "package", "packages"))
+		parts = nil
+	}
+	for _, x := range parts {
 		s := fmt.Sprintf("%s: %d of %s shown in a story, %d more ran", x.Pkg, x.Told, count(x.Fns, "function", "functions"), x.Ran)
 		if x.Told+x.Ran == 0 {
 			s = fmt.Sprintf("%s: NOTHING of its %s. %s", x.Pkg, count(x.Fns, "function", "functions"), x.Why)
 		}
 		fmt.Println(" ", oneLine(s))
 	}
-	for _, x := range slices.Concat(r.Notes, r.Faults) {
+	for _, x := range slices.Concat(r.Notes, together(r.Faults)) {
 		fmt.Println(oneLine(x))
 	}
 	if slices.ContainsFunc(r.Stops, func(s StopReport) bool { return !s.good() && s.State != stopLost }) {
-		fmt.Println("to go on:", r.Do)
+		first := ""
+		if !slices.ContainsFunc(r.Stops, func(s StopReport) bool { return !s.good() && s.State != stopLost && !s.untold }) {
+			first = "write the stories, then "
+		}
+		fmt.Println("to go on:", first+r.Do)
 	}
 	return good
 }
@@ -444,7 +482,7 @@ func (s *server) showPath(w http.ResponseWriter, what string, q url.Values) bool
 	if at < 0 {
 		toMap, all := "", s.projects()
 		if i := slices.IndexFunc(all, func(x indexedProject) bool { return x.Dir == r.dir }); i >= 0 {
-			toMap = "../" + mapPrefix + all[i].ID + "/"
+			toMap, r.Project = "../"+mapPrefix+all[i].ID+"/", all[i].Name // as the start page and the map call it
 		}
 		page, err = r.first(id, toMap)
 	} else if at == 0 { // it was recorded again since, or left the path

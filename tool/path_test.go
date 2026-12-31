@@ -207,6 +207,9 @@ func TestPath(t *testing.T) {
 	}
 	expect("without an index", stopNone+" "+stopNone, "There is no index of this project here", "unknown whether a test runs it")
 
+	if s := printed(t, func() { report().print() }); strings.Count(s, "NOTHING") != 1 || !strings.Contains(s, "NOTHING yet, as no stop has a story that holds: ") {
+		t.Error("what no story reaches isn't said once:", s)
+	}
 	has(t, printed(t, func() { pathRecord([]string{file}) }), "1 notes and steps added from s/books.json", "has no story yet", "then write the story to s/cancels.json")
 	r := expect("the second has no story", stopReady+" "+stopUntold, "1 stop has no story to read here", "Of 8 tests it isn't known what they run now")
 	if x := r.Stops[0]; x.Fns != 4 || x.New != 4 || strings.Join(x.NewPkgs, " ") != "ferry/deck ferry/fare ferry/office" || len(x.Say) != 1 || !strings.Contains(x.Say[0], "files or variables that its test read") {

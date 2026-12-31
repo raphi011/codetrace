@@ -10,21 +10,34 @@ import (
 
 // telling is how much of it is printed.
 type telling struct {
-	ways, others int  // how many ways through the function, and other values for each
-	full         bool // values whole
-	show         bool // the commands that show a call
+	ways, others int             // how many ways through the function, and other values for each
+	full         bool            // values whole
+	show         bool            // the commands that show a call
+	told         map[string]bool // explanations that were printed for a function before this one, or nil for one alone
+}
+
+// once gives an explanation the first time.
+func (k telling) once(s string) string {
+	if k.told[s] {
+		return ""
+	}
+	k.told[s] = true
+	return s
 }
 
 func (b *Behaviour) print(k telling) {
+	if k.told == nil {
+		k.told = map[string]bool{}
+	}
 	fmt.Println(oneLine(fmt.Sprintf("%s (%s:%d-%d)", b.Name, b.File, b.Line, b.End)))
 	if b.Of != "" {
 		fmt.Printf("A function inside of %s. What it captured isn't among its arguments.\n", b.Of)
 	}
 	switch o := b.Now; {
 	case b.One:
-		fmt.Printf("Seen in this recording, not a promise: %s.\n", o.often(true))
+		fmt.Printf("Seen in this recording, not promised: %s.\n", o.often(true))
 	case o != nil:
-		fmt.Printf("Seen, not a promise: %s.\n", o.often(false))
+		fmt.Printf("Seen, not promised: %s.\n", o.often(false))
 	default:
 		fmt.Println("No recording has a call of it as it is now.")
 	}
@@ -84,7 +97,15 @@ func (b *Behaviour) print(k telling) {
 		if b.Now != nil && b.Now.Unnamed > 0 {
 			s = " Some recordings are of a test that isn't known, which can be one of them."
 		}
-		fmt.Printf("\n%s the function without a recording of it as it is now.%s To record:\n", count(len(b.Missing), "test reaches", "tests reach"), s)
+		old := len(slices.DeleteFunc(slices.Clone(b.Missing), func(m Missing) bool { return !m.Has }))
+		if n := len(b.Missing) - old; old == 0 {
+			fmt.Printf("\n%s the function and %s no recording.", count(n, "test reaches", "tests reach"), map[bool]string{true: "has", false: "have"}[n == 1])
+		} else if fmt.Printf("\n%s the function without a recording of it as it is now: ", count(len(b.Missing), "test reaches", "tests reach")); n == 0 {
+			fmt.Printf("%s one that doesn't count any more.", map[bool]string{true: "it has", false: "they have"}[old == 1])
+		} else {
+			fmt.Printf("%d without any, and %d with one that doesn't count any more.", n, old)
+		}
+		fmt.Printf("%s To record:\n", s)
 		for i, m := range b.Missing {
 			if i == max(10, k.ways) {
 				fmt.Printf("  … %d more, -n shows them\n", len(b.Missing)-i)
@@ -108,8 +129,8 @@ func (b *Behaviour) print(k telling) {
 				fmt.Printf("     %s\n", inShell(r.File))
 			}
 		}
-		if k.show {
-			fmt.Println("R1#4 is call 4 in R1: codetrace show -t FILE 4")
+		if s := k.once("R1#4 is call 4 in R1: codetrace show -t FILE 4"); k.show && s != "" {
+			fmt.Println(s)
 		}
 	}
 }
@@ -171,7 +192,7 @@ func (b *Behaviour) endOf(w *Way) string {
 
 func (o *Observed) print(b *Behaviour, k telling) {
 	if len(o.Ways) > 0 {
-		fmt.Printf("\n%s. %s. %s.\n", count(len(o.Ways), "way through it was seen", "ways through it were seen"), waySays, shotSays)
+		fmt.Printf("\n%s.%s\n", count(len(o.Ways), "way through it was seen", "ways through it were seen"), k.once(" "+waySays+". "+shotSays+"."))
 	}
 	left := map[string]int{}
 	for i, w := range o.Ways {

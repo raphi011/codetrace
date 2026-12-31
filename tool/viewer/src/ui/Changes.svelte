@@ -1,14 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Map, TriangleAlert } from '@lucide/svelte';
+  import { TriangleAlert } from '@lucide/svelte';
   import { about, ORDER, RAN, STATES, tally, type When } from '../lib/changes.svelte';
   import { nav } from '../lib/history.svelte';
   import { licences } from '../lib/licences.svelte';
   import { shelf } from '../lib/shelf.svelte';
   import type { ChangedFn, ChangedLine, Differs, Side } from '../lib/types';
   import { viewer } from '../lib/viewer.svelte';
-  import ShelfButton from './ShelfButton.svelte';
-  import Themes from './Themes.svelte';
+  import Where from './Where.svelte';
 
   // What a branch changes in behaviour: each changed function with what differed in the recordings, beside its diff.
   const walk = $derived(viewer.walk!), C = $derived(walk.C), states = $derived(tally(C)), wide = $derived(viewer.w >= 1100);
@@ -21,7 +20,7 @@
   let box: HTMLElement;
   onMount(() => { box.focus({ preventScroll: true }); return nav.keep('changes', { save: () => box.scrollTop, restore: (y: number) => { box.scrollTop = y; } }); });
   const to = (i: number) => { const e = document.getElementById('fn-' + i); e?.scrollIntoView({ block: 'start' }); e?.focus({ preventScroll: true }); };
-  const h2 = 'text-[17px] font-semibold', small = 'text-[13px] leading-relaxed', link = 'text-accent hover:underline';
+  const h2 = 'text-[19px] leading-tight font-semibold tracking-tight', small = 'text-[13px] leading-relaxed', link = 'text-accent hover:underline';
 </script>
 
 {#snippet calls(d: Differs)}
@@ -69,14 +68,12 @@
 {#snippet place(f: ChangedFn)}<span class="font-mono text-xs text-mut wrap-anywhere">{f.file}:{f.line}{f.was ? `, was ${f.was}` : ''}{f.wasIn ? `, was in ${f.wasIn}` : ''}</span>{/snippet}
 
 <div bind:this={box} tabindex="-1" class="min-h-0 flex-1 overflow-y-auto outline-none">
-  <main class="mx-auto max-w-[1320px] px-4 pt-8 pb-24 sm:px-8 sm:pt-12">
-    <header class="flex items-start gap-4 max-sm:flex-wrap-reverse max-sm:justify-end">
-      <div class="min-w-0 flex-1 max-sm:basis-full">
+  <main class="mx-auto max-w-[1320px] px-4 pt-6 pb-24 sm:px-8 sm:pt-8">
+    <Where tip="It and all that it leads to are about the code as it is now" />
+    <header>
         <h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em] text-balance wrap-anywhere">{C.title}</h1>
         <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-3 {small}"><dt class="text-mut">Before</dt><dd class="wrap-anywhere">{C.base.name}<span class="text-mut">{side(C.base)}</span></dd><dt class="text-mut">After</dt><dd class="wrap-anywhere">{C.head.name}<span class="text-mut">{side(C.head)}</span></dd></dl>
-        {#if shelf.map}<p class="mt-3 {small}"><a class="text-accent hover:underline" href={shelf.map.href}><Map size={14} class="mr-1.5 inline align-[-2px]" aria-hidden="true" />Map of {shelf.map.name}</a>. <span class="text-mut">It and all that it leads to are about the code as it is now, which can be neither of these two.</span></p>{/if}
-      </div>
-      <ShelfButton /><Themes />
+        {#if shelf.map}<p class="mt-3 text-mut {small}">The map, and all that it leads to, is about the code as it is now, which can be neither of these two.</p>{/if}
     </header>
     {#if !C.here}<p role="note" class="mt-6 flex gap-2.5 rounded-lg border border-warn/60 bg-warn/6 px-4 py-3 text-[15px] leading-relaxed"><TriangleAlert size={16} class="mt-1 shrink-0 text-warn" aria-hidden="true" /><span class="min-w-0"><strong class="font-semibold">This wasn't made here.</strong> All of it is only what the file says, and it can be made up. <code class="font-mono text-[13px]">codetrace changes</code> makes it again.</span></p>{/if}
     {#if C.summary}<p class="mt-6 max-w-[75ch] text-[17px] leading-[1.65] text-pretty whitespace-pre-line">{C.summary.text}</p>{/if}

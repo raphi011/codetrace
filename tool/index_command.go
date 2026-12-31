@@ -169,6 +169,9 @@ func indexRefresh(args []string) {
 	must(err)
 	fmt.Printf("%s run, %d up to date%s\n", count(len(n.ran), "test", "tests"), n.kept, map[bool]string{true: fmt.Sprintf(", %d not", n.left)}[n.left > 0])
 	ix.summary()
+	if len(ix.Recordings) == 0 && slices.ContainsFunc(ix.Tests, func(t IndexTest) bool { return t.Result == "passed" }) {
+		fmt.Printf("to see who calls whom: codetrace atlas -record 5%s\n", fromHere(ix.Dir))
+	}
 }
 
 // summary says what the index knows, and what it doesn't.
@@ -353,7 +356,7 @@ func indexRemove(args []string) {
 	home, err := indexHome(dir)
 	must(err)
 	if !exists(home, "index.json") {
-		die("%v", errNoIndex)
+		die("%v", &noIndex{fromHere(dir)})
 	}
 	unlock, err := owning(home) // whoever makes or changes it comes to the end first
 	must(err)
@@ -490,7 +493,7 @@ func (ix *Index) found(fn, most int) {
 		if pkg != "" {
 			s += " -pkg " + inShell(pkg)
 		}
-		s += ix.optionsFor(ix.Tests[r.Hits[i].Test].ID)
+		s += ix.optionsFor(ix.Tests[r.Hits[i].Test].ID) + fromHere(ix.Dir)
 		fmt.Println("to see what it does there:", s)
 	}
 }

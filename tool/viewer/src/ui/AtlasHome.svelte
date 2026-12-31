@@ -3,7 +3,7 @@
   import { atlas, count, STATES } from '../lib/atlas.svelte';
   import { plain } from '../lib/markdown';
   import AtlasBar from './AtlasBar.svelte';
-  import AtlasCommand from './AtlasCommand.svelte';
+  import Command from './Command.svelte';
   import AtlasMap from './AtlasMap.svelte';
   import AtlasProof from './AtlasProof.svelte';
 
@@ -38,13 +38,13 @@
     {#if D.tool}<ul class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1 text-[13px]">{#each STATES as s (s.id)}<li class="flex items-center gap-2" title={s.says}><span class="state-{s.id} size-2.5 shrink-0 rounded-full" aria-hidden="true"></span>{s.name}<span class="ml-auto text-mut tabular-nums">{(K.states[s.id] ?? 0).toLocaleString('en')}</span></li>{/each}</ul>
     {:else}<p class="mt-2 text-[13px] leading-relaxed text-mut">For {D.lang.name} only recordings tell. Functions that no recording has aren't on this map at all, and whether a test reaches them isn't known.</p>{/if}
     {#if K.stale || D.unlisted}<p class="mt-3 text-[13px] leading-relaxed">{K.stale ? `${count(K.stale, 'test has', 'tests have')} to run again, and what that reaches isn't known now.` : ''}{D.unlisted ? ' Files with tests have changed, so there may be tests that the index doesn’t know.' : ''}</p>{/if}
-    {#if D.do.refresh}<div class="mt-1.5"><AtlasCommand text={D.do.refresh} /></div>{/if}
+    {#if D.do.refresh}<div class="mt-1.5"><Command text={D.do.refresh} /></div>{/if}
   </div>
   <div>
     <h2 class="font-semibold">Who calls whom</h2>
     {#if D.tool}<div class="mt-2.5 h-2.5 overflow-hidden rounded-full bg-raised" role="img" aria-label="{Math.round(part * 100)}% of the functions have a recorded call"><div class="h-full bg-accent" style:width="{part * 100}%"></div></div>{/if}
     <p class="mt-2.5 text-[13px] leading-relaxed">Only recordings show it. {D.recordings.length ? `There ${D.recordings.length === 1 ? 'is' : 'are'} ${count(D.recordings.length, 'recording')}` : 'There is none yet'}{D.tool && D.recordings.length ? `, with calls of ${K.recorded.toLocaleString('en')} of the ${count(D.fns.length, 'function')} as they are now. ${K.taken} of ${count(K.tests, 'test has', 'tests have')} one that nothing is known to have changed since.` : '.'} <span class="text-mut">A call that no recording has may still happen.</span></p>
-    {#if D.do.record}<div class="mt-2"><AtlasCommand text={D.do.record} /></div>{/if}
+    {#if D.do.record}<div class="mt-2"><Command text={D.do.record} /></div>{/if}
     {#if D.do.next.length}<details class="mt-1.5 text-[13px] text-mut"><summary class="cursor-pointer hover:text-ink">Which tests it takes</summary><p class="mt-1 leading-relaxed">Chosen one after another: {D.do.how}.</p><ul class="mt-1">{#each D.do.next as n}<li class="flex justify-between gap-3"><span class="font-mono text-xs wrap-anywhere">{plain(D.tests[n.test].id)}</span><span class="shrink-0 tabular-nums">+{count(n.adds, 'function')}</span></li>{/each}</ul></details>{/if}
   </div>
 </section>
@@ -65,7 +65,7 @@
       {#if p.href}<a class="inline-flex items-center gap-1.5 text-[15px] font-semibold text-accent hover:underline" href={p.href}><span class="min-w-0 wrap-anywhere">{plain(p.title)}</span><ArrowRight size={15} class="shrink-0" aria-hidden="true" /></a>{:else}<p class="text-[15px] font-semibold wrap-anywhere">{plain(p.title)}</p>{/if}
       {#if p.about}<p class="mt-0.5 max-w-[75ch] leading-relaxed text-pretty wrap-anywhere">{plain(p.about)}</p>{/if}
       <p class="mt-0.5 text-[13px] {p.old ? 'text-warn' : 'text-mut'}">{plain(p.say)}</p>
-      {#if !p.href}<div class="mt-2"><AtlasCommand text={p.do} /></div>{/if}
+      {#if !p.href}<div class="mt-2"><Command text={p.do} /></div>{/if}
     </li>{/each}</ul>{@render rest(k.id, k.pages.length)}
   {/each}
   {#if D.starts.length}<h3 class="mt-4 font-semibold">Programs begin here</h3><ul class="mt-1">{#each some('main', D.starts) as f (f)}<li class="flex flex-wrap items-baseline gap-x-3 border-t py-1.5"><button class={link} onclick={() => A.show(f)}>{plain(D.pkgs[D.fns[f].pkg].path)}</button><span class="font-mono text-xs text-mut">{plain(D.fns[f].file)}:{D.fns[f].line}</span></li>{/each}</ul>{@render rest('main', D.starts.length)}{/if}

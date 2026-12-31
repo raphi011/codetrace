@@ -29,7 +29,7 @@
     {@render arrow(after, 'Next stop', ']')}
   </div>
   {#if s.state === 'stale'}<span class="flex min-w-0 shrink items-center gap-1.5 text-warn" title={(s.say ?? []).join('. ')}><TriangleAlert size={14} class="shrink-0" aria-hidden="true" /><span class="truncate">{viewer.small ? 'Out of date' : 'The code has changed since this was recorded'}</span></span>{/if}
-  <span class="flex-1"></span>
+  <span class="min-w-0 flex-1 truncate font-medium">{viewer.small && s.state !== 'stale' && !path.has(path.at) ? s.title : ''}</span>
   {#if path.has(path.at)}
     {#if after >= 0}<a class="flex h-7 min-w-0 items-center gap-1 rounded-md bg-accent pr-1.5 pl-2.5 font-medium text-accent-ink" href={path.href(after)}><span class="truncate">Next{viewer.small ? '' : ': ' + path.stops[after].title}</span><ChevronRight size={15} class="shrink-0" aria-hidden="true" /></a>
     {:else}<a class="flex h-7 shrink-0 items-center rounded-md bg-accent px-2.5 font-medium text-accent-ink" href={path.home}>End of the path</a>{/if}

@@ -80,7 +80,7 @@
       if (bad && !strong && w > 8) { g.fillStyle = ink.bad; g.globalAlpha = dim ? 0.1 : 0.9; g.beginPath(); g.roundRect(x, y, 3, h, [4, 0, 0, 4]); g.fill(); }
       const risk = M.risky(b.i), left = Math.max(x, 0) + 7, space = Math.min(e, width) - left - 6 - (risk ? 9 : 0);
       if (space > letter * 3 && !dim) {
-        let t = M.label(b.i); if (t.length * letter > space) t = t.slice(t.indexOf('.') + 1); if (t.length * letter > space && /\w\.\w/.test(t)) t = t.slice(t.indexOf('.') + 1);
+        let t = M.label(b.i); if (t.length * letter > space) t = M.bare(b.i); if (t.length * letter > space) t = M.short(b.i);
         const n = Math.floor(space / letter); if (t.length > n) t = n > 3 ? t.slice(0, n - 1) + '…' : '';
         g.globalAlpha = strong ? 1 : 0.86; g.fillStyle = ink[strong ? 'accent-ink' : 'ink']; if (t) g.fillText(t, left, y + h / 2 + 0.5);
       }

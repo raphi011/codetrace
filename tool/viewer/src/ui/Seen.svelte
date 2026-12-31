@@ -2,12 +2,15 @@
   import { also, bad, behaviour, count, ended, place, ranges, short, told, wayEnds, within, type At, type Behaviour, type Line, type Observed, type Place, type Told, type Way } from '../lib/behaviour';
   import { tokenize } from '../lib/tokens';
   import type { Trace } from '../lib/types';
+  import { viewer } from '../lib/viewer.svelte';
   import Bits from './Bits.svelte';
 
   // The calls of one version of a function, by the way that they went through it, beside its code.
   let { b, o, old = false }: { b: Behaviour; o: Observed | null; old?: boolean } = $props();
   const STEP = 6, FEW = 2;
   let picked = $state(-1), most = $state(STEP), open = $state<Record<number, boolean>>({});
+  /** Beside the ways if there is room. If not, the code stands below the way that was picked, so that one sees at once what it ran. */
+  const wide = $derived(viewer.w >= 1024);
   const way = $derived<Way | undefined>(o?.ways[picked]);
   const lines = $derived<Line[]>(o?.source ? o.source.map((text, i) => ({ n: o.from + i, text, is: 'seen' })) : b.code);
   /** By its looks only: the page has no more of the code than this. */
@@ -15,7 +18,7 @@
   const base = $derived(Math.min(...lines.filter((l) => l.text.trim()).map((l) => /^\s*/.exec(l.text)![0].replace(/\t/g, '  ').length)));
   const indent = (l: Line) => /^\s*/.exec(l.text)![0].replace(/\t/g, '  ').length - base;
   // Without a way that was picked, the code says what is known of it. An older version has only its calls.
-  const NOTE: Record<string, [string, string]> = { unreached: ['never ran', 'text-bad'], unknown: ['unknown', 'text-warn'], reached: ['not seen', 'text-mut'], start: ['outside tests', 'text-mut'] };
+  const NOTE: Record<string, [string, string]> = { unreached: ['never ran', 'text-warn'], unknown: ['unknown', 'border-dashed text-mut'], reached: ['not seen', 'text-mut'], start: ['outside tests', 'text-mut'] };
   function mark(i: number): { key: string; word: string; tone: string; dim: boolean } {
     const l = lines[i];
     if (way) {
@@ -40,37 +43,40 @@
   </svelte:element>
 {/snippet}
 
-<div class="mt-7 grid items-start gap-x-10 gap-y-6 {o ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]' : ''}">
-  {#if lines.length}
-    <section aria-label="Code" class="min-w-0 {o ? 'lg:sticky lg:top-4 lg:order-2' : ''}">
-      <div class="max-h-[45vh] overflow-y-auto rounded-lg border py-2 {o ? 'lg:max-h-[calc(100vh-5rem)]' : ''}">
-        {#each lines as l, i (l.n)}
-          {const m = $derived(marks[i])}
-          <div class="relative flex font-mono text-[12.5px] leading-[21px] {m.key === 'only' && !m.blank ? 'bg-accent/10' : ''}">
-            <span class="w-11 shrink-0 pr-3 text-right text-xs leading-[21px] text-mut tabular-nums select-none">{l.n}</span>
-            <span class="min-h-[21px] min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere {m.dim ? 'opacity-45' : ''}" style:padding-left="{indent(l) + 2}ch" style:text-indent="-2ch">{#each toks[i] ?? [] as k, j}<span class={k.c}>{j ? k.t : k.t.trimStart()}</span>{/each}</span>
-            {#if m.word && !m.blank}<span class="w-[6.5rem] shrink-0 border-l-2 pr-2 pl-2 font-sans text-xs leading-[21px] {m.tone}" style:border-color="currentColor">{begins(i) ? m.word : ''}</span>{/if}
-          </div>
-        {/each}
-      </div>
-      <p class="mt-2 text-xs leading-relaxed text-mut">{#if way}The code as the example of way {picked + 1} ran it. <button class="text-accent hover:underline" onclick={() => (picked = -1)}>Show all</button>{:else if old}{o?.source ? 'The code as it was recorded.' : 'The code as it is now.'} Pick a way to see what it ran.{:else}Lines without a mark ran in a recorded call{o ? '. Pick a way to see what it ran.' : ', or aren’t code.'}{/if}</p>
-    </section>
-  {/if}
+{#snippet code()}
+  <section aria-label="Code" class="min-w-0 {!o ? '' : wide ? 'sticky top-4 order-2' : picked >= 0 ? 'mt-2 mb-3' : ''}">
+    <div class="overflow-y-auto rounded-lg border py-2 {o && wide ? 'max-h-[calc(100vh-5rem)]' : 'max-h-[60vh]'}">
+      {#each lines as l, i (l.n)}
+        {const m = $derived(marks[i])}
+        <div class="relative flex font-mono text-[12.5px] leading-[21px] {m.key === 'only' && !m.blank ? 'bg-accent/10' : ''}">
+          <span class="w-11 shrink-0 pr-3 text-right text-xs leading-[21px] text-mut tabular-nums select-none">{l.n}</span>
+          <span class="min-h-[21px] min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere {m.dim ? 'opacity-60' : ''}" style:padding-left="{indent(l) + 2}ch" style:text-indent="-2ch">{#each toks[i] ?? [] as k, j}<span class={k.c}>{j ? k.t : k.t.trimStart()}</span>{/each}</span>
+          {#if m.word && !m.blank}<span class="w-[6.5rem] shrink-0 border-l-2 pr-2 pl-2 font-sans text-xs leading-[21px] {m.tone}" style:border-color="currentColor">{begins(i) ? m.word : ''}</span>{/if}
+        </div>
+      {/each}
+    </div>
+    <p class="mt-2 text-xs leading-relaxed text-mut">{#if way}The code as the example of way {picked + 1} ran it. <button class="text-accent hover:underline" onclick={() => (picked = -1)}>Show all</button>{:else if old}{o?.source ? 'The code as it was recorded.' : 'The code as it is now.'} Pick a way to see what it ran.{:else if o}Lines without a mark ran in a recorded call. Pick a way to see what it ran.{:else}No recorded call ran this code as it is now. {b.code.some((l) => l.is === 'reached') ? 'Lines without a mark are run by a test, by the coverage, or aren’t code.' : 'Lines without a mark aren’t code.'}{/if}</p>
+  </section>
+{/snippet}
 
+<div class="mt-7 grid items-start gap-x-10 gap-y-6 {o && wide ? 'grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]' : ''}">
+  {#if lines.length && (wide || !o)}{@render code()}{/if}
   {#if o}
     <div class="min-w-0">
       {#if o.ways.length}
-        <h2 class="text-[17px] font-semibold tracking-[-0.005em]">{count(o.ways.length, 'way')} through it</h2>
+        <h2 class="text-[19px] leading-tight font-semibold tracking-tight">{count(o.ways.length, 'way')} through it</h2>
         <p class="mt-1 text-[13px] leading-relaxed text-mut">Calls went the same way if the same pieces of the code began, however often, and if they ended alike. The first one shown has the shortest values, if there is one of which none was cut or hidden.</p>
         <ol class="mt-3 border-t">
           {#each o.ways.slice(0, most) as w, i}
             {const all = $derived(told([w.example, ...w.others]))}
             {const shown = $derived(open[i] ? all.slice(1) : all.slice(1, 1 + FEW))}
             <li class="border-b py-3">
-              <button class="-mx-2.5 flex w-[calc(100%+1.25rem)] flex-wrap items-baseline gap-x-3 rounded-md px-2.5 py-1 hover:bg-surface {picked === i ? 'bg-accent/12' : ''}" aria-pressed={picked === i} title="Show in the code what it ran" onclick={() => (picked = picked === i ? -1 : i)}>
+              <button class="-mx-2.5 flex w-[calc(100%+1.25rem)] flex-wrap items-baseline gap-x-3 rounded-md px-2.5 py-1 hover:bg-surface {picked === i ? 'bg-accent/12' : ''}" aria-pressed={picked === i} title="{picked === i ? 'Show all of the code again' : 'Show in the code what it ran'}" onclick={() => (picked = picked === i ? -1 : i)}>
                 <span class="font-semibold {bad(w.end) ? 'text-bad' : ''}">{i + 1}. {wayEnds(b, w)}</span>
                 <span class="text-[13px] text-mut">{count(w.calls, 'call')}{w.tests?.length ? ' in ' + (w.tests.length > 2 ? count(w.tests.length, 'test') : w.tests.join(', ')) : ''}</span>
+                {#if lines.length}<span class="ml-auto text-xs text-accent">{picked === i ? 'Hide what it ran' : 'What it ran'}</span>{/if}
               </button>
+              {#if !wide && picked === i && lines.length}{@render code()}{/if}
               {#if w.only.length && o.ways.length > 1}<p class="mt-0.5 text-[13px] leading-relaxed text-mut">Ran {span(w.only)}, which not every way did</p>{/if}
               {#if w.twin}<p class="mt-0.5 text-[13px] leading-relaxed text-mut">Another way has the same lines. They differ in which parts of a line ran</p>{/if}
               {#if w.unsure.length}<p class="mt-0.5 text-[13px] leading-relaxed text-mut">Unknown whether it ran {span(w.unsure)}: {w.unsure[0].why}</p>{/if}
@@ -92,7 +98,7 @@
       {/if}
 
       {#if o.odd.length}
-        <h2 class="mt-9 text-[17px] font-semibold tracking-[-0.005em]">Same arguments, another result</h2>
+        <h2 class="mt-9 text-[19px] leading-tight font-semibold tracking-tight">Same arguments, another result</h2>
         <p class="mt-1 text-[13px] leading-relaxed text-mut">It can be as it should. Why it was, the recordings don't tell.</p>
         <ul class="mt-3 border-t">
           {#each o.odd as x}
@@ -107,7 +113,7 @@
       {/if}
 
       {#if o.errors.length}
-        <h2 class="mt-9 text-[17px] font-semibold tracking-[-0.005em]">Errors that were seen</h2>
+        <h2 class="mt-9 text-[19px] leading-tight font-semibold tracking-tight">Errors that were seen</h2>
         <ul class="mt-3 border-t">
           {#each o.errors as e}
             {const to = $derived(link(e.at))}
@@ -117,5 +123,6 @@
         {#if o.errorsMore}<p class="mt-2 text-[13px] text-mut">And {o.errorsMore} more.</p>{/if}
       {/if}
     </div>
+    {#if !wide && picked < 0 && lines.length}{@render code()}{/if}
   {/if}
 </div>
