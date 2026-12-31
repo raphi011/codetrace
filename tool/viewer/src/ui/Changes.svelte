@@ -15,7 +15,7 @@
   const BIG = 120, ink = (s: string) => (s === 'differs' ? 'text-accent' : s === 'unrun' || s === 'unknown' || s === 'unrecorded' ? 'text-warn' : 'text-mut');
   const c = $derived(C.count), parts = $derived(([['recorded', c.recorded], ['tested', c.tested], ['start', c.start], ['unrun', c.unrun], ['unknown', c.unknown]] as const).filter(([, n]) => n));
   const bar: Record<string, string> = { recorded: 'bg-accent', tested: 'bg-accent/40', start: 'bg-mut/40', unrun: 'bg-warn', unknown: 'bg-warn/40' }, told: Record<string, string> = { recorded: 'ran in a recorded test', tested: 'ran only in other tests', start: 'ran only before or after the tests', unrun: 'ran in no test', unknown: 'unknown' };
-  const left = $derived(C.fns!.map((f) => ({ f, lines: (f.lines || []).filter((l) => l.ran === 'unrun' || l.ran === 'unknown') })).filter((x) => x.lines.length));
+  const left = $derived(C.fns!.map((f) => ({ f, lines: (f.lines || []).filter((l) => l.ran === 'unrun' || l.ran === 'unknown') })).map((x) => ({ ...x, whys: [...new Set(x.lines.map((l) => l.why).filter(Boolean))] })).filter((x) => x.lines.length));
   const side = (s: Side) => (s.tree ? `, on ${s.commit.slice(0, 10)}` : ` at ${s.commit.slice(0, 10)}`) + (s.subject ? ` (${s.subject})` : '');
   let box: HTMLElement;
   onMount(() => { box.focus({ preventScroll: true }); return nav.keep('changes', { save: () => box.scrollTop, restore: (y: number) => { box.scrollTop = y; } }); });
@@ -36,6 +36,7 @@
       <li class="py-2 {small}">
         <div class="flex flex-wrap items-baseline gap-x-3"><span class="min-w-0 flex-1 font-mono wrap-anywhere {d.state === 'differs' ? 'font-semibold' : 'text-mut'}">{about(d)}</span>{@render calls(d)}</div>
         {#if d.state !== 'varies'}<p class="font-mono wrap-anywhere"><span class="text-mut">{d.a}</span><span class="px-2 text-mut" aria-label="became">→</span><span>{d.b}</span></p>{/if}
+        {#each d.so || [] as x}<p class="mt-1 pl-4 font-mono wrap-anywhere"><span class="mr-1.5 font-sans text-mut">So</span>{x.what}: <span class="text-mut">{x.a}</span><span class="px-2 text-mut" aria-label="became">→</span>{x.b}</p>{/each}
         {#if d.more}<p class="text-mut">The same in {d.more} more {d.more === 1 ? 'call' : 'calls'}</p>{/if}
       </li>
     {/each}
@@ -76,6 +77,7 @@
         {#if shelf.map}<p class="mt-3 text-mut {small}">The map, and all that it leads to, is about the code as it is now, which can be neither of these two.</p>{/if}
     </header>
     {#if !C.here}<p role="note" class="mt-6 flex gap-2.5 rounded-lg border border-warn/60 bg-warn/6 px-4 py-3 text-[15px] leading-relaxed"><TriangleAlert size={16} class="mt-1 shrink-0 text-warn" aria-hidden="true" /><span class="min-w-0"><strong class="font-semibold">This wasn't made here.</strong> All of it is only what the file says, and it can be made up. <code class="font-mono text-[13px]">codetrace changes</code> makes it again.</span></p>{/if}
+    {#if C.warn?.length}<div role="note" class="mt-6 flex gap-2.5 rounded-lg border border-warn/60 bg-warn/6 px-4 py-3 text-[15px] leading-relaxed"><TriangleAlert size={16} class="mt-1 shrink-0 text-warn" aria-hidden="true" /><div class="min-w-0 space-y-2">{#each C.warn as s}<p class="wrap-anywhere">{s}</p>{/each}</div></div>{/if}
     {#if C.summary}<p class="mt-6 max-w-[75ch] text-[17px] leading-[1.65] text-pretty whitespace-pre-line">{C.summary.text}</p>{/if}
 
     <section aria-label="Changed lines" class="mt-8">
@@ -114,7 +116,7 @@
 
     {#if left.length}
       <section class="mt-12"><h2 class={h2}>Changed lines that no test ran</h2>
-        <ul class="mt-2">{#each left as { f, lines }}<li class="flex flex-wrap gap-x-4 border-t py-2 {small}"><span class="font-mono font-semibold wrap-anywhere">{f.name}</span><span class="font-mono text-mut wrap-anywhere">{f.file}</span><span class="font-mono wrap-anywhere">{lines.slice(0, 20).map((l) => l.op + l.n + (l.ran === 'unknown' ? '?' : '')).join(' ')}{lines.length > 20 ? ` and ${lines.length - 20} more` : ''}</span></li>{/each}</ul>
+        <ul class="mt-2">{#each left as { f, lines, whys }}<li class="flex flex-wrap gap-x-4 border-t py-2 {small}"><span class="font-mono font-semibold wrap-anywhere">{f.name}</span><span class="font-mono text-mut wrap-anywhere">{f.file}</span><span class="font-mono wrap-anywhere">{lines.slice(0, 20).map((l) => l.op + l.n + (l.ran === 'unknown' ? '?' : '')).join(' ')}{lines.length > 20 ? ` and ${lines.length - 20} more` : ''}</span>{#each whys as w}<span class="basis-full wrap-anywhere text-mut">{w}</span>{/each}</li>{/each}</ul>
         {#if left.some((x) => x.lines.some((l) => l.ran === 'unknown'))}<p class="mt-1 text-mut {small}">With a question mark nobody knows whether one did.</p>{/if}
       </section>
     {/if}

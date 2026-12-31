@@ -73,6 +73,14 @@ type Request struct {
 	Check   bool     `json:"check"`             // for finish: whether both runs came to their end, so that a comparison makes sense
 	Out     string   `json:"out"`               // for the recording
 	Work    string   `json:"work"`              // for whatever the adapter needs
+
+	again *readied // for one that is built in: what it prepared before for the same code
+}
+
+// readied keeps what an adapter prepares for a recording, for more of the same code. Only who knows that it is the same gives one.
+type readied struct {
+	code string // names all that is in dir
+	made map[string]any
 }
 
 // hiding is the request with what the user gave as -redact.

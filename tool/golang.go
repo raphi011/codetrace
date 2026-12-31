@@ -10,10 +10,12 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -111,12 +113,41 @@ func (golang) begin(r Request) (session, error) {
 		r.Pkg = "./..."
 	}
 	s := &goSession{r: r, cover: filepath.Join(r.Work, "cov")}
-	if s.goModule, err = instrument(r, hide); err != nil {
-		return nil, err
+	key := strings.Join(append([]string{r.Dir, r.RE2}, r.Files...), "\x00")
+	if a := r.again; a != nil {
+		if p, ok := a.made[a.code+"\x00"+key].(*prepared); ok {
+			if s.goModule, err = p.in(r.Work); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if s.goModule == nil {
+		if s.goModule, err = instrument(r, hide); err != nil {
+			return nil, err
+		}
+		if a := r.again; a != nil {
+			p, err := s.goModule.prepared(r.Work)
+			if err != nil {
+				return nil, err
+			}
+			a.made[a.code+"\x00"+key] = p
+		}
 	}
 	s.Command = "go test -run " + r.Run + " " + r.Pkg
 	// Only the packages that have the test: another one's test binary runs the init code
 	// of what it imports, which has nothing to do with this test.
+	if a := r.again; a != nil {
+		in := a.code + "\x00" + key + "\x00\x00" + r.Pkg + "\x00" + r.Run
+		if l, ok := a.made[in].([]string); ok {
+			s.pkgs = l
+			return s, nil
+		}
+		defer func() {
+			if err == nil {
+				a.made[in] = s.pkgs
+			}
+		}()
+	}
 	s.pkgs, err = withTest(r.Dir, r.Pkg, r.Run)
 	return s, err
 }
@@ -241,6 +272,91 @@ type goModule struct {
 	path    string            // import path of the traced directory
 	overlay string            // file for -overlay
 	claims  map[string]string // file names that //line comments claim, and the profile takes over, with the real ones
+}
+
+// prepared is an instrumented module without the directory that it was written to. Most of the time for a small test goes into reading
+// the module with all that it imports.
+type prepared struct {
+	goModule
+	files, overlay map[string]string // by name in the directory, and names there by what they replace
+}
+
+func (m *goModule) prepared(dir string) (*prepared, error) {
+	p := &prepared{goModule: goModule{Program: deepCopy(m.Program), path: m.path, claims: maps.Clone(m.claims)}, files: map[string]string{}, overlay: map[string]string{}}
+	b, err := os.ReadFile(m.overlay)
+	if err != nil {
+		return nil, err
+	}
+	var o struct{ Replace map[string]string }
+	if err := json.Unmarshal(b, &o); err != nil {
+		return nil, err
+	}
+	for from, to := range o.Replace {
+		b, err := os.ReadFile(to)
+		if err != nil {
+			return nil, err
+		}
+		name := filepath.Base(to)
+		p.files[name], p.overlay[from] = string(b), name
+	}
+	return p, nil
+}
+
+// in writes it to another directory.
+func (p *prepared) in(dir string) (*goModule, error) {
+	m := &goModule{Program: deepCopy(p.Program), path: p.path, claims: maps.Clone(p.claims), overlay: filepath.Join(dir, "overlay.json")}
+	for name, s := range p.files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	at := map[string]string{}
+	for from, name := range p.overlay {
+		at[from] = filepath.Join(dir, name)
+	}
+	b, err := json.Marshal(map[string]any{"Replace": at})
+	if err != nil {
+		return nil, err
+	}
+	return m, os.WriteFile(m.overlay, b, 0o600)
+}
+
+// deepCopy copies a value with all that it leads to. What isn't exported is only copied itself.
+func deepCopy[T any](v T) T {
+	var of func(reflect.Value) reflect.Value
+	of = func(v reflect.Value) reflect.Value {
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		switch v.Kind() {
+		case reflect.Pointer:
+			if !v.IsNil() {
+				out.Set(reflect.New(v.Type().Elem()))
+				out.Elem().Set(of(v.Elem()))
+			}
+		case reflect.Struct:
+			for i := range v.NumField() {
+				if v.Type().Field(i).IsExported() {
+					out.Field(i).Set(of(v.Field(i)))
+				}
+			}
+		case reflect.Slice:
+			if !v.IsNil() {
+				out.Set(reflect.MakeSlice(v.Type(), v.Len(), v.Len()))
+				for i := range v.Len() {
+					out.Index(i).Set(of(v.Index(i)))
+				}
+			}
+		case reflect.Map:
+			if !v.IsNil() {
+				out.Set(reflect.MakeMapWithSize(v.Type(), v.Len()))
+				for i := v.MapRange(); i.Next(); {
+					out.SetMapIndex(i.Key(), of(i.Value()))
+				}
+			}
+		}
+		return out
+	}
+	return of(reflect.ValueOf(&v).Elem()).Interface().(T)
 }
 
 type ins struct {

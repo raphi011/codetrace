@@ -30,6 +30,32 @@ type snapshot struct {
 	links map[string]string // links inside, and where they lead in the copy
 	left  []string          // links that stayed behind, since they lead elsewhere
 	notes []string
+
+	stored map[string]string // of files that came from git's store: their names there
+	points map[string]string // where each link leads as it is written, also those that stayed behind
+}
+
+// sum names all that is in a copy.
+func (s *snapshot) sum(changes []Change) string {
+	l := []string{}
+	for name, h := range s.files {
+		l = append(l, fmt.Sprintf("%q %s", name, h))
+	}
+	for name, at := range s.links {
+		l = append(l, fmt.Sprintf("%q to %q", name, at))
+	}
+	for _, c := range changes {
+		l = append(l, fmt.Sprintf("%q is %s", c.File, hash(c.Data)))
+	}
+	slices.Sort(l)
+	return s.base + "\n" + hash([]byte(strings.Join(l, "\n")))
+}
+
+func (s *snapshot) point(name, at string) {
+	if s.points == nil {
+		s.points = map[string]string{}
+	}
+	s.points[name] = at
 }
 
 // entry is a file to copy, and its place in the copy.
@@ -267,6 +293,9 @@ func (s *snapshot) lay(list []entry) error {
 			return err
 		}
 		if i.Mode()&os.ModeSymlink != 0 {
+			if at, err := os.Readlink(e.from); err == nil {
+				s.point(name, filepath.ToSlash(at))
+			}
 			at, err := filepath.EvalSymlinks(e.from)
 			if err != nil || !inside(s.top, at) {
 				if !slices.Contains(s.left, name) {

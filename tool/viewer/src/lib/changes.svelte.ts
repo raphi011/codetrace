@@ -62,8 +62,8 @@ export const RAN: Record<string, [sign: string, says: string]> = {
 };
 /** What a difference is about. Its values come beside it. */
 export function about(d: Differs): string {
-  const what = ({ argument: 'argument ', after: 'after the call, ', error: 'error, ' } as Record<string, string>)[d.kind] ?? '';
-  return (d.state === 'varies' ? 'Varies between runs of the same code: ' : d.state === 'inside' ? 'Inside it: ' : '') + what + d.what;
+  const what = ({ argument: 'argument ', after: 'after the call, ', error: 'error, ' } as Record<string, string>)[d.kind] ?? '', all = [what + d.what, ...(d.too || [])], last = all.pop()!;
+  return (d.state === 'varies' ? 'Varies between runs of the same code: ' : d.state === 'inside' ? 'Inside it: ' : '') + (all.length ? all.join(', ') + ' and ' : '') + last;
 }
 /** The states of all changed functions with how many are in each. */
 export const tally = (C: Changes) => ORDER.map((s) => [s, C.fns!.filter((f) => f.state === s).length] as const).filter(([, n]) => n);

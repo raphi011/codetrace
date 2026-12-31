@@ -23,7 +23,7 @@ export interface Change { file: string; fix?: boolean; new?: boolean; lines: { o
 
 // What a branch changes in behaviour, as `codetrace changes` writes it, see ../../../changes.go.
 export interface Side { name: string; commit: string; subject: string; tree?: boolean }
-export interface Differs { state: string; kind: string; what: string; a?: string; b?: string; line?: number; test: number; call: [number, number]; more?: number }
+export interface Differs { state: string; kind: string; what: string; a?: string; b?: string; line?: number; test: number; call: [number, number]; more?: number; /** Where else in that call the same became the same. */ too?: string[]; /** What has to follow from other lines running. */ so?: Differs[] }
 export interface ChangedLine { op: string; n: number; t: string; ran?: string; why?: string }
 export interface ChangedFn {
   name: string; file: string; line: number; was?: string; wasIn?: string; how?: string; open?: string; state: string; says: string;
@@ -34,7 +34,7 @@ export interface ChangedTest {
   diffs?: Differs[]; /** For each call before, the same one after, or -1. */ to?: number[];
 }
 export interface Changes {
-  changes: number; title: string; root: string; path?: string; date: string; base: Side; head: Side; how: string[] | null; count: { all: number; recorded: number; tested: number; start: number; unrun: number; unknown: number };
+  changes: number; title: string; root: string; path?: string; date: string; base: Side; head: Side; /** What can make all of this wrong. */ warn?: string[]; how: string[] | null; count: { all: number; recorded: number; tested: number; start: number; unrun: number; unknown: number };
   fns: ChangedFn[] | null; further: ChangedFn[] | null; beyond?: number; renamed?: ChangedFn[]; outside: { file: string; lines: ChangedLine[]; names?: string[]; used?: string[] }[] | null;
   files: { file: string; is: string; was?: string; kind: string; why?: string; tests?: string[] }[] | null; tests: ChangedTest[] | null; news: { id: string; is: string; says: string }[] | null; notes: string[] | null; summary?: { text: string };
   /** This machine made it. Without it all of this is only what a file says. */ here?: boolean;

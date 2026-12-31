@@ -330,15 +330,10 @@ func TestChangesForeign(t *testing.T) {
 	git(t, dir, "add", "-A")
 	git(t, dir, "-c", "user.email=stranger@example.com", "commit", "-q", "-m", "a gift")
 	ends := func(head string) [2]*oneEnd {
-		b, h := must2(bothEnds(dir, "main", head, nil))
-		e := [2]*oneEnd{{Side: b}, {Side: h}}
-		var err error
-		e[1].s, _, err = commitSnapshot(dir, h.Commit, "")
-		must(err)
-		return e
+		return endsOf(dir, "main", head)
 	}
-	ask := func(e [2]*oneEnd, named, yes bool) (err error) {
-		s := printed(t, func() { err = asksForeign(dir, e, named, golang{}, yes) })
+	ask := func(e [2]*oneEnd, yes bool) (err error) {
+		s := printed(t, func() { err = asksForeign(dir, e, golang{}, yes) })
 		if err != nil {
 			has(t, s, "They are programs", "stranger@example.com")
 		}
@@ -347,19 +342,19 @@ func TestChangesForeign(t *testing.T) {
 	stdin := os.Stdin
 	os.Stdin, _ = os.Open(os.DevNull)
 	defer func() { os.Stdin = stdin }()
-	if ask(ends(""), false, false) == nil {
+	if ask(ends(""), false) == nil {
 		t.Error("commits by somebody else would run without asking")
 	}
-	if err := ask(ends("work"), true, true); err != nil {
+	if err := ask(ends("work"), true); err != nil {
 		t.Error(err)
 	}
-	if err := ask(ends("work"), true, false); err != nil {
+	if err := ask(ends("work"), false); err != nil {
 		t.Errorf("it was allowed before: %v", err)
 	}
 	put1(dir, "stand/more.go", "package stand\n")
 	git(t, dir, "add", "-A")
 	git(t, dir, "-c", "user.email=stranger@example.com", "commit", "-q", "-m", "one more")
-	if ask(ends("work"), true, false) == nil {
+	if ask(ends("work"), false) == nil {
 		t.Error("what was allowed isn't what would run now")
 	}
 	if _, err := os.Stat(mark); err == nil {
@@ -367,9 +362,15 @@ func TestChangesForeign(t *testing.T) {
 	}
 }
 
-func must2[A, B any](a A, b B, err error) (A, B) {
+func endsOf(dir, base, head string) [2]*oneEnd {
+	b, h, _, err := bothEnds(dir, base, head, nil)
 	must(err)
-	return a, b
+	e := [2]*oneEnd{{Side: b}, {Side: h}}
+	for _, x := range e {
+		x.s, _, err = commitSnapshot(dir, x.Commit, "")
+		must(err)
+	}
+	return e
 }
 
 // Names of branches and files are only names, whatever is in them, and no link of a commit leads out of its copy.
@@ -433,7 +434,7 @@ func unhex(s string) string {
 func TestChangesEnds(t *testing.T) {
 	dir := branch(t, map[string]string{"a.go": "package a\n"}, nil)
 	say := func(base, head string) string {
-		b, h, err := bothEnds(dir, base, head, nil)
+		b, h, _, err := bothEnds(dir, base, head, nil)
 		if err != nil {
 			return err.Error()
 		}
@@ -536,7 +537,7 @@ func TestMeet(t *testing.T) {
 		{"called by another one", []string{"0 M", "1 F a=1", "0 L"}, []string{"0 M", "0 L", "1 F a=1"}, "", "", "[0 -1 1]", 0},
 		{"one more parameter", []string{"0 M", "1 F a=1", "1 F a=2"}, []string{"0 M", "1 F b=9 a=2", "1 F b=9 a=1"}, "", "", "[0 2 1]", 0},
 	} {
-		m := meet(madeRun(x.a...), madeRun(x.b...), key(x.onlyA, "a"), key(x.onlyB, "b"))
+		m := meet(madeRun(x.a...), madeRun(x.b...), key(x.onlyA, "a"), key(x.onlyB, "b"), func(v string) string { return v })
 		if fmt.Sprint(m.to) != x.want || len(m.lost) != x.lost {
 			t.Errorf("%s: %v, %d lost", x.name, m.to, len(m.lost))
 		}
@@ -558,14 +559,19 @@ func TestCompareRuns(t *testing.T) {
 		{"a field beside one that varies", [][]string{{`0 F -> T{ID:"a",·N:1}`}, {`0 F -> T{ID:"b",·N:1}`}}, [][]string{{`0 F -> T{ID:"c",·N:2}`}, {`0 F -> T{ID:"d",·N:2}`}}, `varies result result.ID "a" "c"; differs result result.N 1 2`},
 		{"keys that vary", [][]string{{`0 F -> map{"a":1}`}, {`0 F -> map{"b":1}`}}, [][]string{{`0 F -> map{"c":1}`}, {`0 F -> map{"d":1}`}}, `varies result result map{"a":1} map{"c":1}`},
 		{"a new field", [][]string{{`0 F -> T{N:1}`}}, [][]string{{`0 F -> T{N:1,·M:2}`}}, `differs result result.M not there 2`},
-		{"a type's name", [][]string{{`0 F -> T{N:1}`}}, [][]string{{`0 F -> U{N:1}`}}, ``},
+		{"a type's name", [][]string{{`0 F -> T{N:1}`}}, [][]string{{`0 F -> U{N:1}`}}, `differs type the type of result T U`},
+		{"a type's name and what is in it", [][]string{{`0 F -> &T{N:1}`}}, [][]string{{`0 F -> &U{N:2}`}}, `differs type the type of result T U; differs result result.N 1 2`},
+		{"the type of a field", [][]string{{`0 F -> T{S:A{N:1}}`}}, [][]string{{`0 F -> T{S:B{N:1}}`}}, `differs type the type of result.S A B`},
+		{"a type that varies", [][]string{{`0 F -> T{N:1}`}, {`0 F -> U{N:1}`}}, [][]string{{`0 F -> U{N:1}`}, {`0 F -> U{N:1}`}}, `varies type the type of result T U`},
+		{"a type that only has another name", [][]string{{`0 F -> [Old{N:1}]`}}, [][]string{{`0 F -> [New{N:1}]`}}, ``},
+		{"a field that nobody looks into", [][]string{{`0 F -> T{N:1}`}}, [][]string{{`0 F -> T{N:1,·mu:sync.Mutex{…}}`}}, ``},
 		{"one element", [][]string{{`0 F -> [1,·2,·3]`}}, [][]string{{`0 F -> [1,·9,·3]`}}, `differs result result[1] 2 9`},
 		{"a call more", [][]string{{"0 M", "1 F -> 1"}}, [][]string{{"0 M", "1 F -> 1", "1 F -> 1"}}, "differs calls F called 1 time called 2 times"},
 		{"a call that varies", [][]string{{"0 M", "1 F -> 1"}, {"0 M"}}, [][]string{{"0 M", "1 F -> 1"}, {"0 M", "1 F -> 1"}}, "varies calls F called 1 time called 1 time"},
 		{"another order", [][]string{{"0 M", "1 F -> 1", "1 G -> 1"}}, [][]string{{"0 M", "1 G -> 1", "1 F -> 1"}}, "differs order the order of its calls F, G G, F"},
 		{"another order at the same time", [][]string{{"0 M", "1 F* -> 1", "1 G* -> 1"}}, [][]string{{"0 M", "1 G* -> 1", "1 F* -> 1"}}, ""},
 	} {
-		c := &comparison{fns: map[string]*seenFn{}, roots: map[int][]Diff{}}
+		c := &comparison{fns: map[string]*seenFn{}, roots: map[int][]Diff{}, types: map[string]string{"Old": "New"}}
 		runs := func(l [][]string) (ts []*Trace) {
 			for _, calls := range l {
 				tr := madeRun(calls...)
@@ -619,6 +625,8 @@ func TestMatchFns(t *testing.T) {
 		{"another name", long("A", ""), long("B", ""), "A=B same"},
 		{"another name and a line more", long("A", ""), long("B", "\tsum++\n"), "A=B"},
 		{"two that it can be", long("A", ""), long("B", "\tsum++\n") + long("C", "\tsum--\n"), "A gone open, B new open, C new"},
+		{"only the usual checks are the same", "func A(name string) (int, error) {\n\tif name == \"\" {\n\t\treturn 0, ErrEmpty\n\t}\n\tid, err := lookup(name)\n\tif err != nil {\n\t\treturn 0, err\n\t}\n\treturn id, nil\n}\n",
+			"func B(ref string) (int, error) {\n\tif ref == \"\" {\n\t\treturn 0, ErrEmpty\n\t}\n\tn, err := remove(ref)\n\tif err != nil {\n\t\treturn 0, err\n\t}\n\treturn n * 100, nil\n}\n", "A gone, B new"},
 		{"short ones", "func A(n int) int { return n / 5 * 5 }\n", "func B(n int) int { return n + 1 }\n", "A gone, B new"},
 	} {
 		a, b := side(map[string]string{"p/x.go": x.a}), side(map[string]string{"p/x.go": x.b})
@@ -905,6 +913,16 @@ func Heaviest(cs []*Crate) *Crate {
 	slices.SortFunc(cs, func(a, b *Crate) int { return Weigh(b) - Weigh(a) })
 	return cs[0]
 }
+
+type Box[T any] struct{ In T }
+
+func Tally(cs []*Crate) map[*Crate]Box[[]*Part] {
+	m := map[*Crate]Box[[]*Part]{}
+	for i, c := range cs {
+		m[c] = Box[[]*Part]{[]*Part{{i}, {7}, {7}, {7}}}
+	}
+	return m
+}
 `
 	head := src
 	for _, r := range [][2]string{
@@ -913,6 +931,7 @@ func Heaviest(cs []*Crate) *Crate {
 		{"	a.Next = b\n	return a\n", "	first, next := a, b\n	first.Next = next\n	return first\n"},
 		{"			sum += p.Weight\n", "			w := p.Weight\n			sum = sum + w\n"},
 		{"	return cs[0]\n", "	best := cs[0]\n	return best\n"},
+		{"	for i, c := range cs {\n", "	spare := &Crate{}\n	m[spare] = Box[[]*Part]{}\n	delete(m, spare)\n	for i := len(cs) - 1; i >= 0; i-- {\n		c := cs[i]\n"},
 	} {
 		if !strings.Contains(head, r[0]) {
 			t.Fatal(r[0])
@@ -928,10 +947,13 @@ func TestYard(t *testing.T) {
 	if Weigh(Join(a, b)) != 7 || Heaviest([]*Crate{b, a}) != a {
 		t.Fail()
 	}
+	if len(Tally([]*Crate{Fill("c", []int{9}), Fill("c", []int{9}), Fill("d", []int{9})})) != 3 {
+		t.Fail()
+	}
 }
 `}, map[string]string{"yard.go": head})
 	c, said := walked(t, dir)
-	for _, name := range []string{"yard.Fill", "yard.Join", "yard.Weigh", "yard.Heaviest"} {
+	for _, name := range []string{"yard.Fill", "yard.Join", "yard.Weigh", "yard.Heaviest", "yard.Tally"} {
 		if f := c.fn(name); f.State != sameSeen || len(f.Diffs) > 0 {
 			t.Errorf("%s is %s: %v", name, f.State, f.Diffs)
 		}

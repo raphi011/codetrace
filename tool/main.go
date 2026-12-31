@@ -246,6 +246,7 @@ type take struct {
 	raw     string        // keeps the raw recording in this new directory
 	seen    func(Request) // is given it
 	timed   func(took)    // is given how long it took
+	again   *readied
 }
 
 // capture records one test and checks the recording.
@@ -306,7 +307,7 @@ func (k take) trace() (*Trace, error) {
 		return nil, err
 	}
 	r := Request{Format: format, Dir: abs, Home: cmp.Or(k.home, abs), Pkg: k.pkg, Run: k.run, Redact: ask.Redact, RE2: ask.RE2, Timeout: seconds(k.timeout), Calls: callLimit, Objects: objectLimit,
-		Out: filepath.Join(tmp, "out"), Work: filepath.Join(tmp, "work")}
+		Out: filepath.Join(tmp, "out"), Work: filepath.Join(tmp, "work"), again: k.again}
 	if err := errors.Join(os.Mkdir(r.Out, 0o700), os.Mkdir(r.Work, 0o700)); err != nil {
 		return nil, err
 	}

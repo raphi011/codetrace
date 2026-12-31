@@ -75,8 +75,13 @@ func differ(a, b string, loose bool, skip []string) *gap {
 			return "." + k, name
 		}
 		shared, extra := 0, (*gap)(nil)
+		seen := map[string]bool{}
 		for _, e := range x {
 			k, _, _ := pair(e)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
 			w, ok := q[k]
 			path, name := at(k)
 			switch {
@@ -167,14 +172,28 @@ func parts(s string) []string {
 	return split(s[1 : len(s)-1])
 }
 
+const severalOf = "{several: ["
+
+// isSeveral tells whether a value from pairs is of several keys.
+func isSeveral(v string) bool { return strings.HasPrefix(v, severalOf) }
+
 func pairs(ps []string) map[string]string {
-	m := map[string]string{}
+	m, more := map[string]string{}, map[string][]string{}
 	for _, p := range ps {
 		k, v, ok := pair(p)
 		if !ok {
 			return nil
 		}
-		m[k] = v
+		if first, is := m[k]; is && more[k] == nil {
+			more[k] = []string{first}
+		}
+		if m[k] = v; more[k] != nil {
+			more[k] = append(more[k], v)
+		}
+	}
+	for k, l := range more { // different keys that look the same, such as two objects: nothing tells which is which
+		slices.Sort(l)
+		m[k] = severalOf + strings.Join(l, ", ") + "]}"
 	}
 	return m
 }

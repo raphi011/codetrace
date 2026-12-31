@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,6 +29,7 @@ const changesUsage = `codetrace changes: what a branch changes in behaviour, bes
   codetrace changes show [-lines]             tell it again, also with the changed lines
   codetrace changes view                      open it as a page
   codetrace changes annotate FILE             check an agent's words and add them ("-" reads stdin)
+  codetrace changes clean [-dir DIR | -all]   remove what is kept in the user's cache to be faster next time
 
 The base is where the head left the main branch, and the head is the working tree, or HEAD
 if all is committed. Tests that ran changed lines run before and after, in copies: the
@@ -47,7 +49,7 @@ func changesCommand(args []string) {
 	path := fl.String("t", "changes.json", "file of the changes")
 	var dir, lang, base, head, out string
 	var o ChangeOptions
-	var yes, quiet, lines bool
+	var yes, quiet, lines, all bool
 	switch cmd {
 	case "":
 		fl.StringVar(&dir, "dir", ".", "module to look at")
@@ -71,6 +73,9 @@ func changesCommand(args []string) {
 		fl.StringVar(&out, "o", "", "page to write (default: next to the file)")
 		fl.BoolVar(&quiet, "no-open", false, "only write the page")
 	case "annotate":
+	case "clean":
+		fl.StringVar(&dir, "dir", ".", "module of which to remove it")
+		fl.BoolVar(&all, "all", false, "of all modules")
 	default:
 		fmt.Fprint(os.Stderr, changesUsage)
 		os.Exit(2)
@@ -105,6 +110,21 @@ func changesCommand(args []string) {
 			out = strings.TrimSuffix(*path, ".json") + ".html"
 		}
 		writePage(c.Title, c.page(*path), editing(here(), c.traces()...), out, quiet)
+	case "clean":
+		root := ""
+		if !all {
+			var err error
+			root, err = realDir(dir)
+			must(err)
+		}
+		home, err := changesHome(root)
+		must(err)
+		if _, err := os.Stat(home); os.IsNotExist(err) {
+			fmt.Println("nothing is kept")
+			return
+		}
+		must(wipe(home))
+		fmt.Print(row("removed %s", home))
 	case "annotate":
 		unlock, err := lock(*path)
 		must(err)
@@ -155,7 +175,7 @@ func makeChanges(path, dir, lang, base, head string, o ChangeOptions, yes, said 
 		}
 	}
 	own := []string{at, at + ".tmp", strings.TrimSuffix(at, ".json") + ".html"}
-	b, h, err := bothEnds(root, base, head, own)
+	b, h, warn, err := bothEnds(root, base, head, own)
 	must(err)
 	a, err := pick(lang, root)
 	must(err)
@@ -163,22 +183,30 @@ func makeChanges(path, dir, lang, base, head string, o ChangeOptions, yes, said 
 		die("-short is for Go")
 	}
 	fmt.Print(row("base: %s", b), row("head: %s", h))
+	for _, s := range warn {
+		fmt.Print(row("WARNING: %s", s))
+	}
 	ends := [2]*oneEnd{{Side: b}, {Side: h}}
 	for _, e := range ends {
 		if e.Tree {
-			e.s, err = takeSnapshot(root, "", o.With, own...)
+			e.s, err = treeSnapshot(root, o.With, own...)
 		} else {
 			e.s, e.subs, err = commitSnapshot(root, e.Commit, o.With)
 		}
 		must(err)
 		defer wipe(e.s.base)
 	}
-	must(asksForeign(root, ends, head != "", a, yes))
+	must(asksForeign(root, ends, a, yes))
+	if h.Tree {
+		more, err := sameForm(ends[0].s, ends[1].s)
+		must(err)
+		warn = append(warn, more...)
+	}
 	name := h.Name
 	if g := commit(root); name == "HEAD" && g != nil && g.Branch != "" {
 		name = g.Branch
 	}
-	c := &Changes{Changes: changesVersion, Title: "What " + name + " changes", Root: root, Date: now(), Base: b, Head: h, Options: o, Adapter: recorder(lang, root), Here: true,
+	c := &Changes{Changes: changesVersion, Title: "What " + name + " changes", Root: root, Date: now(), Base: b, Head: h, Options: o, Adapter: recorder(lang, root), Here: true, Warn: warn,
 		How: []string{}, Fns: []ChangedFn{}, Outside: []ChangedPart{}, Further: []ChangedFn{}, Files: []ChangedFile{}, Tests: []ChangedTest{}, News: []TestNews{}, Notes: []string{}}
 	was := [2]string{strings.Join(status(ends[1].s.top, own), "\n"), headOf(root)}
 	must(compareEnds(c, ends, a, func(f string, a ...any) { fmt.Fprint(errout, calm(fmt.Sprintf(f, a...))) }))
@@ -241,34 +269,58 @@ func headOf(root string) string {
 	return s + b
 }
 
-// asksForeign fails unless the user wants to run code that somebody else may have written: what isn't checked out, and commits by others.
-func asksForeign(root string, ends [2]*oneEnd, named bool, a adapter, yes bool) error {
+// asksForeign fails unless the user wants to run code that somebody else may have written: what isn't checked out, be it the head or the
+// base, and commits by others.
+func asksForeign(root string, ends [2]*oneEnd, a adapter, yes bool) error {
 	b, h := ends[0], ends[1]
-	at, _ := commitOf(root, "HEAD")
+	at, err := commitOf(root, "HEAD")
+	if err != nil {
+		return err
+	}
 	who := strangers(root, b.Commit, h.Commit)
-	if (!named || h.Commit == at) && who == nil {
+	apart := !contains(root, at, b.Commit)
+	if apart { // the base has commits, too, that nobody checked out here
+		for _, w := range strangers(root, h.Commit, b.Commit) {
+			if !slices.Contains(who, w) {
+				who = append(who, w)
+			}
+		}
+	}
+	if h.Commit == at && !apart && who == nil {
 		return nil
 	}
-	l := []string{}
-	for f, x := range h.s.files {
-		l = append(l, f+" "+x)
+	l := []string{"changes of " + root, "with " + a.name()}
+	e, ok := a.(external)
+	if ok {
+		l = append(l, e.path+" "+hashFile(e.path))
 	}
-	slices.Sort(l)
-	mark := fmt.Sprintf("%x", sha256.Sum256([]byte("changes of "+root+"\n"+b.Commit+"\n"+strings.Join(l, "\n"))))
+	for side, x := range ends {
+		l = append(l, sideNames[side]+" "+x.Commit)
+		for _, f := range slices.Sorted(maps.Keys(x.s.files)) {
+			l = append(l, fmt.Sprintf("%q %s %v", f, x.s.files[f], x.s.runs(f)))
+		}
+		for _, f := range slices.Sorted(maps.Keys(x.s.links)) {
+			l = append(l, fmt.Sprintf("%q to %q", f, x.s.links[f]))
+		}
+	}
+	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(l, "\n"))))
 	if ranHere(mark) {
 		return nil
 	}
 	fmt.Print("\nThis runs the tests of both sides. They are programs and can do all that you can: nothing keeps them in the copy. Read the changes first.\n\n")
-	fmt.Print(row("  code      %s, in copies", root), row("  head      %s", h.Side))
+	fmt.Print(row("  code      %s, in copies", root), row("  base      %s%s", b.Side, map[bool]string{true: ". It isn't in what is checked out"}[apart]), row("  head      %s", h.Side))
 	if who != nil {
 		fmt.Print(row("  commits   also by %s, as they say", listed(who)))
 	} else {
 		fmt.Print("  commits   by you, as they say, but not checked out\n")
 	}
-	if e, ok := a.(external); ok {
+	if ok {
 		fmt.Print(row("  PROGRAM   %s, which isn't part of codetrace", e.path))
 	}
 	fmt.Print("\n", row("To read them: git diff %s %s", b.Commit[:12], h.Commit[:12]))
+	if apart {
+		fmt.Print(row("The base has code that this shows as taken away, and its tests run, too: git log -p %s..%s", h.Commit[:12], b.Commit[:12]))
+	}
 	if !yes {
 		no := errors.New("nothing was run. Once the changes were read, answer yes here, or give -yes where nobody can answer")
 		if i, err := os.Stdin.Stat(); err != nil || i.Mode()&os.ModeCharDevice == 0 {
@@ -676,14 +728,13 @@ func (d Diff) String() string {
 	if d.More > 0 {
 		at += fmt.Sprintf(" and in %s", count(d.More, "more call", "more calls"))
 	}
-	kind := map[string]string{"argument": "argument ", "after": "after the call, ", "error": "error, ", "result": ""}[d.Kind]
 	if d.State == varies {
-		return fmt.Sprintf("varies between runs of the same code: %s%s%s", kind, d.What, at)
+		return fmt.Sprintf("varies between runs of the same code: %s%s", d.label(), at)
 	}
 	if d.State == parted {
 		return fmt.Sprintf("inside it %s was %s, and is %s now%s", d.What, d.A, d.B, at)
 	}
-	return fmt.Sprintf("%s%s: %s -> %s%s", kind, d.What, d.A, d.B, at)
+	return fmt.Sprintf("%s: %s -> %s%s", allListed(append([]string{d.label()}, d.Too...)), d.A, d.B, at)
 }
 
 var signs = map[string]string{"recorded": "ran", "tested": "ran*", "start": "start", notRun: "NOT", unknown: "?"}
@@ -698,6 +749,9 @@ func (c *Changes) print(path string, lines bool) {
 	say("  head: %s", c.Head)
 	if c.Summary != nil {
 		say("  somebody's words: %s", fill(c.Summary.Note))
+	}
+	for _, s := range c.Warn {
+		say("  WARNING: %s", s)
 	}
 	say("  %s", c.Count)
 	for _, h := range c.How {
@@ -761,6 +815,9 @@ func (c *Changes) print(path string, lines bool) {
 		}
 		for _, d := range f.Diffs[:most] {
 			say("    - %s", d)
+			for _, x := range d.So {
+				say("      so %s: %s -> %s", x.What, x.A, x.B)
+			}
 		}
 		if n := len(f.Diffs) - most + f.Others; n > 0 {
 			say("    - and %d more", n)
@@ -800,14 +857,19 @@ func (c *Changes) print(path string, lines bool) {
 	at := func(name string, ran string) {
 		var l []string
 		for _, f := range c.Fns {
-			ns := []string{}
+			ns, whys := []string{}, []string{}
 			for _, x := range f.Lines {
 				if x.Ran == ran {
-					ns = append(ns, x.Op+strconv.Itoa(x.N))
+					if ns = append(ns, x.Op+strconv.Itoa(x.N)); x.Why != "" && !slices.Contains(whys, x.Why) {
+						whys = append(whys, x.Why)
+					}
 				}
 			}
-			if ns != nil && len(ns) > 0 {
+			if len(ns) > 0 {
 				l = append(l, fmt.Sprintf("  %s, %s: %s", f.Name, f.File, strings.Join(few(ns), " ")))
+			}
+			for _, w := range whys {
+				l = append(l, "    "+w)
 			}
 		}
 		head(name, len(l))
@@ -816,7 +878,7 @@ func (c *Changes) print(path string, lines bool) {
 		}
 	}
 	at("CHANGED LINES THAT NO TEST RAN", notRun)
-	at("CHANGED LINES OF WHICH NOBODY KNOWS IT", unknown)
+	at("CHANGED LINES OF WHICH NOBODY KNOWS WHETHER A TEST RUNS THEM", unknown)
 	head("CHANGED CODE OUTSIDE OF FUNCTIONS. Nothing counts whether it ran", len(c.Outside))
 	for _, p := range c.Outside {
 		more := ""

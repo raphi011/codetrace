@@ -34,7 +34,8 @@ type Changes struct {
 	Lang    Lang          `json:"lang"`
 	Adapter string        `json:"adapter"`
 	Options ChangeOptions `json:"options"`
-	How     []string      `json:"how"` // how the tests were chosen
+	Warn    []string      `json:"warn,omitempty"` // what can make all of this wrong
+	How     []string      `json:"how"`            // how the tests were chosen
 	Count   LineCount     `json:"count"`
 	Fns     []ChangedFn   `json:"fns"`
 	Outside []ChangedPart `json:"outside"`           // code that isn't in a function
@@ -129,7 +130,9 @@ type ChangedFn struct {
 	Tests  []string      `json:"tests,omitempty"` // that run it and weren't recorded
 	Note   *Word         `json:"note,omitempty"`
 
-	pair int
+	pair   int
+	all    []DiffLine // the whole function, where Lines leaves out what is far from any change
+	broken bool       // the other side's file can't be read, so State and Says hold already
 }
 
 // ChangedPart is changed code outside of functions, and who may use what is declared there.
@@ -162,6 +165,7 @@ type ChangedTest struct {
 	Calls   [2]int    `json:"calls"`
 	Checks  [2]string `json:"checks"`
 	Has     [2]bool   `json:"has"`             // a recording of each side
+	Runs    int       `json:"runs,omitempty"`  // how often it was recorded on each side
 	Diffs   []Diff    `json:"diffs,omitempty"` // in what the test itself calls
 	To      []int     `json:"to,omitempty"`    // for each call before, the same one after, or -1
 
@@ -193,7 +197,10 @@ type workshop struct {
 	moved    map[string]string // files, from before to after
 	keys     [2]map[string]string
 	measured bool
-	users    map[int]bool // pairs of functions that name something that changed outside of functions
+	users    map[int]bool      // pairs of functions that name something that changed outside of functions
+	data     map[string]string // changed files of the module that aren't source, and what became of them
+	pick     *picking
+	made     map[string]any // see again
 	say      func(string, ...any)
 }
 
@@ -210,9 +217,9 @@ var sideNames = [2]string{"base", "head"}
 
 func (w *workshop) dir() string { return filepath.Join(w.copy, w.sides[1].s.rel) }
 
-// stand puts a side into the copy.
-func (w *workshop) stand(i int, over []Change) error {
-	if err := w.sides[i].s.fresh(w.copy, over); err != nil {
+// stand puts a side into the copy, or what is like it.
+func (w *workshop) stand(s *snapshot, over []Change) error {
+	if err := s.fresh(w.copy, over); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(w.dir(), 0o700); err != nil {
@@ -226,7 +233,7 @@ func (w *workshop) stand(i int, over []Change) error {
 
 // compareEnds does all of it. The first of ends is the base.
 func compareEnds(c *Changes, ends [2]*oneEnd, a adapter, say func(string, ...any)) (err error) {
-	w := &workshop{Changes: c, a: a, say: say, users: map[int]bool{}, sides: ends}
+	w := &workshop{Changes: c, a: a, say: say, users: map[int]bool{}, sides: ends, made: map[string]any{}}
 	if w.lang, err = a.language(); err != nil {
 		return err
 	}
@@ -285,6 +292,9 @@ func compareEnds(c *Changes, ends [2]*oneEnd, a adapter, say func(string, ...any
 		w.match()
 		w.diff()
 	}
+	if err := w.confirm(as, bs); err != nil {
+		return err
+	}
 	w.judge(as, bs)
 	w.others()
 	for i, e := range ends {
@@ -302,14 +312,9 @@ func compareEnds(c *Changes, ends [2]*oneEnd, a adapter, say func(string, ...any
 
 // open finds the place for the copy, which stays the same from time to time, so that what was built and measured counts again.
 func (w *workshop) open() (unlock func(), err error) {
-	p := cachePath()
-	if p == "" {
-		return nil, errors.New("there is no cache directory. Name a file in one with CODETRACE_CACHE")
-	}
-	if p, err = filepath.Abs(p); err != nil {
+	if w.home, err = changesHome(w.Root); err != nil {
 		return nil, err
 	}
-	w.home = filepath.Join(filepath.Dir(p), "changes", fileName(filepath.Base(w.Root))+"-"+sumOf([]byte(w.Root))[:12])
 	if err := os.MkdirAll(w.home, 0o700); err != nil {
 		return nil, err
 	}
@@ -320,6 +325,9 @@ func (w *workshop) open() (unlock func(), err error) {
 		return nil, err
 	}
 	w.copy, w.temp = filepath.Join(w.home, "copy"), filepath.Join(w.home, "tmp")
+	now := time.Now()
+	os.Chtimes(w.home, now, now)
+	forget(filepath.Dir(w.home), w.home)
 	left.Lock()
 	left.dirs = append(left.dirs, w.copy, w.temp)
 	left.Unlock()
@@ -331,7 +339,7 @@ func (w *workshop) read() error {
 	_, w.measured = w.a.(measurer)
 	theirs, _ := loadIndex(w.Root)
 	for i, e := range w.sides {
-		if err := w.stand(i, nil); err != nil {
+		if err := w.stand(e.s, nil); err != nil {
 			return err
 		}
 		ix := &Index{}
@@ -371,6 +379,7 @@ func (w *workshop) read() error {
 
 // index brings both sides up to date, as far as the change can have to do with it.
 func (w *workshop) index() error {
+	unread := map[string]bool{} // packages of which nobody knows what their tests read
 	groups := map[string]bool{} // whether something in its program changed
 	for i := range w.sides {
 		for g, x := range w.sides[i].ix.survey.Groups {
@@ -378,15 +387,25 @@ func (w *workshop) index() error {
 			groups[g] = !ok || x.All != y.All
 		}
 	}
+	w.data = w.changedData()
+	for f := range w.data {
+		w.near(f, groups)
+	}
 	for i, e := range w.sides {
 		ix := e.ix
 		if len(ix.text) == 0 {
 			continue
 		}
-		if err := w.stand(i, nil); err != nil {
+		if err := w.stand(e.s, nil); err != nil {
 			return err
 		}
-		w.say("%s: running the tests that the change can have to do with, to see which lines each reaches\n", sideNames[i])
+		built := 0
+		for _, on := range groups {
+			if on {
+				built++
+			}
+		}
+		w.say("%s: building the tests of %s that the change can have to do with, and running those that aren't known, to see which lines each reaches\n", sideNames[i], count(built, "package", "packages"))
 		began := time.Now()
 		n, err := ix.refresh(w.a, refresh{in: func(t IndexTest) bool { return groups[t.Group] }, timeout: w.Options.Timeout, workers: defaultWorkers(), say: func(f string, a ...any) {
 			if w.Options.Redact == "" { // it can have values
@@ -400,12 +419,13 @@ func (w *workshop) index() error {
 			return fmt.Errorf("the %s: %w", sideNames[i], err)
 		}
 		w.say("  %s run in %s, the others are known from before\n", count(len(n.ran), "test", "tests"), time.Since(began).Round(time.Second/10))
-		b, err := json.Marshal(ix)
-		if err == nil {
-			err = os.WriteFile(filepath.Join(w.home, sideNames[i]+".json"), b, 0o600)
-		}
-		if err != nil {
+		if err := w.keep(ix, filepath.Join(w.home, sideNames[i]+".json")); err != nil {
 			return err
+		}
+		for _, t := range ix.Tests {
+			if !groups[t.Group] && !t.Told && w.data != nil {
+				unread[t.Group] = true
+			}
 		}
 		// Those that can't run a changed line would only make it look unknown.
 		ix.Tests = slices.DeleteFunc(ix.Tests, func(t IndexTest) bool { return !groups[t.Group] })
@@ -421,7 +441,7 @@ func (w *workshop) index() error {
 		}
 		for _, g := range slices.Sorted(maps.Keys(ix.Groups)) {
 			if x := ix.Groups[g]; x.Why != "" {
-				w.Notes = append(w.Notes, fmt.Sprintf("In the %s, the tests of %s can't run%s", sideNames[i], g, w.hush(": "+cut(oneLine(x.Why), 400))))
+				w.Warn = append(w.Warn, fmt.Sprintf("In the %s, the tests of %s can't run%s", sideNames[i], g, w.hush(": "+cut(oneLine(x.Why), 400))))
 			}
 		}
 		for _, s := range ix.notes() {
@@ -436,6 +456,9 @@ func (w *workshop) index() error {
 	}
 	if quiet > 0 {
 		w.How = append(w.How, fmt.Sprintf("The tests of %s weren't asked: none of the changed code is in their programs.", count(quiet, "package", "packages")))
+		if len(unread) > 0 {
+			w.How = append(w.How, fmt.Sprintf("Of %s of them it isn't known whether their tests read a changed file that isn't code. codetrace index finds it out.", count(len(unread), "package", "packages")))
+		}
 	}
 	return nil
 }
@@ -560,12 +583,22 @@ func (w *workshop) diff() {
 		}
 		var ls []DiffLine
 		switch {
+		case p.a < 0 && w.unreadable(0, w.wasIn(f.File)) != "":
+			f.broken, f.State, f.Says = true, unknown, "It isn't known whether it is new: at the base its file can't be read."
+		case p.b < 0 && w.unreadable(1, cmp.Or(w.moved[f.File], f.File)) != "":
+			f.broken, f.State, f.Says = true, unknown, "It isn't known whether it is still there: in the head its file can't be read."
 		case p.a < 0:
 			f.State, ls = isNew, align("", b.part(p.b), true)
 		case p.b < 0:
 			f.State, ls = isGone, allGone(a.part(p.a))
 		default:
-			ls = near(align(a.part(p.a), b.part(p.b), false))
+			f.all = align(a.part(p.a), b.part(p.b), false)
+			ls = near(f.all)
+			for i := range f.all {
+				if f.all[i].Op != "-" {
+					f.all[i].N += b.fns[p.b].Line - 1
+				}
+			}
 		}
 		for _, d := range ls {
 			if d.Op == "-" {
@@ -577,6 +610,13 @@ func (w *workshop) diff() {
 			}
 		}
 		w.Fns = append(w.Fns, f)
+	}
+	for side, e := range w.sides {
+		for _, f := range slices.Sorted(maps.Keys(e.code.text)) {
+			if why := w.unreadable(side, f); why != "" && e.code.text[f] != w.sides[1-side].code.text[f] {
+				w.Warn = append(w.Warn, fmt.Sprintf("In the %s, %s can't be read, so nothing is known of its functions: %s", sideNames[side], f, why))
+			}
+		}
 	}
 	slices.SortStableFunc(w.Fns, func(f, g ChangedFn) int { return cmp.Or(cmp.Compare(f.File, g.File), f.Line-g.Line) })
 	w.around()
@@ -608,7 +648,7 @@ func (w *workshop) line(side int, file string, d DiffLine) ChangedLine {
 	case atStart:
 		l.Ran = "start"
 	case unreached:
-		l.Ran = notRun
+		l.Ran, l.Why = notRun, r.Why
 	case noCode:
 	default:
 		l.Ran, l.Why = unknown, r.Why
@@ -676,25 +716,265 @@ func (w *workshop) around() {
 			}
 		}
 		p.Lines = close
-		for n, q := range w.pairs {
-			c, i, side := b, q.b, 1
-			if i < 0 {
-				c, i, side = a, q.a, 0
-			}
-			g := c.fns[i]
-			if c.outer(i) != i || w.lang.tests(g.File) {
-				continue
-			}
-			words := c.own(i)
-			if slices.ContainsFunc(p.Names, func(m string) bool {
-				return slices.Contains(words, m) && (path.Dir(g.File) == path.Dir(f.b) || w.lang.ID != "go" || m[0] >= 'A' && m[0] <= 'Z')
-			}) {
-				w.users[n] = true
-				p.Used = append(p.Used, w.named(side, i))
-			}
-		}
+		p.Used = w.usersOf(p.Names, f.b)
 		w.Outside = append(w.Outside, p)
 	}
+	for f := range w.data { // what is built into a program is read by who names the variable
+		if names, in := w.embeds(f); names != nil {
+			if used := w.usersOf(names, in); used != nil {
+				w.data[f] = "it is built into " + listed(names) + ", which is named in " + listed(used)
+			} else {
+				w.data[f] = "it is built into " + listed(names)
+			}
+		}
+	}
+}
+
+// usersOf finds the functions that name something that is declared in a file, and marks them.
+func (w *workshop) usersOf(names []string, file string) (used []string) {
+	for n, q := range w.pairs {
+		side, i := q.last()
+		c := w.sides[side].code
+		g := c.fns[i]
+		if c.outer(i) != i || w.lang.tests(g.File) {
+			continue
+		}
+		words := c.own(i)
+		if slices.ContainsFunc(names, func(m string) bool {
+			return slices.Contains(words, m) && (path.Dir(g.File) == path.Dir(file) || w.lang.ID != "go" || m[0] >= 'A' && m[0] <= 'Z')
+		}) {
+			w.users[n] = true
+			used = append(used, w.named(side, i))
+		}
+	}
+	return
+}
+
+// embeds gives the variables of Go that a file is built into, and where they are declared.
+func (w *workshop) embeds(file string) (names []string, in string) {
+	if w.lang.ID != "go" {
+		return nil, ""
+	}
+	for _, e := range w.sides {
+		for _, f := range slices.Sorted(maps.Keys(e.code.text)) {
+			dir := path.Dir(f)
+			rel := file
+			if dir != "." {
+				var ok bool
+				if rel, ok = strings.CutPrefix(file, dir+"/"); !ok {
+					continue
+				}
+			}
+			lines := e.code.lines(f)
+			for i, l := range lines {
+				what, ok := strings.CutPrefix(l, "//go:embed ")
+				if !ok || !slices.ContainsFunc(strings.Fields(what), func(p string) bool {
+					p = strings.TrimPrefix(strings.Trim(p, "\"`"), "all:")
+					for x := rel; x != "."; x = path.Dir(x) { // a pattern can name a folder
+						if ok, _ := path.Match(p, x); ok {
+							return true
+						}
+					}
+					return p == "."
+				}) {
+					continue
+				}
+				for _, next := range lines[i+1:] {
+					if m := embedded.FindStringSubmatch(next); m != nil {
+						if in = f; !slices.Contains(names, m[1]) {
+							names = append(names, m[1])
+						}
+						break
+					}
+					if s := strings.TrimSpace(next); s != "" && !strings.HasPrefix(s, "//") {
+						break
+					}
+				}
+			}
+		}
+	}
+	return
+}
+
+var embedded = regexp.MustCompile(`^\s*(?:var\s+)?([\pL_][\pL\pN_]*)\s`)
+
+// unreadable is why a file of a side has no functions, though it is there. Files that nobody measures have a reason, too, but on both sides.
+func (w *workshop) unreadable(side int, file string) string {
+	e := w.sides[side]
+	if _, ok := e.code.text[file]; !ok || slices.ContainsFunc(e.code.fns, func(f IndexFn) bool { return f.File == file }) {
+		return ""
+	}
+	return oneLine(e.ix.Files[file].Why)
+}
+
+func (w *workshop) wasIn(file string) string {
+	for f, g := range w.moved {
+		if g == file {
+			return f
+		}
+	}
+	return file
+}
+
+// became tells what is different about a file or a link of the copies, or nothing. Both have the form that a checkout gives them.
+func (w *workshop) became(name string) string {
+	a, b := w.sides[0].s, w.sides[1].s
+	x, y := a.points[name], b.points[name]
+	switch {
+	case x != y && x != "" && y != "":
+		return fmt.Sprintf("it is a link to %s now, and was one to %s", oneLine(y), oneLine(x))
+	case x != y && y != "":
+		return "it is a link to " + oneLine(y) + " now"
+	case x != y:
+		return "it was a link to " + oneLine(x)
+	case x != "":
+		return ""
+	}
+	switch p, q := a.files[name], b.files[name]; {
+	case p == "" && q == "":
+		return ""
+	case p == "" || q == "":
+		return " "
+	case a.runs(name) != b.runs(name):
+		return map[bool]string{true: "it can be run as a program now", false: "it can't be run as a program any more"}[b.runs(name)]
+	case p != q:
+		return " "
+	}
+	return ""
+}
+
+func (w *workshop) names() []string {
+	all := map[string]bool{}
+	for _, e := range w.sides {
+		for f := range e.s.files {
+			all[f] = true
+		}
+		for f := range e.s.points {
+			all[f] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(all))
+}
+
+// changedData are the changed files of the module that aren't source, each with what became of it, if that isn't its text.
+func (w *workshop) changedData() map[string]string {
+	out := map[string]string{}
+	for _, name := range w.names() {
+		in, ok := w.sides[1].s.inModule(name)
+		if !ok || buildFile().MatchString(name) {
+			continue
+		}
+		_, x := w.sides[0].code.text[in]
+		_, y := w.sides[1].code.text[in]
+		if s := w.became(name); s != "" && (!x && !y || s != " ") {
+			out[in] = strings.TrimSpace(s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// reads tells whether a test read a file, or looked whether it is there.
+func (e *oneEnd) reads(t *IndexTest, file string) bool {
+	if !t.Told || t.Inputs >= len(e.ix.Inputs) {
+		return false
+	}
+	l := e.ix.Inputs[t.Inputs]
+	return slices.Contains(l, "f "+file) || slices.Contains(l, "x "+file)
+}
+
+// near marks the groups of tests that may read a file: those that did, and those of the nearest folder with tests above it.
+func (w *workshop) near(file string, groups map[string]bool) {
+	at := map[string][]string{}
+	for _, e := range w.sides {
+		for i := range e.ix.Tests {
+			t := &e.ix.Tests[i]
+			if e.reads(t, file) {
+				groups[t.Group] = true
+			}
+			at[path.Dir(t.File)] = append(at[path.Dir(t.File)], t.Group)
+		}
+		if !e.ix.survey.Listed { // one program for all of them
+			for g := range e.ix.survey.Groups {
+				groups[g] = true
+			}
+		}
+	}
+	for d := path.Dir(file); ; d = path.Dir(d) {
+		for _, g := range at[d] {
+			groups[g] = true
+		}
+		if at[d] != nil || d == "." {
+			return
+		}
+	}
+}
+
+// keep writes what was measured of a side, for the next time. What tests said can have values that are to be redacted.
+func (w *workshop) keep(ix *Index, file string) error {
+	if w.Options.Redact != "" {
+		tests, groups := ix.Tests, ix.Groups
+		defer func() { ix.Tests, ix.Groups = tests, groups }()
+		ix.Tests, ix.Groups = slices.Clone(tests), map[string]*TestGroup{}
+		for i := range ix.Tests {
+			ix.Tests[i].Why = ""
+		}
+		for k, g := range groups {
+			x := *g
+			x.Why = ""
+			ix.Groups[k] = &x
+		}
+	}
+	b, err := json.Marshal(ix)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file+".tmp", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(file+".tmp", file)
+}
+
+const keptDays = 30
+
+// forget removes what was measured for other projects that nobody looked at for long.
+func forget(dir, but string) {
+	es, _ := os.ReadDir(dir)
+	for _, e := range es {
+		p := filepath.Join(dir, e.Name())
+		old := func() bool {
+			i, err := os.Stat(p)
+			return err == nil && time.Since(i.ModTime()) > keptDays*24*time.Hour // open sets it, so no two wait for each other here
+		}
+		if !e.IsDir() || p == but || !old() {
+			continue
+		}
+		if unlock, err := lock(filepath.Join(p, "copy")); err == nil {
+			if old() {
+				wipe(p)
+			}
+			unlock()
+		}
+	}
+}
+
+// changesHome is the folder in the user's cache for what is measured of a project, or of all without one.
+func changesHome(root string) (string, error) {
+	p := cachePath()
+	if p == "" {
+		return "", errors.New("there is no cache directory. Name a file in one with CODETRACE_CACHE")
+	}
+	p, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	p = filepath.Join(filepath.Dir(p), "changes")
+	if root != "" {
+		p = filepath.Join(p, fileName(filepath.Base(root))+"-"+sumOf([]byte(root))[:12])
+	}
+	return p, nil
 }
 
 var modifiers = regexp.MustCompile(`^(public|private|protected|internal|static|final|const|val|var|let|readonly|override|abstract|export|default|type|class|struct|interface|func|def|fun)$`)

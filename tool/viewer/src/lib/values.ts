@@ -56,9 +56,9 @@ function pair(s: string): [string, string] | null {
 }
 function fields(s: string): Record<string, string> | null {
   const m = /^(?:map)?\{([\s\S]*)\}$/.exec(s); if (!m) return null;
-  const o: Record<string, string> = {};
-  for (const p of split(m[1])) { const k = pair(p); if (!k) return null; o[k[0]] = k[1]; }
-  return o;
+  const all = new Map<string, string[]>();
+  for (const p of split(m[1])) { const k = pair(p); if (!k) return null; all.set(k[0], [...all.get(k[0]) || [], k[1]]); }
+  return Object.fromEntries([...all].map(([k, l]) => [k, l.length > 1 ? `{several: [${l.sort().join(', ')}]}` : l[0]])); // different keys that look the same
 }
 export interface Change { k: string; a: string; b: string }
 export function diff(a: string, b: string, path: string, out: Change[] = []): Change[] {

@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -174,7 +176,8 @@ type fnPair struct {
 }
 
 const (
-	alikeAt     = 0.5  // to be taken for the same function under another name
+	alikeAt     = 0.75 // to be taken for the same function under another name. Two that check the same errors have much in common
+	alikeFile   = 0.5  // and for the same file
 	alikeAhead  = 0.15 // and that much more than any other
 	alikeWords  = 24   // with fewer words, anything is like anything
 	alikeAtMost = 300  // functions on each side that are compared
@@ -306,7 +309,7 @@ func matchFns(a, b *codeSide, moved map[string]string) []fnPair {
 			all = append(all, found{i, j, s})
 		}
 		for _, f := range all {
-			pair(f.i, f.j, fmt.Sprintf("%d%% of its code is the same: %s", int(f.s*100), place(a.fns[f.i], b.fns[f.j])))
+			pair(f.i, f.j, fmt.Sprintf("%d%% of its code is the same, so it may be the same function: %s", int(f.s*100), place(a.fns[f.i], b.fns[f.j])))
 			delete(open, f.j)
 		}
 	} else {
@@ -434,8 +437,89 @@ func movedFiles(a, b map[string]string) map[string]string {
 				next = max(next, v)
 			}
 		}
-		if s >= alikeAt && s-next >= alikeAhead && !slices.Contains(slices.Collect(maps.Values(out)), best) {
+		if s >= alikeFile && s-next >= alikeAhead && !slices.Contains(slices.Collect(maps.Values(out)), best) {
 			out[f] = best
+		}
+	}
+	return out
+}
+
+var declared = regexp.MustCompile(`^(?:[a-z]+ )*(type|class|record|struct|interface|enum) ([\pL_$][\pL\pN_$]*)`)
+
+// typesOf are the types that a side declares, by the names that values have, each with its code and that of its methods. Its own name isn't in it.
+func (c *codeSide) typesOf() map[string]string {
+	out := map[string]string{}
+	twice := map[string]bool{}
+	for _, f := range slices.Sorted(maps.Keys(c.text)) {
+		bare, raw, pkg := c.bare(f), c.lines(f), ""
+		for i, l := range bare {
+			if s, ok := strings.CutPrefix(l, "package "); ok && c.lang.ID == "go" {
+				pkg = strings.TrimSpace(s) + "."
+			}
+			m := declared.FindStringSubmatch(l)
+			if m == nil {
+				continue
+			}
+			end := i + 1
+			if indentCounts(f) {
+				for end < len(bare) && (bare[end] == "" || indent(raw[end]) > indent(raw[i])) {
+					end++
+				}
+			} else {
+				open := strings.Count(l, "{") - strings.Count(l, "}")
+				for ; open > 0 && end < len(bare); end++ {
+					open += strings.Count(bare[end], "{") - strings.Count(bare[end], "}")
+				}
+			}
+			own := func(lines []string) string {
+				w := []string{}
+				for _, l := range lines {
+					for _, x := range append(splitWords(l), "⏎") {
+						if x == m[2] {
+							x = "·"
+						}
+						w = append(w, x)
+					}
+				}
+				return strings.Join(w, " ")
+			}
+			parts := []string{}
+			for _, g := range c.fns {
+				if on, _, ok := strings.Cut(strings.Trim(g.Name, "(*"), "."); ok && strings.TrimRight(on, ")") == m[2] && !g.Lit && path.Dir(g.File) == path.Dir(f) && c.lang.ID == "go" {
+					parts = append(parts, own(c.bare(g.File)[g.Line-1:g.End]))
+				}
+			}
+			slices.Sort(parts)
+			k := pkg + m[2]
+			twice[k] = twice[k] || out[k] != ""
+			out[k] = own(bare[i:end]) + "\x00" + strings.Join(parts, "\x00")
+		}
+	}
+	for k := range twice {
+		if twice[k] {
+			out[k] = "?" + k // nothing is like it
+		}
+	}
+	return out
+}
+
+// renamedTypes are types that only have another name now: with the same fields and methods, and no other that is like them.
+func renamedTypes(a, b *codeSide) map[string]string {
+	x, y, out := a.typesOf(), b.typesOf(), map[string]string{}
+	like := map[string][2][]string{}
+	for side, m := range []map[string]string{x, y} {
+		other := []map[string]string{y, x}[side]
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			if _, ok := other[k]; !ok {
+				l := like[m[k]]
+				l[side] = append(l[side], k)
+				like[m[k]] = l
+			}
+		}
+	}
+	for _, l := range like {
+		if len(l[0]) == 1 && len(l[1]) == 1 {
+			out[l[0][0]] = l[1][0]
 		}
 	}
 	return out

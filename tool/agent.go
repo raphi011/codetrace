@@ -197,7 +197,10 @@ func (t *Trace) kids(i int) (k []int) {
 }
 
 var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-var typeName = regexp.MustCompile(`(?:[\pL\pN_$]+(?:<[^"{}]*>)?\.)*[\pL\pN_$]+(?:<[^"{}]*>|\[[^"{}]*\])?\{`) // also Box<int[]> and Box[int]
+
+const typeText = `(?:[\pL\pN_$]+(?:<[^"{}]*>)?\.)*[\pL\pN_$]+(?:<[^"{}]*>|\[[^"{}]*\])?` // the name of a type, also Box<int[]> and Box[int]
+
+var typeName = regexp.MustCompile(typeText + `\{`)
 var opaque = regexp.MustCompile(`[\pL\pN_$]+: \{…\}(, )?`)
 
 // tidy drops type names and pointers. The viewer has it too, and how a value is taken apart, as it

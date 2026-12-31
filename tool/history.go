@@ -970,7 +970,7 @@ func compared(a, b string) string {
 			}
 		}
 		for k, v := range p {
-			if w, ok := q[k]; ok && compared(v, w) == "differs" {
+			if w, ok := q[k]; ok && !isSeveral(v) && !isSeveral(w) && compared(v, w) == "differs" { // of keys that look the same, some may be cut
 				return "differs"
 			}
 		}
@@ -1038,6 +1038,12 @@ func couldBe(a, b string) bool {
 		w, ok := q[k]
 		if !ok {
 			return false
+		}
+		if isSeveral(v) || isSeveral(w) {
+			if v != w && !strings.Contains(v+w, " #") {
+				return false
+			}
+			continue // nothing tells which key had which object
 		}
 		if !couldBe(v, w) {
 			x, y := parts(v), parts(w) // {set: [A #1, A #2]}

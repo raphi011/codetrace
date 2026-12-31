@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,15 +63,20 @@ func subjectOf(dir, commit string) string {
 	return oneLine(strings.TrimSpace(s))
 }
 
-// bothEnds finds what to compare. The base is where the head left the main branch, or the commit that was named.
-func bothEnds(dir, base, head string, own []string) (b, h Side, err error) {
+// mainNames are what a branch is called that others start from.
+var mainNames = []string{"main", "master", "develop", "development", "trunk"}
+
+// bothEnds finds what to compare. The base is where the head left the main branch, or the commit that was named. Where that place isn't
+// known, or there are several, it fails: another base would show what others did as if the head had taken it back.
+func bothEnds(dir, base, head string, own []string) (b, h Side, warn []string, err error) {
+	fail := func(f string, a ...any) (Side, Side, []string, error) { return b, h, nil, fmt.Errorf(f, a...) }
 	at, err := commitOf(dir, "HEAD")
 	if err != nil {
-		return b, h, fmt.Errorf("%s has no git repository with a commit, so there is nothing to compare with", dir)
+		return fail("%s has no git repository with a commit, so there is nothing to compare with", dir)
 	}
 	top, err := topOf(dir, "")
 	if err != nil {
-		return b, h, err
+		return b, h, nil, err
 	}
 	if head == "" {
 		if h = (Side{Name: "HEAD", Commit: at}); status(top, own) != nil {
@@ -76,64 +85,111 @@ func bothEnds(dir, base, head string, own []string) (b, h Side, err error) {
 	} else {
 		h.Name = head
 		if h.Commit, err = commitOf(dir, head); err != nil {
-			return b, h, err
+			return b, h, nil, err
 		}
 	}
 	h.Subject = subjectOf(dir, h.Commit)
-	meet := func(ref string) (string, bool) {
-		c, err := commitOf(dir, ref)
+	s, _ := gitOut(dir, "rev-parse", "--is-shallow-repository")
+	shallow := strings.TrimSpace(s) == "true"
+	meet := func(c string) (all []string) { // the last commits that both have
+		s, err := gitOut(dir, "merge-base", "--all", h.Commit, c)
 		if err != nil {
-			return "", false
+			return nil
 		}
-		s, err := gitOut(dir, "merge-base", h.Commit, c)
-		s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-		return s, err == nil && fullHash(s)
+		for _, l := range strings.Fields(s) {
+			if fullHash(l) {
+				all = append(all, l)
+			}
+		}
+		return
+	}
+	const deeper = "This clone is shallow, so git doesn't know where %s left %s. Get the rest with git fetch --unshallow"
+	several := func(all []string, name string) error {
+		l := []string{}
+		for _, c := range all {
+			l = append(l, c[:10])
+		}
+		return fmt.Errorf("%s and %s were merged into each other, so there are several places where they parted: %s. Name one of them with -base", h.Name, name, strings.Join(l, ", "))
 	}
 	if base != "" {
 		c, err := commitOf(dir, base)
 		if err != nil {
-			return b, h, err
+			return b, h, nil, err
 		}
 		b.Name = base
-		if m, ok := meet(base); ok && m != c {
-			b.Name, c = "where "+h.Name+" left "+base, m
+		switch all := meet(c); {
+		case all == nil && shallow:
+			return fail(deeper, h.Name, base)
+		case all == nil:
+			warn = append(warn, fmt.Sprintf("%s and %s have no commit in common. So what only %s has is told as if it had been taken away.", base, h.Name, base))
+		case len(all) > 1:
+			return b, h, nil, several(all, base)
+		case all[0] != c:
+			b.Name, c = "where "+h.Name+" left "+base, all[0]
 		}
 		b.Commit = c
 	} else {
-		var refs []string
-		if s, err := gitOut(dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil && strings.HasPrefix(s, "refs/remotes/") {
-			refs = append(refs, strings.TrimSpace(s))
+		full := func(ref string) string {
+			s, err := gitOut(dir, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", ref)
+			if err != nil || !strings.HasPrefix(s, "refs/") {
+				return ""
+			}
+			return strings.TrimSpace(s)
 		}
-		refs = append(refs, "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master")
 		here, _ := gitOut(dir, "symbolic-ref", "--quiet", "HEAD")
-		nearest := -1
+		here = strings.TrimSpace(here)
+		mine := here
+		if head != "" && h.Commit != at {
+			mine = "refs/heads/" + head
+		}
+		refs := []string{full("refs/remotes/origin/HEAD"), "refs/remotes/origin/main", "refs/remotes/origin/master",
+			full("refs/remotes/upstream/HEAD"), "refs/remotes/upstream/main", "refs/remotes/upstream/master", "refs/heads/main", "refs/heads/master"} // of a fork, origin can be far behind
+		if r := full(strings.TrimPrefix(mine, "refs/heads/") + "@{upstream}"); slices.Contains(mainNames, r[strings.LastIndex(r, "/")+1:]) { // any other can be the copy of the same branch
+			refs = append(refs, r)
+		}
+		nearest, name, cut := -1, "", ""
+		var places []string
 		for i, r := range refs {
-			if slices.Contains(refs[:i], r) || r == strings.TrimSpace(here) && (head == "" || h.Commit == at) || "refs/heads/"+head == r {
+			if r == "" || slices.Contains(refs[:i], r) || r == mine {
 				continue // it is what is compared
 			}
-			c, ok := meet(r)
-			if !ok {
+			c, err := commitOf(dir, r)
+			if err != nil {
 				continue
 			}
-			s, err := gitOut(dir, "rev-list", "--count", c+".."+h.Commit, "--")
+			short := strings.TrimPrefix(strings.TrimPrefix(r, "refs/heads/"), "refs/remotes/")
+			all := meet(c)
+			if all == nil {
+				cut = cmp.Or(cut, short)
+				continue
+			}
+			s, err := gitOut(dir, "rev-list", "--count", h.Commit, "^"+c, "--")
 			if n, no := strconv.Atoi(strings.TrimSpace(s)); err == nil && no == nil && (nearest < 0 || n < nearest) {
-				nearest, b.Commit = n, c
-				b.Name = "where " + h.Name + " left " + strings.TrimPrefix(strings.TrimPrefix(r, "refs/heads/"), "refs/remotes/")
+				nearest, places, name = n, all, short
 			}
 		}
-		if nearest < 0 && h.Tree {
+		switch {
+		case len(places) > 1:
+			return b, h, nil, several(places, name)
+		case nearest >= 0:
+			b.Name, b.Commit = "where "+h.Name+" left "+name, places[0]
+		case cut != "" && shallow:
+			return fail(deeper, h.Name, cut)
+		case h.Tree:
 			b.Name, b.Commit = "HEAD", at
-		} else if nearest < 0 {
-			return b, h, errors.New("there is no main branch to compare with. Name a commit with -base")
+		default:
+			return fail("there is no main branch to compare with. Name a commit with -base")
 		}
 	}
 	if b.Commit == h.Commit && h.Tree {
 		b.Name = "HEAD"
 	} else if b.Commit == h.Commit {
-		return b, h, fmt.Errorf("%s and the base are the same commit, %s, so nothing changed. Name another one with -base or -head", h.Name, b.Commit[:10])
+		return fail("%s and the base are the same commit, %s, so nothing changed. Name another one with -base or -head", h.Name, b.Commit[:10])
+	} else if shallow {
+		warn = append(warn, "This clone is shallow. If a merge is among the commits that it lacks, the head left the main branch later than it looks, and changes by others are told as its own.")
 	}
 	b.Subject = subjectOf(dir, b.Commit)
-	return b, h, nil
+	return b, h, warn, nil
 }
 
 const blobsAtOnce = 64 << 20
@@ -152,10 +208,6 @@ func commitSnapshot(root, commit, with string) (s *snapshot, subs map[string]str
 	out, err := gitOut(top, "ls-tree", "-r", "-z", "-l", "--full-tree", commit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("git can't list the files of %s: %w", commit, err)
-	}
-	type blob struct {
-		mode, hash, name string
-		size             int64
 	}
 	var list []blob
 	var more []entry
@@ -192,19 +244,40 @@ func commitSnapshot(root, commit, with string) (s *snapshot, subs map[string]str
 	if err := s.fill(nil); err != nil {
 		return nil, nil, err
 	}
-	to, err := os.OpenRoot(s.base)
+	if err := s.take(list, commit[:10], commit); err != nil {
+		return nil, nil, err
+	}
+	asked, err := s.asked(with)
 	if err != nil {
 		return nil, nil, err
+	}
+	return s, subs, s.lay(append(more, asked...))
+}
+
+// blob is a file in git's store.
+type blob struct {
+	mode, hash, name string
+	size             int64
+}
+
+// take writes files of git's store into the copy, as they are there. of is what they are from, and commit the one whose time they get.
+func (s *snapshot) take(list []blob, of, commit string) error {
+	if s.stored == nil {
+		s.stored = map[string]string{}
+	}
+	to, err := os.OpenRoot(s.base)
+	if err != nil {
+		return err
 	}
 	defer to.Close()
 	// All of a commit gets its time, so that a test which asks for that of a file only has to run again for another commit.
-	said, err := gitOut(top, "log", "-1", "--no-show-signature", "--format=%ct", commit, "--")
+	said, err := gitOut(s.top, "log", "-1", "--no-show-signature", "--format=%ct", commit, "--")
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	sec, err := strconv.ParseInt(strings.TrimSpace(said), 10, 64)
 	if err != nil {
-		return nil, nil, fmt.Errorf("git doesn't tell the time of %s", commit[:10])
+		return fmt.Errorf("git doesn't tell the time of %s", commit[:10])
 	}
 	made := time.Unix(sec, 0)
 	links := map[string]string{}
@@ -216,27 +289,28 @@ func commitSnapshot(root, commit, with string) (s *snapshot, subs map[string]str
 			size += list[n].size
 			n++
 		}
-		env, err := safeGit(os.Environ(), top, false)
+		env, err := safeGit(os.Environ(), s.top, false)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
-		said, err := feedGit(env, top, strings.NewReader(ask.String()), "cat-file", "--batch")
+		said, err := feedGit(env, s.top, strings.NewReader(ask.String()), "cat-file", "--batch")
 		if err != nil {
-			return nil, nil, fmt.Errorf("git can't read the files of %s: %w", commit[:10], err)
+			return fmt.Errorf("git can't read the files of %s: %w", of, err)
 		}
 		for _, b := range list[:n] {
 			head := fmt.Sprintf("%s blob %d\n", b.hash, b.size)
 			if !strings.HasPrefix(said, head) || int64(len(said)) < int64(len(head))+b.size+1 {
-				return nil, nil, fmt.Errorf("git doesn't have %s in %s here", oneLine(b.name), commit[:10])
+				return fmt.Errorf("git doesn't have %s in %s here", oneLine(b.name), of)
 			}
 			data := said[len(head) : int64(len(head))+b.size]
 			said = said[int64(len(head))+b.size+1:]
 			name := filepath.FromSlash(b.name)
 			if err := to.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-				return nil, nil, err
+				return err
 			}
 			if b.mode == "120000" {
 				links[b.name] = data
+				s.point(b.name, data)
 				continue
 			}
 			mode := os.FileMode(0o600)
@@ -245,24 +319,17 @@ func commitSnapshot(root, commit, with string) (s *snapshot, subs map[string]str
 			}
 			w, err := to.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 			if err != nil {
-				return nil, nil, err
+				return err
 			}
 			_, err = io.WriteString(w, data)
 			if err = errors.Join(err, w.Close(), to.Chtimes(name, made, made)); err != nil {
-				return nil, nil, err
+				return err
 			}
-			s.files[b.name] = hash([]byte(data))
+			s.files[b.name], s.stored[b.name] = hash([]byte(data)), b.hash
 		}
 		list = list[n:]
 	}
-	if err := s.link(to, links); err != nil {
-		return nil, nil, err
-	}
-	asked, err := s.asked(with)
-	if err != nil {
-		return nil, nil, err
-	}
-	return s, subs, s.lay(append(more, asked...))
+	return s.link(to, links)
 }
 
 // link makes the links of a commit, and takes away those that lead out of the copy or nowhere. One can lead through another.
@@ -308,4 +375,196 @@ func strangers(dir, base, head string) (who []string) {
 		}
 	}
 	return who
+}
+
+// contains tells whether a commit is another one or among those before it.
+func contains(dir, commit, before string) bool {
+	s, err := gitOut(dir, "merge-base", commit, before)
+	return err == nil && strings.TrimSpace(s) == before
+}
+
+// treeSnapshot copies the working tree, with the files that a sparse checkout leaves out as git has them: they aren't gone.
+func treeSnapshot(root, with string, own ...string) (*snapshot, error) {
+	s, err := takeSnapshot(root, "", with, own...)
+	if err != nil || !hasGit(s.top) {
+		return s, err
+	}
+	out, err := gitOut(s.top, "ls-files", "-t", "-s", "-z", "--full-name")
+	if err != nil {
+		return nil, fmt.Errorf("git can't list its files: %w", err)
+	}
+	var list []blob
+	var ask strings.Builder
+	for _, l := range strings.Split(out, "\x00") {
+		head, name, ok := strings.Cut(l, "\t")
+		if f := strings.Fields(head); ok && len(f) == 4 && f[0] == "S" && f[1] != "160000" && s.files[name] == "" && s.links[name] == "" && fullHash(f[2]) && filepath.IsLocal(filepath.FromSlash(name)) {
+			list = append(list, blob{mode: f[1], hash: f[2], name: name})
+			ask.WriteString(f[2] + "\n")
+		}
+	}
+	if list == nil {
+		return s, nil
+	}
+	env, err := safeGit(os.Environ(), s.top, false)
+	if err != nil {
+		return nil, err
+	}
+	out, err = feedGit(env, s.top, strings.NewReader(ask.String()), "cat-file", "--batch-check=%(objectsize)")
+	sizes := strings.Fields(out)
+	if err != nil || len(sizes) != len(list) {
+		return nil, errors.New("this is a sparse checkout, and git doesn't have the files here that it leaves out")
+	}
+	total := int64(0)
+	for i := range list {
+		if list[i].size, err = strconv.ParseInt(sizes[i], 10, 64); err != nil {
+			return nil, errors.New("this is a sparse checkout, and git doesn't have the files here that it leaves out")
+		}
+		if total += list[i].size; total > copyLimit {
+			return nil, fmt.Errorf("the files that the sparse checkout leaves out have more than %d MB to copy", copyLimit>>20)
+		}
+	}
+	s.notes = append(s.notes, fmt.Sprintf("this is a sparse checkout. %s that it leaves out are taken as git has them", count(len(list), "file", "files")))
+	at, err := commitOf(s.top, "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	return s, s.take(list, "the index", at)
+}
+
+var largeFile = regexp.MustCompile(`^version https://git-lfs\.github\.com/spec/v1\n(?s:.*)oid sha256:([0-9a-f]{64})\n`)
+var expandedID = regexp.MustCompile(`\$Id: [^$\n]*\$`)
+
+// sameForm gives the files of a commit the form that a checkout gave those of the working tree: the ends of lines, the encoding, $Id$ and large
+// files. Else each of them would look changed. git works out which are the same, and starts no filter that the repository names.
+func sameForm(base, tree *snapshot) (warn []string, err error) {
+	read := func(s *snapshot, name string) []byte {
+		b, _ := os.ReadFile(filepath.Join(s.base, filepath.FromSlash(name)))
+		return b
+	}
+	put := func(s *snapshot, name string, b []byte) error {
+		p := filepath.Join(s.base, filepath.FromSlash(name))
+		i, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		s.files[name] = hash(b)
+		return errors.Join(os.WriteFile(p, b, 0o600), os.Chtimes(p, i.ModTime(), i.ModTime())) // it is there, so its mode stays, and its time has to
+	}
+	if on, err := gitOut(tree.top, "config", "--type=bool", "--get", "core.fileMode"); err == nil && strings.TrimSpace(on) == "false" {
+		for name := range base.files {
+			if i, err := os.Stat(filepath.Join(tree.base, filepath.FromSlash(name))); err == nil && tree.files[name] != "" {
+				if err := os.Chmod(filepath.Join(base.base, filepath.FromSlash(name)), i.Mode().Perm()); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(base.files)) {
+		if base.stored[name] != "" && tree.files[name] != "" && tree.stored[name] == "" && base.files[name] != tree.files[name] && !strings.ContainsAny(name, "\n\"") {
+			names = append(names, name)
+		}
+	}
+	if names == nil {
+		return nil, nil
+	}
+	env, err := safeGit(os.Environ(), tree.top, true)
+	if err != nil {
+		return nil, err
+	}
+	ask := func(in string, args ...string) (string, error) {
+		return feedGit(env, tree.top, strings.NewReader(in), args...)
+	}
+	said, err := ask(strings.Join(names, "\n")+"\n", "hash-object", "--stdin-paths")
+	sums := strings.Fields(said)
+	if err != nil || len(sums) != len(names) {
+		return []string{"git can't tell which files are only written in another way, such as with other ends of lines. So such a file can look changed."}, nil
+	}
+	var left []string
+	for i, name := range names {
+		if sums[i] == base.stored[name] {
+			if err := put(base, name, read(tree, name)); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		left = append(left, name)
+	}
+	if left == nil {
+		return nil, nil
+	}
+	said, err = ask(strings.Join(left, "\x00")+"\x00", "check-attr", "-z", "--stdin", "text", "eol", "crlf", "ident", "working-tree-encoding")
+	if err != nil {
+		return nil, fmt.Errorf("git check-attr: %w", err)
+	}
+	is := map[string]string{} // by name and attribute
+	for f := strings.Split(said, "\x00"); len(f) >= 3; f = f[3:] {
+		is[f[0]+"\x00"+f[1]] = f[2]
+	}
+	auto, _ := gitOut(tree.top, "config", "--get", "core.autocrlf")
+	auto = strings.ToLower(strings.TrimSpace(auto))
+	var large, coded []string
+	for _, name := range left {
+		attr := func(n string) string {
+			if v := is[name+"\x00"+n]; v != "unspecified" {
+				return v
+			}
+			return ""
+		}
+		old, now := read(base, name), read(tree, name)
+		if m := largeFile.FindSubmatch(old); m != nil && len(old) < 2000 && !largeFile.Match(now) {
+			if string(m[1][:32]) == tree.files[name] {
+				err = put(base, name, now)
+			} else {
+				large = append(large, name)
+			}
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if e := attr("working-tree-encoding"); e != "" && e != "unset" {
+			coded = append(coded, name)
+			continue
+		}
+		if attr("ident") == "set" {
+			if x := expandedID.ReplaceAll(now, []byte("$$Id$$")); !bytes.Equal(x, now) {
+				if now = x; put(tree, name, now) != nil {
+					return nil, fmt.Errorf("%s can't be written", oneLine(name))
+				}
+			}
+		}
+		text := attr("text")
+		turns := text != "unset" && (text != "" || attr("eol") != "" || attr("crlf") == "set" || auto != "" && auto != "false")
+		if turns && lineEnds(now) == "crlf" && lineEnds(old) == "lf" {
+			if err := put(base, name, bytes.ReplaceAll(old, []byte("\n"), []byte("\r\n"))); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if large != nil {
+		warn = append(warn, "git keeps "+listed(large)+" somewhere else, as with LFS, and has only where it is. So the tests at the base read that in its place, and what differs can come from it.")
+	}
+	if coded != nil {
+		warn = append(warn, listed(coded)+" changed and has another encoding in the working tree than in git. The base has it as git does, so what differs can come from that.")
+	}
+	return warn, nil
+}
+
+// lineEnds is how the lines of a text end: lf, crlf, or nothing if it has both, neither, or isn't text.
+func lineEnds(b []byte) string {
+	n, r := bytes.Count(b, []byte("\n")), bytes.Count(b, []byte("\r\n"))
+	switch {
+	case n == 0 || bytes.IndexByte(b, 0) >= 0 || r > 0 && r < n:
+		return ""
+	case r == n:
+		return "crlf"
+	}
+	return "lf"
+}
+
+// runs tells whether a file of the copy can be run as a program.
+func (s *snapshot) runs(name string) bool {
+	i, err := os.Stat(filepath.Join(s.base, filepath.FromSlash(name)))
+	return err == nil && i.Mode()&0o100 != 0
 }
