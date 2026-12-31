@@ -8,6 +8,7 @@ import { viewer } from '../src/lib/viewer.svelte';
 import { commit, ended, tag, threw } from '../src/lib/words';
 import { calls } from './calls';
 import { talk } from './chat';
+import { walk } from './path';
 import { places } from './places';
 import { tell } from './review';
 import { listed } from './shelf';
@@ -33,6 +34,7 @@ function print(r: Row) {
 if (arg === 'values') values(JSON.parse(text), say);
 else if (arg === 'calls') calls(say);
 else if (arg === 'shelf') listed(say);
+else if (arg === 'path') walk(say);
 else if (arg === 'chat') await talk(say);
 else if (viewer.review) await tell(viewer.review, say);
 else if (arg === 'places') await places(say);

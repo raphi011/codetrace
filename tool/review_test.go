@@ -568,7 +568,7 @@ func TestSkill(t *testing.T) {
 	if m == nil || len(m[1]) > 1024 || strings.Contains(m[1], ": ") {
 		t.Error("SKILL.md needs a name and a description that YAML can read")
 	}
-	for _, c := range regexp.MustCompile(`codetrace (record|annotate|outline|show|view|review|guide|notes)\b`).FindAllString(usage+reviewUsage, -1) {
+	for _, c := range regexp.MustCompile(`codetrace (record|annotate|outline|show|view|review|guide|notes|path)\b`).FindAllString(usage+reviewUsage, -1) {
 		if !strings.Contains(all, c) {
 			t.Errorf("the skill never says %q", c)
 		}

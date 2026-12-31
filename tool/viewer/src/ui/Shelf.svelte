@@ -70,7 +70,7 @@
             {#each broken as c (c.id)}
               <li class="border-t border-dashed px-3 py-3">
                 <p class="text-[15px] font-medium wrap-anywhere">{c.title}</p>
-                <p class="mt-0.5 text-[13px] leading-normal text-mut wrap-anywhere"><span class="font-mono text-xs">{c.name}</span>: {c.bad}. {c.kind === 'review' ? 'How to go on:' : 'Record it again:'}</p>
+                <p class="mt-0.5 text-[13px] leading-normal text-mut wrap-anywhere"><span class="font-mono text-xs">{c.name}</span>: {c.bad}. {c.kind !== 'trace' ? 'How to go on:' : 'Record it again:'}</p>
                 <code class="mt-1.5 block rounded-md bg-surface px-2.5 py-1.5 font-mono text-xs leading-relaxed wrap-anywhere select-all">{c.do}</code>
               </li>
             {/each}

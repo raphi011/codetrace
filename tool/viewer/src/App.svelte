@@ -2,6 +2,7 @@
   import { chat } from './lib/chat.svelte';
   import { editors } from './lib/editors.svelte';
   import { nav } from './lib/history.svelte';
+  import { path } from './lib/path.svelte';
   import { viewer } from './lib/viewer.svelte';
   import Broken from './ui/Broken.svelte';
   import CallTree from './ui/CallTree.svelte';
@@ -12,6 +13,8 @@
   import Outline from './ui/Outline.svelte';
   import Overview from './ui/Overview.svelte';
   import Palette from './ui/Palette.svelte';
+  import PathBar from './ui/PathBar.svelte';
+  import PathPage from './ui/PathPage.svelte';
   import Pick from './ui/Pick.svelte';
   import Rail from './ui/Rail.svelte';
   import Reader from './ui/Reader.svelte';
@@ -43,9 +46,9 @@
 
 <div class="relative flex h-full overflow-hidden">
 <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-  {#if shelf.list}<Shelf />{:else if viewer.review?.closed}<Overview />{:else}
+  {#if shelf.list}<Shelf />{:else if path.first}<PathPage />{:else if viewer.review?.closed}<Overview />{:else}
   <TopBar />
-  {#if viewer.review}<FindingBar />{/if}
+  {#if viewer.review}<FindingBar />{:else if path.at >= 0}<PathBar />{/if}
   <!-- What fails says so: a page that only stops looks frozen. -->
   <svelte:boundary>{#snippet failed(e, again)}<Broken {e} {again} />{/snippet}
   {#if viewer.M}

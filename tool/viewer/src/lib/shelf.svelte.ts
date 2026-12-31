@@ -4,7 +4,7 @@ import { plain } from './markdown';
 
 /** What the list says of a file, see card in shelf.go. */
 export interface Card {
-  id: string; kind: 'trace' | 'review'; title: string; name: string; project: string; lang: string; date: string;
+  id: string; kind: 'trace' | 'review' | 'path'; title: string; name: string; project: string; lang: string; date: string;
   git: { commit: string; branch?: string; subject: string; dirty?: boolean } | null;
   calls: number; steps: number; findings: Record<string, number> | null; proven: number; changed: number; closed: string; bad: string; do: string;
 }
@@ -14,9 +14,10 @@ const count = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? on
 const RANKS = ['high', 'medium', 'low'];
 
 /** What kind of page it is: one with a story, one to read, or a review. */
-export const kind = (c: Card) => (c.kind === 'review' ? 'Review' : c.steps ? 'Story' : 'Recording');
+export const kind = (c: Card) => (c.kind === 'path' ? 'Path' : c.kind === 'review' ? 'Review' : c.steps ? 'Story' : 'Recording');
 /** How much is in it. */
 export function holds(c: Card): string {
+  if (c.kind === 'path') return count(c.steps, 'stop');
   if (c.kind === 'trace') return c.steps ? `${count(c.steps, 'step')}, ${count(c.calls, 'call')}` : count(c.calls, 'call');
   const f = c.findings ?? {}, all = Object.values(f).reduce((a, b) => a + b, 0), by = RANKS.filter((r) => f[r]).map((r) => `${f[r]} ${r}`).join(', ');
   return `${count(all, 'finding')}${by ? ' (' + by + ')' : ''}, ${c.proven ? (c.proven === all ? '' : c.proven + ' ') + 'proven, says the file' : 'none proven'}`;

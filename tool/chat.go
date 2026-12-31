@@ -103,6 +103,17 @@ func serve(args []string) {
 	if *path != "" {
 		c := s.book(absolute(*path), "")
 		c.dir = *dir
+		if p, err := c.asPath(); err != nil {
+			die("%s", harmlessText(err.Error()))
+		} else if p != nil {
+			s.places = append(s.places, c.path)
+			start = c.id + "/"
+			*path = ""
+		}
+	}
+	if *path != "" {
+		c := s.book(absolute(*path), "")
+		c.dir = *dir
 		if err := c.refresh(); err != nil {
 			die("%s", harmlessText(err.Error()))
 		}
@@ -465,7 +476,9 @@ func (c *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		c.show(w, parts[2])
 	case r.Method == http.MethodGet && len(parts) == 4 && sameKey(parts[1], c.token) && parts[2] != "" && parts[2] != "list" && parts[3] == "":
-		c.show(w, parts[2])
+		if !c.showPath(w, parts[2], r.URL.Query()) {
+			c.show(w, parts[2])
+		}
 	case r.Method == http.MethodPost && len(parts) == 3 && (parts[1] == "ask" || parts[1] == "edit"):
 		if r.Header.Get("Origin") == "" || !sameKey(r.Header.Get("X-Codetrace"), c.token) {
 			http.Error(w, "wrong key", http.StatusForbidden)

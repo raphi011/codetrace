@@ -23,6 +23,7 @@ One recorded fact that a sentence rests on. Notes, stories and findings all use 
 - Give no other keys than those in the table: codetrace refuses what a check wouldn't look at.
 - `show` cuts long values: `-full` has the field you need, and naming that field is shorter for the reader than the whole value.
 - A type that wraps a number or a text shows it in a field: read it with that name, such as `amount.i`.
+- A variable that a library fills through a pointer, such as by `json.Decode(&req)`, has no value at that line. Take the argument of the next call that gets it.
 - An inner function (a closure, a lambda) is a call of its own: its lines and variables are evidence under its ID, which `outline` lists below the call that ran it.
 - Write a value into the text as `{as}`, or `{name}` when there is no `as`: codetrace fills it in. Any other number has to be in the evidence or in the function's source.
 

@@ -1,13 +1,13 @@
 ---
 name: codetrace
-description: Records what one test really did (every call, value, branch and error) and turns it into a page that explains the code, or into a code review whose findings were run and proven. Use when asked how code behaves or works end to end, to trace or explain a test or a request, to write a code story, or to review code with proof. Go, Java, Kotlin, Python and C#, others through adapters.
+description: Records what one test really did (every call, value, branch and error) and turns it into a page that explains the code, or into a code review whose findings were run and proven. Use when asked how code behaves or works end to end, to trace or explain a test or a request, to write a code story, to make an onboarding path through a codebase, or to review code with proof. Go, Java, Kotlin, Python and C#, others through adapters.
 ---
 
 # codetrace
 
 A **recording** is what one test really did. Everything you tell the reader rests on it: you name a value, codetrace checks it against the recording, and rejects what wasn't recorded. The repository stays as it is.
 
-Two jobs start here. To **explain** code, go on below. To **review** code, follow [review.md](review.md): each finding is a claim with a run that proves it.
+Three jobs start here. To **explain** code, go on below. To **introduce** someone to a whole codebase, follow [path.md](path.md): some stories in an order that teaches it. To **review** code, follow [review.md](review.md): each finding is a claim with a run that proves it.
 
 If `codetrace` isn't in PATH, this file is in the codetrace repository at `tool/skill/SKILL.md` (follow the link if it is one): run `go install .` in `tool`. If you can't find the repository, ask the user where it is.
 

@@ -366,6 +366,7 @@ const usage = `codetrace: see what one test really did
 For a whole project:
   codetrace index              which tests reach which code, or -h for all it can do
   codetrace find FUNCTION      the tests that reach a function, best first
+  codetrace path               stories in an order that introduces the project, or -h for all it can do
 
 For an agent that explains the trace:
   codetrace guide              what to do, from start to end
@@ -373,7 +374,7 @@ For an agent that explains the trace:
   codetrace show ID...         one call: lines that ran, values, results
   codetrace annotate FILE      check notes and add the valid ones ("-" reads stdin)
   codetrace notes              list the notes in the trace
-  codetrace guide WHAT         more of the skill: record, evidence, notes, story, review or copy
+  codetrace guide WHAT         more of the skill: record, evidence, notes, story, path, review or copy
 
 To review code, with findings that were run:
   codetrace review             list the findings, or -h for all it can do
@@ -414,6 +415,8 @@ func main() {
 		indexCommand(a)
 	case "find":
 		find(a)
+	case "path":
+		pathCommand(a)
 	case "adapter":
 		adapterCommand(a)
 	case "annotate":

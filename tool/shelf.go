@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -74,7 +75,7 @@ type glanced struct {
 // card is what the list says of a file.
 type card struct {
 	ID       string         `json:"id"`
-	Kind     string         `json:"kind"` // trace or review
+	Kind     string         `json:"kind"` // trace, review or path
 	Title    string         `json:"title"`
 	Name     string         `json:"name"` // where it is
 	Project  string         `json:"project"`
@@ -82,7 +83,7 @@ type card struct {
 	Date     string         `json:"date"`
 	Git      *Git           `json:"git"`
 	Calls    int            `json:"calls"`
-	Steps    int            `json:"steps"`
+	Steps    int            `json:"steps"`    // of a path the stops
 	Findings map[string]int `json:"findings"` // by severity
 	Proven   int            `json:"proven"`   // as the file says
 	Changed  int            `json:"changed"`  // files that aren't as they were recorded, or -1 if nobody looked
@@ -211,7 +212,9 @@ func (s *server) list() shelf {
 		if rel, err := filepath.Rel(s.here, path); err == nil && filepath.IsLocal(rel) {
 			x.Name = filepath.ToSlash(rel)
 		}
-		if x.Bad != "" {
+		if x.Kind == "path" {
+			x.Do = "codetrace guide path"
+		} else if x.Bad != "" {
 			x.Do = x.redo(s.here, x.Name)
 		} else if root, err := readable(c.dir, x.root, s.here, s.home); err != nil {
 			x.Closed = err.Error()
@@ -271,7 +274,10 @@ func (s *server) list() shelf {
 			}
 		}
 	}
-	slices.SortStableFunc(out.Cards, func(a, b card) int { return when[b.ID].Compare(when[a.ID]) })
+	late := func(c card) int { return map[bool]int{false: 1}[c.Kind == "path"] } // a path is where to begin
+	slices.SortStableFunc(out.Cards, func(a, b card) int {
+		return cmp.Or(late(a)-late(b), when[b.ID].Compare(when[a.ID]))
+	})
 	return out
 }
 
@@ -376,8 +382,15 @@ func (s *server) glance(ctx context.Context, b *chat) (c *card, err error) {
 		return nil, err
 	}
 	defer f.Close()
+	r := bufio.NewReaderSize(f, 1<<16)
+	if b, _ := r.Peek(200); isPath(b) {
+		if b, err = io.ReadAll(io.LimitReader(r, maxPath)); err != nil {
+			return nil, err
+		}
+		return pathCard(b), nil
+	}
 	c = &card{}
-	switch err := c.fill(&jsonReader{Reader: bufio.NewReaderSize(f, 1<<16), ctx: ctx}); {
+	switch err := c.fill(&jsonReader{Reader: r, ctx: ctx}); {
 	case errors.Is(err, errLate):
 		return nil, err
 	case errors.Is(err, errOther) || c.Kind == "":

@@ -1426,125 +1426,132 @@ func annotate(args []string) {
 			b, err = os.ReadFile(p)
 		}
 		must(err)
-		var in struct {
-			Summary   *Note `json:"summary"`
-			Functions []struct {
-				Fn   string `json:"fn"`
-				Text string `json:"text"`
-			} `json:"functions"`
-			Notes []Note    `json:"notes"`
-			Hide  *[]string `json:"hide"`
-			Story *[]Step   `json:"story"`
-		}
-		d := json.NewDecoder(strings.NewReader(string(b)))
-		d.DisallowUnknownFields()
-		if err := d.Decode(&in); err != nil {
-			die("%s: %v. The format is in codetrace guide notes", p, err)
-		}
-		reject := func(what string, err error) {
-			bad++
-			fmt.Printf("rejected %s: %v\n", what, err)
-		}
-		if in.Summary != nil {
-			if err := t.checkNote(in.Summary, true); err != nil {
-				reject("summary", err)
-			} else {
-				t.Notes.Summary = in.Summary
-				added++
-			}
-		}
-		for _, f := range in.Functions {
-			var fn *Fn
-			for i := range t.Fns {
-				if t.fname(t.Fns[i]) == f.Fn {
-					fn = &t.Fns[i]
-				}
-			}
-			err := error(nil)
-			switch {
-			case fn == nil:
-				err = fmt.Errorf("no such function, use the names from outline")
-			case len([]rune(f.Text)) > 320 || strings.TrimSpace(f.Text) == "":
-				err = fmt.Errorf("the text must have 1 to 320 characters")
-			default:
-				src := numbers(strings.Join(t.source(*fn), "\n"))
-				for x := range numbers(f.Text) {
-					if !src[x] {
-						err = fmt.Errorf("the number %s isn't in its source. Values from this run belong in a fact", x)
-					}
-				}
-			}
-			if err != nil {
-				reject("functions, "+f.Fn, err)
-				continue
-			}
-			t.Notes.Functions[f.Fn] = strings.TrimSpace(f.Text)
-			added++
-		}
-		if in.Hide != nil {
-			hide, t.Notes.Hide = true, nil
-			for _, h := range *in.Hide {
-				one, known, main := &Trace{Notes: Notes{Hide: []string{h}}}, false, false
-				for _, n := range t.Nodes {
-					if one.hides(t.fname(t.Fns[n.Fn])) {
-						known, main = true, main || n.Main
-					}
-				}
-				if !known {
-					reject("hide, "+h, fmt.Errorf("no such function was called, use the names from outline, or pkg.*"))
-				} else if main {
-					reject("hide, "+h, fmt.Errorf("it is the call the page is about"))
-				} else {
-					t.Notes.Hide = append(t.Notes.Hide, h)
-					added++
-				}
-			}
-		}
-		if in.Story != nil { // whole or not at all: a story with a gap doesn't hold together
-			was := bad
-			for i := range *in.Story {
-				if err := t.checkStep(&(*in.Story)[i]); err != nil {
-					reject(fmt.Sprintf("story[%d], %q", i, (*in.Story)[i].Title), err)
-				}
-			}
-			if bad == was {
-				t.Notes.Story = *in.Story
-				added += len(*in.Story)
-				for i, s := range t.Notes.Story {
-					for _, w := range t.blank(s) {
-						fmt.Printf("warning: story[%d], %q: %s\n", i, s.Title, w)
-					}
-				}
-			} else {
-				fmt.Println("the story wasn't changed, all of its steps must hold")
-			}
-		}
-		for i := range in.Notes {
-			n := in.Notes[i]
-			if err := t.checkNote(&n, false); err != nil {
-				reject(fmt.Sprintf("notes[%d], %s at call %d line %d", i, n.Kind, n.Call, n.Line), err)
-				continue
-			}
-			k := t.Notes.List[:0]
-			for _, o := range t.Notes.List {
-				if o.Call != n.Call || o.Line != n.Line || o.Kind != n.Kind {
-					k = append(k, o)
-				}
-			}
-			t.Notes.List = append(k, n)
-			added++
-		}
+		n, no, h := t.addNotes(p, b)
+		added, bad, hide = added+n, bad+no, hide || h
 	}
-	sort.SliceStable(t.Notes.List, func(a, b int) bool {
-		x, y := t.Notes.List[a], t.Notes.List[b]
-		return x.Call < y.Call || x.Call == y.Call && x.Line < y.Line
-	})
 	t.save(path)
 	t.toCache(hide)
 	fmt.Printf("%d added, %d rejected\n", added, bad)
 	if bad > 0 {
 		os.Exit(1)
 	}
+}
+
+// addNotes takes those notes of a file that hold, and says why not of the others. hide tells whether it says what to hide.
+func (t *Trace) addNotes(p string, b []byte) (added, bad int, hide bool) {
+	var in struct {
+		Summary   *Note `json:"summary"`
+		Functions []struct {
+			Fn   string `json:"fn"`
+			Text string `json:"text"`
+		} `json:"functions"`
+		Notes []Note    `json:"notes"`
+		Hide  *[]string `json:"hide"`
+		Story *[]Step   `json:"story"`
+	}
+	d := json.NewDecoder(strings.NewReader(string(b)))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&in); err != nil {
+		die("%s: %v. The format is in codetrace guide notes", p, err)
+	}
+	reject := func(what string, err error) {
+		bad++
+		fmt.Printf("rejected %s: %v\n", what, err)
+	}
+	if in.Summary != nil {
+		if err := t.checkNote(in.Summary, true); err != nil {
+			reject("summary", err)
+		} else {
+			t.Notes.Summary = in.Summary
+			added++
+		}
+	}
+	for _, f := range in.Functions {
+		var fn *Fn
+		for i := range t.Fns {
+			if t.fname(t.Fns[i]) == f.Fn {
+				fn = &t.Fns[i]
+			}
+		}
+		err := error(nil)
+		switch {
+		case fn == nil:
+			err = fmt.Errorf("no such function, use the names from outline")
+		case len([]rune(f.Text)) > 320 || strings.TrimSpace(f.Text) == "":
+			err = fmt.Errorf("the text must have 1 to 320 characters")
+		default:
+			src := numbers(strings.Join(t.source(*fn), "\n"))
+			for x := range numbers(f.Text) {
+				if !src[x] {
+					err = fmt.Errorf("the number %s isn't in its source. Values from this run belong in a fact", x)
+				}
+			}
+		}
+		if err != nil {
+			reject("functions, "+f.Fn, err)
+			continue
+		}
+		t.Notes.Functions[f.Fn] = strings.TrimSpace(f.Text)
+		added++
+	}
+	if in.Hide != nil {
+		hide, t.Notes.Hide = true, nil
+		for _, h := range *in.Hide {
+			one, known, main := &Trace{Notes: Notes{Hide: []string{h}}}, false, false
+			for _, n := range t.Nodes {
+				if one.hides(t.fname(t.Fns[n.Fn])) {
+					known, main = true, main || n.Main
+				}
+			}
+			if !known {
+				reject("hide, "+h, fmt.Errorf("no such function was called, use the names from outline, or pkg.*"))
+			} else if main {
+				reject("hide, "+h, fmt.Errorf("it is the call the page is about"))
+			} else {
+				t.Notes.Hide = append(t.Notes.Hide, h)
+				added++
+			}
+		}
+	}
+	if in.Story != nil { // whole or not at all: a story with a gap doesn't hold together
+		was := bad
+		for i := range *in.Story {
+			if err := t.checkStep(&(*in.Story)[i]); err != nil {
+				reject(fmt.Sprintf("story[%d], %q", i, (*in.Story)[i].Title), err)
+			}
+		}
+		if bad == was {
+			t.Notes.Story = *in.Story
+			added += len(*in.Story)
+			for i, s := range t.Notes.Story {
+				for _, w := range t.blank(s) {
+					fmt.Printf("warning: story[%d], %q: %s\n", i, s.Title, w)
+				}
+			}
+		} else {
+			fmt.Println("the story wasn't changed, all of its steps must hold")
+		}
+	}
+	for i := range in.Notes {
+		n := in.Notes[i]
+		if err := t.checkNote(&n, false); err != nil {
+			reject(fmt.Sprintf("notes[%d], %s at call %d line %d", i, n.Kind, n.Call, n.Line), err)
+			continue
+		}
+		k := t.Notes.List[:0]
+		for _, o := range t.Notes.List {
+			if o.Call != n.Call || o.Line != n.Line || o.Kind != n.Kind {
+				k = append(k, o)
+			}
+		}
+		t.Notes.List = append(k, n)
+		added++
+	}
+	sort.SliceStable(t.Notes.List, func(a, b int) bool {
+		x, y := t.Notes.List[a], t.Notes.List[b]
+		return x.Call < y.Call || x.Call == y.Call && x.Line < y.Line
+	})
+	return
 }
 
 func fill(n Note) string {

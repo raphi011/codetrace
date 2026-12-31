@@ -46,7 +46,7 @@ To bring it up to date from code, do as `indexRefresh` does: `changing`, `ix.com
 
 ## For the features that build on it
 - **All packages:** `ix.Fns` with `Pkg`, `ix.reach` for unreached code, `ix.packageEdges()`. How many tests reach a function is `len(Hits)` without `Old`, how often it was called `Calls` in `recordingsOf`.
-- **A path to learn the code:** `ix.Tests` with `Ran`, the functions of each test. Tests with few functions come first, and a next one should add few new ones.
+- **A path to learn the code:** `ix.propose(n)` in `path_propose.go` picks the tests, and `pathSays` says how. `loadPath(file)` and its `report()` say of each stop whether it can be read, and of each package how much the stories reach.
 - **A pull request:** refresh the index on the new code, then `ix.line` for each line that was added or changed. For lines that were deleted, ask an index of the old code: it is of another folder, so a worktree of the base has its own.
 - **One function everywhere:** `ix.recordingsOf`, then the nodes of each trace. `ix.pieces` for branches that no test ran at all.
 

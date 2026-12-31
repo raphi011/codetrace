@@ -23,6 +23,7 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 | `review` | findings about the code that were run, see below |
 | `index` | which tests reach which code of the whole project, see below |
 | `find FUNCTION` | the tests that reach a function, best first |
+| `path` | stories in an order that introduces the project to someone new, see below |
 
 `codetrace outline` lists only the focus of a trace that has one; `outline -all` lists every call.
 
@@ -68,8 +69,26 @@ Coverage doesn't tell which function called which. Only recordings do, so `index
 
 The index is in your user cache folder and holds names, source and real values. `index remove` deletes it. [tool/INDEX.md](tool/INDEX.md) describes the file and what other code can ask it.
 
+## A path for someone new
+    codetrace path propose -dir shop -o shop/path.json
+    codetrace path record shop/path.json
+    codetrace path check shop/path.json
+    codetrace path view shop/path.json
+
+A path is some tests in an order, each told as a story. `propose` picks them from the index: first a simple main flow, then always the test that runs the most functions that no stop before ran, and at the end up to two that sound like a failure. It says how it chose, and why each one. What the tests mean it can't know, so change the file as you like, or let an agent do it: `codetrace guide path` tells it how. codetrace itself asks no model.
+
+`record` records the stops that aren't recorded yet or whose code has changed, into the index, and adds the stories if all they say holds. `check` runs nothing. It says which stops have no recording, no story or one that doesn't hold, which are out of date and what changed, and which packages no story reaches. It fails if something has to be done, so a build can run it where the recordings are.
+
+The page has the stops with what each teaches, what to know before it and why it's there. Those are the author's words, and what was recorded stands apart from them. What you have read is kept in your browser: a stop counts once you reach the last step of its story, and you can change that. In a story, `[` and `]` go to the previous and next stop. `codetrace serve` lists the path files that it finds before the recordings.
+
+**The path file can be in the repository**, so that a team shares it. It names tests and has no source and no recording. The stories are in files of their own, which the stops name in `notes`, and can be there, too: they have the words, numbers of lines and the values that the evidence names, so look at those first. Everybody else runs `codetrace index` once for Python, then `path record`, which records the tests on their machine and checks the stories against that. A story about a value that is another one in each run, such as a random ID, is rejected then. The recordings and the pages stay in your cache, as they hold source and real values.
+
+- Whether a stop is out of date goes by the functions that ran, the test itself, and all that is outside of functions, such as types and helpers of the tests. After `index add` nobody knows what the test was, and the page says so. What a test reads from files, other programs or the network isn't looked at.
+- A story that holds can still be out of date in its words: only its values and lines are checked.
+- For languages that `index` can't measure, name the tests yourself. What the path leaves out is then unknown.
+
 ## The skill
-`tool/skill` is a skill for coding agents: recording, notes, stories and reviews. `codetrace guide` prints the same files. To have it in every repository, link it once, for Claude Code with
+`tool/skill` is a skill for coding agents: recording, notes, stories, paths and reviews. `codetrace guide` prints the same files. To have it in every repository, link it once, for Claude Code with
 
     ln -s "$PWD/tool/skill" ~/.claude/skills/codetrace
 
