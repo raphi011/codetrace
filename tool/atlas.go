@@ -648,11 +648,14 @@ func (a *atlas) addPaths(l []*Path, href func(file string) string) {
 		for _, s := range p.Stops {
 			n[p.stop(a.ix, s).State]++
 		}
-		x := atlasPage{Kind: "path", Title: oneLine(cmp.Or(p.Title, "Without a title")), About: oneLine(cut(p.About, 400)), Say: count(len(p.Stops), "stop", "stops"), Old: n[stopStale] > 0, Do: "codetrace path view " + inShell(p.file)}
+		x := atlasPage{Kind: "path", Title: oneLine(cmp.Or(p.Title, "Without a title")), About: oneLine(cut(p.About, 400)), Say: count(len(p.Stops), "stop", "stops"), Old: n[stopStale]+n[stopDoubt] > 0, Do: "codetrace path view " + inShell(p.file)}
 		if n := n[stopStale]; n > 0 {
 			x.Say += fmt.Sprintf(", %d of older code", n)
 		}
-		if no := len(p.Stops) - n[stopReady] - n[stopStale]; no > 0 {
+		if n := n[stopDoubt]; n > 0 {
+			x.Say += fmt.Sprintf(", %d that a later run doesn't bear out", n)
+		}
+		if no := len(p.Stops) - n[stopReady] - n[stopStale] - n[stopDoubt]; no > 0 {
 			x.Say += fmt.Sprintf(", %d without a story to read here", no)
 		}
 		if href != nil {

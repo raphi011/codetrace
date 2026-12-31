@@ -54,10 +54,11 @@ type Stop struct {
 	Why     string `json:"why"`              // why it is here
 }
 
-// The states of a stop. Only the first two have a story that can be read.
+// The states of a stop. Only the first three have a story that can be read.
 const (
 	stopReady  = "ready"
 	stopStale  = "stale"  // the code has changed since
+	stopDoubt  = "doubt"  // it hasn't, but a later run showed something else, see Against
 	stopUntold = "untold" // it's recorded and has no story
 	stopWrong  = "wrong"  // the recording doesn't show what the story says
 	stopNone   = "none"   // not recorded
@@ -114,7 +115,9 @@ type PathPart struct {
 	Why  string `json:"why"`  // what is known of one that nothing reaches
 }
 
-func (s StopReport) told() bool { return s.State == stopReady || s.State == stopStale }
+func (s StopReport) told() bool {
+	return s.State == stopReady || s.State == stopStale || s.State == stopDoubt
+}
 func (s StopReport) good() bool { return s.State == stopReady && !s.behind }
 
 var pathStart = regexp.MustCompile(`^\s*\{\s*"path"\s*:\s*\d`)
@@ -275,6 +278,8 @@ type facts struct {
 	fault string
 	shown []int // functions of the trace
 	err   error
+
+	against *Against
 }
 
 var factsKnown = struct {
@@ -306,7 +311,7 @@ func (ix *Index) facts(i int) (f facts) {
 		f.err = err
 		return f
 	}
-	f.steps = t.Notes.Story
+	f.steps, f.against = t.Notes.Story, t.Against
 	for k := range f.steps { // annotate checked it, but whoever can write the file can change it
 		s := f.steps[k]
 		s.Evidence, s.Show = slices.Clone(s.Evidence), slices.Clone(s.Show)
@@ -510,6 +515,12 @@ func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 	}
 	if r.Age.Old && x.State == stopReady {
 		x.State = stopStale
+	}
+	if x.told() && f.against != nil {
+		if x.State == stopReady && f.against.doubts() {
+			x.State = stopDoubt
+		}
+		x.Say = append([]string{oneLine(f.against.says())}, x.Say...)
 	}
 	for _, s := range r.Age.Says {
 		say(x.State, "%s", s)

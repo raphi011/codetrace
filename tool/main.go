@@ -136,9 +136,10 @@ type Trace struct {
 	Unknown []string            `json:"uncounted,omitempty"` // functions with calls that weren't even counted
 	Objects *Objects            `json:"objects,omitempty"`   // nil if nothing tells them apart
 	Notes   Notes               `json:"notes"`
-	Test    string              `json:"test,omitempty"` // passed or failed, if the adapter tells
-	Why     string              `json:"why,omitempty"`  // what a failed test said
-	Made    *MadeWith           `json:"made,omitempty"` // nil if it's from before that was written down
+	Test    string              `json:"test,omitempty"`    // passed or failed, if the adapter tells
+	Why     string              `json:"why,omitempty"`     // what a failed test said
+	Made    *MadeWith           `json:"made,omitempty"`    // nil if it's from before that was written down
+	Against *Against            `json:"against,omitempty"` // a later run that doesn't bear out its story
 
 	quiet  map[int]int   // how often segments ran in calls that aren't recorded, or -1 where that isn't known
 	odd    []string      // what contradicts itself in it

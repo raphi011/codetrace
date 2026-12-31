@@ -84,9 +84,7 @@ func (p *Path) refit(ix *Index, s Stop, x StopReport, from, out string) error {
 	if err != nil {
 		return err
 	}
-	if now.refuses(b) == "" {
-		return errHolds
-	}
+	holds := now.refuses(b) == ""
 	var old *Trace
 	if from != "" {
 		if old, _, _ = open("path refit", []string{"-t", from}, nil); old.Lang.ID != now.Lang.ID {
@@ -96,8 +94,15 @@ func (p *Path) refit(ix *Index, s Stop, x StopReport, from, out string) error {
 		}
 	} else if old, err = ix.earlier(ix.Recordings[x.recording].Test); err != nil {
 		return err
-	} else if old == nil {
-		return fmt.Errorf("the recording that %s was written for isn't here, so there is nothing to compare with. %s. If you have that recording: -from FILE. Else read the new one with codetrace outline", s.Notes, numbersDiffer)
+	} else if old == nil && !holds {
+		why := ""
+		if now.parallel() {
+			why = numbersDiffer + ". "
+		}
+		return fmt.Errorf("the recording that %s was written for isn't here, so there is nothing to compare with. %sIf you have that recording: -from FILE. Else read the new one with codetrace outline", s.Notes, why)
+	}
+	if holds && (old == nil || old.otherCalls(now, b) == nil) {
+		return errHolds
 	}
 	if out == "" {
 		out = filepath.Join(filepath.Dir(p.file), filepath.FromSlash(strings.TrimSuffix(s.Notes, ".json")+".draft.json"))
@@ -110,7 +115,7 @@ func (p *Path) refit(ix *Index, s Stop, x StopReport, from, out string) error {
 		return fmt.Errorf("%s: %w", s.Notes, err)
 	}
 	fmt.Printf("    from the recording of %s to that of %s\n", old.Date, now.Date)
-	open := in.refit(old, now, func(f string, a ...any) { fmt.Println("    " + oneLine(fmt.Sprintf(f, a...))) })
+	open, unsure := in.refit(old, now, func(f string, a ...any) { fmt.Println("    " + oneLine(fmt.Sprintf(f, a...))) })
 	if b, err = indented(in); err != nil {
 		return err
 	}
@@ -120,6 +125,9 @@ func (p *Path) refit(ix *Index, s Stop, x StopReport, from, out string) error {
 	fmt.Printf("    wrote %s, a draft", out)
 	if open > 0 {
 		fmt.Printf(" in which %s -1, as you have to find %s", count(open, "number is", "numbers are"), map[bool]string{true: "it", false: "them"}[open == 1])
+	}
+	if unsure > 0 {
+		fmt.Printf(". Of %s only you can tell whether it's the one that the story means, see DECIDE", count(unsure, "call", "calls"))
 	}
 	fmt.Printf(". These are proposals: read each step beside the new recording, correct it, and put it in place of %s. Then: codetrace path record %s\n", s.Notes, inShell(p.file))
 	return nil
@@ -202,8 +210,8 @@ func (in *notesDraft) passages() (out []*passage) {
 	return
 }
 
-// refit changes the numbers, and returns how many calls and lines are open.
-func (in *notesDraft) refit(old, now *Trace, say func(string, ...any)) (open int) {
+// refit changes the numbers, and returns how many calls and lines are open, and of how many calls the author has to decide.
+func (in *notesDraft) refit(old, now *Trace, say func(string, ...any)) (open, unsure int) {
 	ps := in.passages()
 	m := newMatcher(old, now)
 	doubt := map[*passage]error{} // what isn't about the old recording
@@ -219,7 +227,28 @@ func (in *notesDraft) refit(old, now *Trace, say func(string, ...any)) (open int
 		}
 	}
 	m.match()
-	told := map[int]string{}
+	all := m.judge()
+	named := map[int][]string{} // where each call is named
+	for _, p := range ps {
+		if doubt[p] == nil {
+			for _, c := range p.calls {
+				if !slices.Contains(named[*c], p.name) {
+					named[*c] = append(named[*c], p.name)
+				}
+			}
+		}
+	}
+	by := map[int][]int{}
+	for _, n := range m.calls {
+		by[all[n].level] = append(by[all[n].level], n)
+	}
+	open, unsure = len(by[levelOpen]), len(by[levelDecide])+len(by[levelLength])
+	say("%s", in.summary(by))
+	for _, l := range []int{levelDecide, levelLength, levelOpen} {
+		for _, n := range by[l] {
+			all[n].say(". It is in "+strings.Join(named[n], ", in "), say)
+		}
+	}
 	for _, p := range ps {
 		say("%s", p.name)
 		if err := doubt[p]; err != nil {
@@ -239,15 +268,15 @@ func (in *notesDraft) refit(old, now *Trace, say func(string, ...any)) (open int
 		for _, c := range p.calls {
 			if n := *c; !seen[n] {
 				seen[n] = true
-				f := m.found[n]
-				if at, ok := told[n]; ok {
-					say("  call %d: as in %s", n, at)
-				} else {
-					told[n] = p.name
-					f.tell(m, n, say)
-				}
-				if f.now < 0 {
-					open++
+				switch t := all[n]; t.level {
+				case levelOpen:
+					say("  call %d is OPEN, see above", n)
+				case levelDecide, levelLength:
+					say("  call %d -> %d, DECIDE: see above", n, m.found[n].now)
+				case levelIDs:
+					say("  %s. Only times or IDs differ", t.head)
+				default:
+					t.say("", say)
 				}
 			}
 		}
@@ -287,6 +316,23 @@ func (in *notesDraft) refit(old, now *Trace, say func(string, ...any)) (open int
 		}
 	}
 	return
+}
+
+// summary says how the proposals divide.
+func (in *notesDraft) summary(by map[int][]int) string {
+	var l []string
+	for _, k := range []struct {
+		level     int
+		one, many string
+	}{{levelDecide, "call is for you to DECIDE", "calls are for you to DECIDE"}, {levelLength, "to DECIDE differs only in the length of bytes that aren't recorded", "to DECIDE differ only in the length of bytes that aren't recorded"}, {levelOpen, "is OPEN", "are OPEN"}, {levelIDs, "differs only in times or IDs", "differ only in times or IDs"}, {levelSame, "is as it was", "are as they were"}} {
+		if n := len(by[k.level]); n > 0 {
+			if l == nil && k.level != levelDecide {
+				k.one, k.many = "call "+k.one, "calls "+k.many
+			}
+			l = append(l, count(n, k.one, k.many))
+		}
+	}
+	return strings.Join(l, ", ")
 }
 
 // at is a line of the function of a call.
@@ -431,8 +477,9 @@ func (s *side) some(l []int) string {
 
 type matcher struct {
 	old, now *side
-	evs      map[int][]Ev // what the notes say of a call
-	calls    []int        // that they name
+	evs      map[int][]Ev    // what the notes say of a call
+	calls    []int           // that they name
+	drawn    map[idPair]bool // see draws
 	found    map[int]*refound
 	used     map[int]int
 	may      map[int][]*choice
@@ -729,61 +776,444 @@ func (m *matcher) because(a int, l []*choice) (why string) {
 	return
 }
 
-// tell says what is proposed for a call, and what isn't as it was.
-func (f *refound) tell(m *matcher, a int, say func(string, ...any)) {
-	was := m.old.some([]int{a})
-	if f.now < 0 {
-		say("  OPEN: call %s: %s", was, f.why)
-		if len(f.many) > 1 {
-			say("    it can be %s", m.now.some(f.many))
-		}
-		return
+// The levels of a proposal, the most urgent first.
+const (
+	levelOpen   = iota // nothing is proposed
+	levelDecide        // it can be another call than the story means
+	levelLength        // it can, too, but all that tells is the length of bytes that the recording doesn't hold
+	levelIDs           // only times or random IDs differ
+	levelSame
+)
+
+// proposed is what there is to say of a proposal.
+type proposed struct {
+	level   int
+	head    string
+	differs []string
+	why     string
+}
+
+// judge compares each call that the notes name with the one that is proposed for it.
+func (m *matcher) judge() map[int]*proposed {
+	m.drawn = m.draws()
+	out := map[int]*proposed{}
+	for _, a := range m.calls {
+		out[a] = m.tell(a)
 	}
-	say("  call %s -> %d: %s", was, f.now, f.why)
-	x, y := m.old.of(a), m.now.of(f.now)
-	var no []string
-	params := m.now.Fns[m.now.Nodes[f.now].Fn].Params
-	for i := range max(len(x.args), len(y.args)) {
-		p, q := "nothing", "nothing"
-		if i < len(x.args) {
-			p = x.args[i]
+	// An ID that was the same in two calls has to be the same in both now, too.
+	votes, from, to, has := map[idPair]int{}, map[string]int{}, map[string]int{}, map[int][]idPair{}
+	for _, a := range m.calls {
+		if out[a].level == levelOpen {
+			continue
 		}
-		if i < len(y.args) {
-			q = y.args[i]
-		}
-		if p != q {
-			name := fmt.Sprintf("argument %d", i+1)
-			if i < len(params) {
-				name = params[i]
+		seen := map[idPair]bool{}
+		x, y := m.old.of(a), m.now.of(m.found[a].now)
+		for _, l := range [][2][]string{{x.args, y.args}, {x.results, y.results}} {
+			for i := range min(len(l[0]), len(l[1])) {
+				ids, ok := sameButIDs(l[0][i], l[1][i], m.drawn)
+				for _, p := range ids {
+					if ok && !seen[p] {
+						seen[p] = true
+						votes[p]++
+						from[p.old]++
+						to[p.now]++
+						has[a] = append(has[a], p)
+					}
+				}
 			}
-			p, q = apartAt(p, q)
-			no = append(no, fmt.Sprintf("%s was %s, is %s", name, p, q))
 		}
 	}
-	if p, q := strings.Join(x.results, ", "), strings.Join(y.results, ", "); p != q {
-		p, q = apartAt(cmp.Or(p, "nothing"), cmp.Or(q, "nothing"))
-		no = append(no, fmt.Sprintf("it gave %s, now %s", p, q))
+	for a, l := range has {
+		for _, p := range l {
+			if t := out[a]; t.level > levelDecide && t.level < levelSame && (votes[p]*2 <= from[p.old] || votes[p]*2 <= to[p.now]) {
+				t.level, t.why = levelDecide, fmt.Sprintf("the ID %s is %s here, and not in the other calls that have it, so this can be another call than the story means", cut(p.old, 40), cut(p.now, 40))
+			}
+		}
+	}
+	return out
+}
+
+// tell says what is proposed for a call, and what isn't as it was.
+func (m *matcher) tell(a int) *proposed {
+	f, was := m.found[a], m.old.some([]int{a})
+	if f.now < 0 {
+		t := &proposed{level: levelOpen, head: fmt.Sprintf("OPEN: call %s: %s", was, f.why)}
+		if len(f.many) > 1 {
+			t.why = "it can be " + m.now.some(f.many)
+		}
+		return t
+	}
+	t := &proposed{level: levelSame, head: fmt.Sprintf("call %s -> %d: %s", was, f.now, f.why)}
+	x, y := m.old.of(a), m.now.of(f.now)
+	no, above, same := m.where(a, f.now)
+	where := no != nil
+	got, gave := gives(m.old.Trace, m.now.Trace, a, f.now, m.telling)
+	args, results := above != nil || got != nil, m.closeAll(x.results, y.results)
+	same = min(same, m.closeArgs(a, f.now))
+	no = append(append(append(no, above...), got...), gave...)
+	var l []string
+	for _, k := range slices.Sorted(maps.Keys(x.ran)) {
+		if y.ran[k] == 0 {
+			l = append(l, "without "+strconv.Quote(cut(k, 60)))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(y.ran)) {
+		if x.ran[k] == 0 {
+			l = append(l, "with "+strconv.Quote(cut(k, 60)))
+		}
 	}
 	if !maps.Equal(x.ran, y.ran) {
-		var l []string
-		for _, k := range slices.Sorted(maps.Keys(x.ran)) {
-			if y.ran[k] == 0 {
-				l = append(l, "without "+strconv.Quote(cut(k, 60)))
-			}
-		}
-		for _, k := range slices.Sorted(maps.Keys(y.ran)) {
-			if x.ran[k] == 0 {
-				l = append(l, "with "+strconv.Quote(cut(k, 60)))
-			}
-		}
 		no = append(no, "not the same lines ran: "+cmp.Or(listed(l), "some of them more or less often"))
 	}
 	if m.old.text(a) != m.now.text(f.now) {
 		no = append(no, "the code of the function has changed")
 	}
-	if no != nil {
-		say("    differs: %s", strings.Join(no, "; "))
+	t.differs = no
+	const other = ", so this can be another call than the story means"
+	switch {
+	case where:
+		t.why = "its caller or its place isn't the same" + other
+	case args && same == apartMore:
+		t.why = "the arguments differ in more than times and IDs" + other
+	case gave != nil && results == apartMore:
+		t.why = "the result differs in more than times and IDs" + other
+	case l != nil:
+		t.why = "not the same lines ran" + other
+	case m.twin(a, f.now):
+		t.why = "another call has the same caller and the same arguments, but for times and IDs, and nothing tells which of them this one was"
+	case args && same == apartLengths || gave != nil && results == apartLengths:
+		t.level = levelLength
+		t.why = "but for times and IDs, only the length of bytes that the recording doesn't hold differs, so nobody knows whether they are others"
+		return t
+	case args || gave != nil:
+		t.level = levelIDs
+		return t
+	default:
+		return t
 	}
+	t.level = levelDecide
+	return t
+}
+
+func (t *proposed) say(where string, say func(string, ...any)) {
+	say("  %s%s", t.head, where)
+	if t.differs != nil {
+		say("    differs: %s", strings.Join(t.differs, "; "))
+	}
+	if t.level == levelDecide || t.level == levelLength {
+		say("    DECIDE: %s. Only you can tell", t.why)
+	} else if t.why != "" {
+		say("    %s", t.why)
+	}
+}
+
+// idForm are values that are others in each run by their form: a time with parts of a second, a UUID, an address, a long number, and
+// a long word, which has to look random, too.
+var idForm = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d\.\d{3,9}(?:Z| ?[+-]\d\d:?\d\d)?|\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b|\b0x[0-9a-fA-F]{6,16}\b|\b\d{9,}\b|\b[0-9A-Za-z]{16,}\b`)
+
+// idPair is an ID of before and what is in its place now.
+type idPair struct{ old, now string }
+
+// likeRandom tells whether an ID can have become another one by chance.
+func (p idPair) likeRandom() bool {
+	n := 0
+	for k := range min(len(p.old), len(p.now)) {
+		if p.old[k] != p.now[k] {
+			n++
+		}
+	}
+	return n >= 4 && looksRandom(p.old) && looksRandom(p.now)
+}
+
+func (p idPair) short() bool { return min(len(p.old), len(p.now)) < 16 }
+
+// draws finds the numbers of 9 digits and more, too short to be IDs by their form, that were shown to be others in each run: one always
+// became the same other one, in three calls or more, and neither is anywhere in the other recording.
+func (m *matcher) draws() map[idPair]bool {
+	calls, from, to := map[idPair]map[int]bool{}, map[string]map[string]bool{}, map[string]map[string]bool{}
+	put := func(in map[string]map[string]bool, k, v string) {
+		if in[k] == nil {
+			in[k] = map[string]bool{}
+		}
+		in[k][v] = true
+	}
+	done := map[int]bool{}
+	for _, a := range m.calls {
+		if m.found[a].now < 0 {
+			continue
+		}
+		x, y := m.old.way(a), m.now.way(m.found[a].now)
+		for k := 1; k <= min(len(x), len(y)); k++ {
+			i, j := x[len(x)-k], y[len(y)-k]
+			if done[i] || m.old.Nodes[i].Fn < 0 {
+				break
+			}
+			done[i] = true
+			p, q := m.old.of(i), m.now.of(j)
+			for _, l := range [][2][]string{{p.args, q.args}, {p.results, q.results}} {
+				for n := range min(len(l[0]), len(l[1])) {
+					v, w := idForm.FindAllString(l[0][n], -1), idForm.FindAllString(l[1][n], -1)
+					if len(v) != len(w) {
+						continue
+					}
+					for n := range v {
+						if d := (idPair{v[n], w[n]}); d.short() && d.likeRandom() && !strings.HasSuffix(d.old, "000") && !strings.HasSuffix(d.now, "000") {
+							if calls[d] == nil {
+								calls[d] = map[int]bool{}
+							}
+							calls[d][i] = true
+							put(from, d.old, d.now)
+							put(to, d.now, d.old)
+						}
+					}
+				}
+			}
+		}
+	}
+	out := map[idPair]bool{}
+	for d, l := range calls {
+		if len(l) >= 3 && len(from[d.old]) == 1 && len(to[d.now]) == 1 && !m.now.holds(d.old) && !m.old.holds(d.now) {
+			out[d] = true
+		}
+	}
+	return out
+}
+
+// holds tells whether a text is in what any call got or gave.
+func (s *side) holds(text string) bool {
+	in := func(v string) bool { return strings.Contains(v, text) }
+	return slices.ContainsFunc(s.Trace.Nodes, func(n Node) bool { return slices.ContainsFunc(n.In, in) || slices.ContainsFunc(n.Out, in) })
+}
+
+// looksRandom is false for a word such as a name with a number at its end.
+func looksRandom(s string) bool {
+	turns, digits := 0, 0
+	for i := range len(s) {
+		is := s[i] >= '0' && s[i] <= '9'
+		if is {
+			digits++
+		}
+		if i > 0 && is != (s[i-1] >= '0' && s[i-1] <= '9') {
+			turns++
+		}
+	}
+	return digits == len(s) || turns >= 4
+}
+
+// sameButIDs tells whether two values are the same but for times and random IDs, and which ID became which. Where it's in doubt it says
+// no: IDs that differ in a few characters only are counted up, as in a test that makes its own, and then another one is another thing.
+// drawn holds the plain numbers that were shown to be others in each run.
+func sameButIDs(a, b string, drawn map[idPair]bool) (ids []idPair, same bool) {
+	x, y := idForm.FindAllStringIndex(a, -1), idForm.FindAllStringIndex(b, -1)
+	if len(x) != len(y) {
+		return nil, a == b
+	}
+	p, q := 0, 0
+	for i := range x {
+		if a[p:x[i][0]] != b[q:y[i][0]] {
+			return nil, false
+		}
+		v, w := a[x[i][0]:x[i][1]], b[y[i][0]:y[i][1]]
+		p, q = x[i][1], y[i][1]
+		time, address := strings.Contains(v, ":"), strings.HasPrefix(v, "0x")
+		if time != strings.Contains(w, ":") || address != strings.HasPrefix(w, "0x") || strings.Count(v, "-") != strings.Count(w, "-") && !time {
+			return nil, false
+		}
+		if time || address {
+			continue
+		}
+		if v != w {
+			if d := (idPair{v, w}); !d.likeRandom() || d.short() && !drawn[d] {
+				return nil, false
+			}
+		}
+		ids = append(ids, idPair{v, w})
+	}
+	return ids, a[p:] == b[q:]
+}
+
+// How much two lists of values differ, the most first.
+const (
+	apartMore    = iota
+	apartLengths // in the length of bytes that the recording doesn't hold, and in times and IDs
+	apartIDs     // in times and random IDs only, or not at all
+)
+
+// lengthOf is what the recorder writes for bytes that it leaves out. Another length can be another content, so it isn't passed over.
+var lengthOf = regexp.MustCompile(`\(\d+ bytes…`)
+
+// telling cuts two values at the difference that says most: past times and IDs, and past lengths, if something else differs, too.
+func (m *matcher) telling(p, q string) (string, string) {
+	how := m.closeAll([]string{p}, []string{q})
+	if how == apartIDs {
+		return apartAt(p, q)
+	}
+	if how == apartMore {
+		if v, w := lengthOf.FindAllString(p, -1), lengthOf.FindAllString(q, -1); len(v) == len(w) && !slices.Equal(v, w) {
+			p, q = lengthOf.ReplaceAllString(p, "(some bytes…"), lengthOf.ReplaceAllString(q, "(some bytes…")
+		}
+	}
+	x, y := idForm.FindAllString(p, -1), idForm.FindAllString(q, -1)
+	if len(x) != len(y) {
+		return apartAt(p, q)
+	}
+	put := func(s string) string {
+		i := -1
+		return idForm.ReplaceAllStringFunc(s, func(v string) string {
+			if i++; x[i] != y[i] {
+				if _, same := sameButIDs(x[i], y[i], m.drawn); same {
+					return "ID"
+				}
+			}
+			return v
+		})
+	}
+	return apartAt(put(p), put(q))
+}
+
+func (m *matcher) closeAll(a, b []string) int {
+	how := apartIDs
+	if len(a) != len(b) {
+		return apartMore
+	}
+	for i, p := range a {
+		q := b[i]
+		if strings.Contains(p, redacted) || strings.Contains(q, redacted) {
+			continue
+		}
+		if _, same := sameButIDs(p, q, m.drawn); same {
+			continue
+		}
+		if _, same := sameButIDs(lengthOf.ReplaceAllString(p, "("), lengthOf.ReplaceAllString(q, "("), m.drawn); !same {
+			return apartMore
+		}
+		how = apartLengths
+	}
+	return how
+}
+
+// closeArgs tells whether what two calls got only differs in times and random IDs.
+func (m *matcher) closeArgs(a, b int) int {
+	return m.closeAll(m.old.of(a).args, m.now.of(b).args)
+}
+
+// where compares what called two calls, and which of the calls of a function there each is, for them and for all that called them.
+// args are the arguments of these that differ, and same tells whether they only do in times and random IDs.
+func (m *matcher) where(a, b int) (no, args []string, same int) {
+	same = apartIDs
+	x, y := m.old.way(a), m.now.way(b)
+	for k := 1; k <= max(len(x), len(y)); k++ { // from the call itself up
+		up := func(s *side, l []int) string {
+			if len(l) <= k {
+				return "nobody that is recorded"
+			}
+			return s.Trace.name(l[len(l)-1-k])
+		}
+		if len(x) < k || len(y) < k {
+			break
+		}
+		i, j := x[len(x)-k], y[len(y)-k]
+		who := ""
+		if k > 1 {
+			who = m.old.Trace.name(i) + ", which it ran in, "
+		}
+		if p, q := up(m.old, x), up(m.now, y); p != q {
+			return append(no, fmt.Sprintf("%swas called by %s, is called by %s", who, p, q)), args, same
+		}
+		by := " that " + up(m.old, x) + " called"
+		if len(x) <= k {
+			by = " that nobody recorded called"
+		}
+		p, q := m.old.nth[i], m.now.nth[j]
+		switch {
+		case p == "" && q == "": // twin looks for others
+		case p == "" || q == "":
+			no = append(no, who+"was one of several"+by+", or is now, and nothing tells their order")
+		case p != q:
+			no = append(no, fmt.Sprintf("%swas the %s%s, is the %s", who, ordinal(p), by, ordinal(q)))
+		}
+		if k > 1 {
+			if got, _ := gives(m.old.Trace, m.now.Trace, i, j, m.telling); got != nil {
+				args, same = append(args, who+"got other arguments: "+strings.Join(got, ", ")), min(same, m.closeArgs(i, j))
+			}
+		}
+	}
+	return
+}
+
+// ordinal is a place in words, such as the 1st of 2.
+func ordinal(nth string) string {
+	n, of, _ := strings.Cut(nth, "/")
+	k, _ := strconv.Atoi(n)
+	end := "th"
+	if k%100 < 11 || k%100 > 13 {
+		end = map[int]string{1: "st", 2: "nd", 3: "rd"}[k%10]
+		if end == "" {
+			end = "th"
+		}
+	}
+	return n + end + " of " + of
+}
+
+// twin tells whether nothing but what a call did sets it apart from another one: its order isn't known, and its arguments
+// are the same but for times and IDs.
+func (m *matcher) twin(a, b int) bool {
+	unknown := slices.ContainsFunc(m.now.way(b), func(i int) bool { return m.now.nth[i] == "" }) || slices.ContainsFunc(m.old.way(a), func(i int) bool { return m.old.nth[i] == "" })
+	return unknown && slices.ContainsFunc(m.may[a], func(c *choice) bool {
+		if c.i == b || m.closeAll(m.now.of(c.i).args, m.now.of(b).args) != apartIDs {
+			return false
+		}
+		x, y := m.now.way(c.i), m.now.way(b)
+		return slices.EqualFunc(x, y, func(i, j int) bool { return m.now.Nodes[i].Fn == m.now.Nodes[j].Fn })
+	})
+}
+
+// callDiffers is what a call got and gave that another one of the same function didn't.
+func callDiffers(old, now *Trace, a, b int) []string {
+	got, gave := gives(old, now, a, b, apartAt)
+	return append(got, gave...)
+}
+
+func gives(old, now *Trace, a, b int, at func(p, q string) (string, string)) (got, gave []string) {
+	x, y := old.Nodes[a], now.Nodes[b]
+	params := now.Fns[y.Fn].Params
+	differs := func(p, q string) bool {
+		return p != q && !strings.Contains(p, redacted) && !strings.Contains(q, redacted)
+	}
+	for i := range max(len(x.In), len(y.In)) {
+		p, q := "nothing", "nothing"
+		if i < len(x.In) {
+			p = tidy(x.In[i])
+		}
+		if i < len(y.In) {
+			q = tidy(y.In[i])
+		}
+		if differs(p, q) {
+			name := fmt.Sprintf("argument %d", i+1)
+			if i < len(params) {
+				name = params[i]
+			}
+			p, q = at(p, q)
+			got = append(got, fmt.Sprintf("%s was %s, is %s", name, p, q))
+		}
+	}
+	came := func(n Node) string {
+		var l []string
+		for _, v := range n.Out {
+			l = append(l, tidy(v))
+		}
+		if n.Threw != "" {
+			l = append(l, "threw "+tidy(n.Threw))
+		} else if n.Panic > 0 {
+			l = append(l, "left at line "+strconv.Itoa(n.Panic)+" by a failure")
+		}
+		return cmp.Or(strings.Join(l, ", "), "nothing")
+	}
+	if p, q := came(x), came(y); differs(p, q) {
+		p, q = at(p, q)
+		gave = append(gave, fmt.Sprintf("it gave %s, now %s", p, q))
+	}
+	return
 }
 
 // apartAt cuts two values so that the first difference can be seen.

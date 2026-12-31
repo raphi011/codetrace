@@ -301,25 +301,25 @@ func indexRecord(args []string) {
 	ix, a, unlock := changing(dir, k.lang, false)
 	defer unlock()
 	must(ix.compare(a))
-	_, err := ix.record(k)
+	_, _, err := ix.record(k)
 	must(err)
 }
 
-// record makes a whole recording and takes it in.
-func (ix *Index) record(k take) (int, error) {
+// record makes a whole recording and takes it in, or keeps the one that is there.
+func (ix *Index) record(k take) (at int, kept bool, err error) {
 	if i := ix.test(ix.testOf(k.run, k.pkg)); i >= 0 && k.title == "" { // not the regexp for it
 		k.title = ix.Tests[i].Name
 	}
 	i, t, kept, err := ix.takeIn(k)
 	if err != nil {
-		return -1, err
+		return -1, false, err
 	}
 	if kept {
-		return i, nil
+		return i, true, nil
 	}
 	p, err := ix.recording(i)
 	if err != nil {
-		return -1, err
+		return -1, false, err
 	}
 	fmt.Printf("%d calls, %s -> %s\n", t.Check.Enters, t.Check.brief(), p)
 	if of := ix.Recordings[i].Of; of != "" {
@@ -327,7 +327,7 @@ func (ix *Index) record(k take) (int, error) {
 	} else if ix.Recordings[i].Test == "" {
 		fmt.Printf("%s doesn't name exactly one test that the index knows, so the recording counts for none\n", oneLine(k.run))
 	}
-	return i, nil
+	return i, false, nil
 }
 
 func indexAdd(args []string) {
@@ -449,7 +449,7 @@ func find(args []string) {
 	k.dir, k.skip, k.said = ix.Dir, ix.Options.Skip, chosen(fl)
 	k.run, k.pkg = ix.runs(at)
 	k.title = test.Name
-	_, err = ix.record(k)
+	_, _, err = ix.record(k)
 	must(err)
 }
 

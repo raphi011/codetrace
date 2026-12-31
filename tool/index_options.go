@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,7 +223,12 @@ func (ix *Index) takeIn(k take) (i int, t *Trace, kept bool, err error) {
 		t, err = ix.trace(was)
 		return was, t, true, err
 	}
+	hides := was >= 0 && k.asRecording().hidesMore(ix.Recordings[was])
+	told := hides && len(ix.facts(was).steps) > 0
 	if t, err = k.trace(); err != nil {
+		if hides {
+			err = fmt.Errorf("%w. The recording of before is still here, and shows what is to be hidden now. codetrace index remove deletes it, with all others", err)
+		}
 		return -1, nil, false, err
 	}
 	t.fromCache()
@@ -237,13 +243,24 @@ func (ix *Index) takeIn(k take) (i int, t *Trace, kept bool, err error) {
 				return -1, nil, false, err
 			}
 		}
-		if no := t.refuses(k.story); no != "" {
-			r := ix.Recordings[was]
-			fmt.Printf("the new recording of %s isn't taken: the story doesn't hold on it (%s), and nothing is known to have changed since %s, so that recording stays with its story", oneLine(test), oneLine(no), r.Date)
-			if r.Age.Says != nil {
-				fmt.Printf(". Of that one, %s", oneLine(strings.Join(r.Age.Says, ", and ")))
+		if a := old.against(t, k.story); a != nil {
+			ix.stays(was, k, test, a)
+			if old.refuses(k.story) != "" { // that was written anew, and this is about the one that stays
+				notes, err := old.Notes.notesFile()
+				if err != nil {
+					return -1, nil, false, err
+				}
+				a = old.against(t, notes)
 			}
-			fmt.Printf(". %s\nTo take the new one: %s\n", numbersDiffer, ix.forced(k, test))
+			if a != nil && ix.Recordings[was].hidesMore(k.asRecording()) { // the reason can have what is redacted there
+				a.Why = "it doesn't show the same"
+			}
+			p, err := ix.recording(was)
+			if err != nil {
+				return -1, nil, false, err
+			}
+			old.Against = a
+			old.save(p)
 			return was, old, true, nil
 		}
 		if own {
@@ -251,7 +268,162 @@ func (ix *Index) takeIn(k take) (i int, t *Trace, kept bool, err error) {
 		}
 	}
 	i, err = ix.keepRecording(t, test, true)
+	if err == nil && told && k.force == "" { // a path says it itself
+		fmt.Println("The story of the recording of before went with it, as that showed what -redact or -skip hides now")
+	}
 	return i, t, false, err
+}
+
+// stays says why a new recording isn't taken, the reason first.
+func (ix *Index) stays(was int, k take, test string, a *Against) {
+	in := ""
+	if k.force != "" { // below its stop
+		in = "    "
+	}
+	r := ix.Recordings[was]
+	why := oneLine(a.Why)
+	if a.Broken {
+		why = "the story doesn't hold on the new recording: " + why
+	} else if why != "" {
+		why = "the story and the new recording: " + why
+	}
+	if a.Failed {
+		first := "the test failed now, and it passed in the recording that is here"
+		if why != "" {
+			first += "\n" + in + why
+		}
+		why = first
+	}
+	fmt.Println(why)
+	fmt.Printf("%sSo the new recording of %s isn't taken, and that of %s stays with its story: nothing is known to have changed since\n", in, oneLine(test), r.Date)
+	if r.Age.Says != nil {
+		fmt.Printf("%sOf that one, %s\n", in, oneLine(strings.Join(r.Age.Says, ", and ")))
+	}
+	if a.Parallel && !a.Failed {
+		fmt.Printf("%s%s\n", in, numbersDiffer)
+	}
+	fmt.Printf("%sTo take the new one: %s\n", in, ix.forced(k, test))
+}
+
+// Against is a later run that a recording with a story was kept against. It stays until a new recording is taken.
+type Against struct {
+	Date     string `json:"date"`
+	Why      string `json:"why,omitempty"`      // what isn't as the story has it
+	Failed   bool   `json:"failed,omitempty"`   // the test did, and it passed before
+	Broken   bool   `json:"broken,omitempty"`   // what the story says doesn't hold there. Else its calls are others, and it doesn't say so
+	Parallel bool   `json:"parallel,omitempty"` // calls ran at the same time, so it can be that they only have other numbers
+}
+
+// doubts tells whether that says more than that the calls can have other numbers.
+func (a *Against) doubts() bool { return a != nil && (a.Failed || a.Broken && !a.Parallel) }
+
+func (a *Against) says() string {
+	s := fmt.Sprintf("a later run, of %s, doesn't bear out the story", a.Date)
+	if a.Failed {
+		s = fmt.Sprintf("the test failed when it ran again on %s, and it passed in this recording", a.Date)
+	}
+	if a.Why != "" && a.Failed {
+		s += ". The story doesn't fit that run either: " + a.Why
+	} else if a.Why != "" {
+		s += ": " + a.Why
+	}
+	if a.Parallel && !a.Failed {
+		s += ". It can be that its calls only have other numbers there, as some ran at the same time"
+	}
+	return s + ". With -new, codetrace path record takes a new recording"
+}
+
+// against is what speaks against taking a new recording for one with these notes, or nil.
+func (t *Trace) against(now *Trace, notes []byte) *Against {
+	a := &Against{Date: now.Date, Failed: t.Test == "passed" && now.Test == "failed", Parallel: t.parallel() || now.parallel()}
+	if a.Why = now.refuses(notes); a.Why != "" {
+		a.Broken = true
+	} else if t.refuses(notes) == "" { // else they were written anew, and not for this one
+		if l := t.otherCalls(now, notes); l != nil {
+			a.Why = "it holds by its numbers, but not for the same calls: " + firstThree(l)
+		}
+	}
+	if a.Why == "" && !a.Failed {
+		return nil
+	}
+	return a
+}
+
+func firstThree(l []string) string {
+	if len(l) > 3 {
+		l = append(slices.Clone(l[:3]), fmt.Sprintf("and %d more", len(l)-3))
+	}
+	return strings.Join(l, "; ")
+}
+
+// parallel tells whether it has calls of more than one goroutine, thread or task.
+func (t *Trace) parallel() bool {
+	return slices.ContainsFunc(t.Nodes, func(n Node) bool { return n.Go || n.Bg || n.G != t.Nodes[0].G })
+}
+
+// otherCalls compares the calls that notes name with those of the same numbers in another recording: the function, what called it, what it
+// got and gave, and whether the lines that the notes name ran. What is redacted in one of them can't be compared.
+func (t *Trace) otherCalls(now *Trace, notes []byte) (out []string) {
+	in := &notesDraft{}
+	if json.Unmarshal(notes, in) != nil {
+		return nil
+	}
+	lines := map[int][]int{}
+	ps := in.passages()
+	for _, p := range ps {
+		for _, l := range p.lines {
+			for i := *l.lines[0]; i <= *l.lines[min(1, len(l.lines)-1)]; i++ { // from and to come first
+				lines[l.call] = append(lines[l.call], i)
+			}
+		}
+	}
+	callers := func(t *Trace, i int) string {
+		var l []string
+		for ; t.Nodes[i].Up >= 0; i = t.Nodes[i].Up {
+			l = append(l, t.name(t.Nodes[i].Up))
+		}
+		if v := t.Nodes[i].Via; v != "" {
+			l = append(l, v)
+		}
+		return cmp.Or(strings.Join(l, ", by "), "nobody that is recorded")
+	}
+	seen := map[int]bool{}
+	for _, p := range ps {
+		for _, c := range p.calls {
+			n := *c
+			if seen[n] || n < 0 || n >= len(t.Nodes) || n >= len(now.Nodes) {
+				continue
+			}
+			seen[n] = true
+			x, y := t.Nodes[n], now.Nodes[n]
+			if a, b := t.name(n), now.name(n); a != b || t.Fns[x.Fn].File != now.Fns[y.Fn].File {
+				out = append(out, fmt.Sprintf("call %d was %s, is %s", n, a, b))
+				continue
+			}
+			no := callDiffers(t, now, n, n)
+			if a, b := callers(t, n), callers(now, n); a != b {
+				no = append(no, fmt.Sprintf("it was called by %s, is called by %s", a, b))
+			}
+			f, g := t.Fns[x.Fn], now.Fns[y.Fn]
+			if f.Line == g.Line && slices.Equal(t.source(f), now.source(g)) {
+				slices.Sort(lines[n])
+				for _, l := range slices.Compact(lines[n]) {
+					if l < f.Line || l > f.End {
+						continue
+					}
+					p, q := t.status(n, l, x.From, x.To+1), now.status(n, l, y.From, y.To+1)
+					if ran := map[string]string{"yes": "ran", "no": "didn't run"}; p != q && ran[p] != "" && ran[q] != "" {
+						no = append(no, fmt.Sprintf("line %d %s, now it %s", l, ran[p], ran[q]))
+						break
+					}
+				}
+			}
+			if no != nil {
+				out = append(out, fmt.Sprintf("call %d, %s: %s", n, t.name(n), strings.Join(no, ", ")))
+			}
+		}
+	}
+	return out
 }
 
 const numbersDiffer = "A test with goroutines, threads or tasks that run at the same time numbers its calls differently in each recording"
@@ -270,7 +442,7 @@ func (ix *Index) keeps(k take, test string) (int, bool) {
 // settled tells whether a recording is known to be what a new one would be made for.
 func (ix *Index) settled(i int, k take) bool {
 	r := ix.Recordings[i]
-	return r.Age.Says == nil && !r.Unsaid && r.Skip == k.skip && !r.hidesMore(k.asRecording())
+	return r.Age.Says == nil && ix.facts(i).against == nil && !r.Unsaid && r.Skip == k.skip && !r.hidesMore(k.asRecording())
 }
 
 func (k take) asRecording() Recording { return Recording{Skip: k.skip, Redact: k.hides} }
@@ -302,10 +474,7 @@ func (t *Trace) refuses(notes []byte) string {
 			no = append(no, s)
 		}
 	})
-	if len(no) > 3 {
-		no = append(no[:3], fmt.Sprintf("and %d more", len(no)-3))
-	}
-	return strings.Join(no, "; ")
+	return firstThree(no)
 }
 
 var errLessHidden = errors.New("the index has a recording of this test with redacted values, and this one doesn't have the same redacted. Record the test with codetrace index record, which redacts them again")
