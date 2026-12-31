@@ -1,3 +1,6 @@
+// This makes it Go 1.21 also in a module whose go.mod says less, which has no min, max and clear.
+//go:build go1.21
+
 // Package zztrace is linked into the traced binary only.
 package zztrace
 
