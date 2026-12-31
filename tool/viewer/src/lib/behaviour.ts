@@ -16,7 +16,7 @@ export interface Observed {
   ways: Way[]; odd: Odd[]; oddMore?: number; errors: { end: End; text: string; calls: number; at: At }[]; errorsMore?: number;
 }
 export interface Contact { name: string; key?: string; file?: string; line?: number; via?: string; go?: boolean; counted?: number; calls: number; old?: boolean; at: At }
-export interface Witness { title: string; test?: string; date: string; result?: string; differs?: number; checked: boolean; changed?: string[]; moved?: boolean; unsure?: boolean; old?: boolean; file: string; href?: string; mark?: string }
+export interface Witness { title: string; test?: string; date: string; result?: string; differs?: number; checked: boolean; age: { old?: boolean; says?: string[] }; old?: boolean; file: string; href?: string; mark?: string }
 export type State = 'seen' | 'reached' | 'start' | 'unreached' | 'no code' | 'unknown';
 export interface Line { n: number; text: string; is: State }
 export interface Behaviour {
@@ -25,7 +25,7 @@ export interface Behaviour {
   recordings: Witness[] | null; missing: { test: string; why?: string; do: string }[] | null; maybe?: string[]; notes?: string[];
 }
 export interface Listed { name: string; key: string; file: string; line: number; state: State; tests: number; calls: number; counted: number; old: number }
-export interface Page { fn?: Behaviour; fns?: Listed[]; lang?: Lang; project?: string; note?: string; served?: boolean }
+export interface Page { fn?: Behaviour; fns?: Listed[]; lang?: Lang; project?: string; note?: string; served?: boolean; /** The address of its map. */ map?: string }
 
 /** Names and values come from code and recordings that anyone can have written. */
 function calm<T>(x: T): T {
@@ -103,7 +103,7 @@ export function unseen(b: Behaviour): Place[] {
   return out;
 }
 export function says(r: Witness): string {
-  return [r.date, r.result === 'failed' ? 'the test failed' : '', r.differs ? `differs from the coverage in ${count(r.differs, 'place')}` : r.checked ? '' : 'not checked against a coverage', r.changed?.length ? 'changed since: ' + r.changed.slice(0, 5).join(', ') + (r.changed.length > 5 ? ` and ${r.changed.length - 5} more` : '') : '', r.moved ? 'the test has changed since' : '', r.unsure ? 'whether the test or code outside of functions has changed since isn’t known' : ''].filter(Boolean).join(', ');
+  return [r.date, r.result === 'failed' ? 'the test failed' : '', r.differs ? `differs from the coverage in ${count(r.differs, 'place')}` : r.checked ? '' : 'not checked against a coverage', ...(r.age.says ?? [])].filter(Boolean).join(', ');
 }
 /** Those with every word of the text. */
 export function matching(l: Listed[], text: string): Listed[] {

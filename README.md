@@ -23,6 +23,7 @@ In your own module, leave out `-dir`. Add `trace.json` and `trace.html` to `.git
 | `guide` | the skill for agents, `guide notes` one part of it |
 | `review` | findings about the code that were run, see below |
 | `index` | which tests reach which code of the whole project, see below |
+| `atlas` | one map of the whole project, see below |
 | `find FUNCTION` | the tests that reach a function, best first |
 | `path` | stories in an order that introduces the project to someone new, see below |
 | `behaviour FUNCTION` | what a function was given and what came of it, in all recordings of the index, see below |
@@ -75,7 +76,7 @@ The index is in your user cache folder and holds names, source and real values. 
     codetrace behaviour Store.Reserve -dir shop
     codetrace behaviour Store.Reserve -dir shop -view
 
-`behaviour` goes through all recordings of the index and shows what the function was given and what it returned, how it failed, who called it and what it called. `-view` writes that as a page, on which each example leads to its call in its recording. `serve` has the same page for each function of an indexed project, linked at the top of its list. `behaviour NAME -t trace.json` looks at one recording, without an index.
+`behaviour` goes through all recordings of the index and shows what the function was given and what it returned, how it failed, who called it and what it called. `-view` writes that as a page, on which each example leads to its call in its recording. `serve` has the same page for each function of an indexed project, and the project's map leads there. `behaviour NAME -t trace.json` looks at one recording, without an index.
 
 It is what was seen, not a specification, so it says in how many calls, recordings and tests, and which tests reach the function without a recording, with the command that makes one.
 
@@ -84,6 +85,26 @@ It is what was seen, not a specification, so it says in how many calls, recordin
 - Recordings from before a change are kept apart, also when only something that the function called has changed, or a type, a variable or a library. If only the test has changed, its calls stay, and the test is listed as one to record again.
 - **Never ran** are lines that no test runs, by the index, which is only said when all tests are known and up to date. For others it says "unknown" and why.
 - Calls over the limit of a recording are counted. What they did, nobody has seen.
+
+## The map of a project
+    codetrace atlas -dir shop -record 5
+    codetrace atlas -dir shop -text
+    codetrace atlas -dir shop orders Service.Place
+
+It is made from the index, runs no test without `-record`, and opens a page that says what is here and where to start:
+
+- **Map:** the packages and which call each other, callers above. Many packages are put together by their folder. A click on a package narrows to it, down to its files and functions. A line leads to its calls.
+- **Where to start:** the paths that were made for the project, functions named `main`, and the main flows: the calls from outside that ran the most different functions, with what they called in other packages.
+- **Hot spots:** the functions that the most tests reach, that the most others call, or that were called most. The page says what it counts.
+- **What no test reaches,** and apart from it what isn't known, by the reason.
+
+A function shows its tests, its callers, whom it calls, its recordings and its source, and leads to what it was given and what came of it. With `-text`, or the name of a package or function, all of this is printed.
+
+Only recordings show who calls whom, so the page says how many functions they have. Where there is no line, no recording has a call, which doesn't prove that there is none. Each line names the recording and the call that show it. A call that was seen before one of the two functions changed is marked, and isn't counted. A recording says what has changed since, or that nobody can tell. Paths, the page of a function and `index status` go by the same rule. The code of tests isn't on the map.
+
+`-record 5` first records up to five tests into the index: each time the one that passed and reaches the most functions of which no recording has a call yet. For a language whose tests `index` can't measure there is nothing to choose by, so record those that you know with `index record`.
+
+In `codetrace serve` the map is the home of the project: the start page has one entry for each project with an index, and all else that is known of it is reached from its map. It is made anew each time you open it, and a call opens in its recording. The page of `codetrace atlas` is a file, so there it shows the commands instead: for a call, a path and the page of a function. The file is beside the index in your user cache folder, or where `-o` says. It holds source and names, so keep it out of the repository, as `trace.html`.
 
 ## A path for someone new
     codetrace path propose -dir shop -o shop/path.json
@@ -95,7 +116,7 @@ A path is some tests in an order, each told as a story. `propose` picks them fro
 
 `record` records the stops that aren't recorded yet or whose code has changed, into the index, and adds the stories if all they say holds. `check` runs nothing. It says which stops have no recording, no story or one that doesn't hold, which are out of date and what changed, and which packages no story reaches. It fails if something has to be done, so a build can run it where the recordings are.
 
-The page has the stops with what each teaches, what to know before it and why it's there. Those are the author's words, and what was recorded stands apart from them. What you have read is kept in your browser: a stop counts once you reach the last step of its story, and you can change that. In a story, `[` and `]` go to the previous and next stop. `codetrace serve` lists the path files that it finds before the recordings.
+The page has the stops with what each teaches, what to know before it and why it's there. Those are the author's words, and what was recorded stands apart from them. What you have read is kept in your browser: a stop counts once you reach the last step of its story, and you can change that. In a story, `[` and `]` go to the previous and next stop. `codetrace serve` lists the path files that it finds at their project, and before the recordings if that has no index.
 
 **The path file can be in the repository**, so that a team shares it. It names tests and has no source and no recording. The stories are in files of their own, which the stops name in `notes`, and can be there, too: they have the words, numbers of lines and the values that the evidence names, so look at those first. Everybody else runs `codetrace index` once for Python, then `path record`, which records the tests on their machine and checks the stories against that. A story about a value that is another one in each run, such as a random ID, is rejected then. The recordings and the pages stay in your cache, as they hold source and real values.
 

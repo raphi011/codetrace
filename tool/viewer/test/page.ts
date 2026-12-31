@@ -1,4 +1,4 @@
-// Runs the viewer's logic on a trace and prints what the page says: node page.mjs trace.json [grow | places | objects | chat | values | calls | ID of a call to go to]
+// Runs the viewer's logic on a trace and prints what the page says: node page.mjs trace.json [atlas | grow | places | objects | chat | values | calls | ID of a call to go to]
 import { arg, text } from './setup';
 import { edge, grow, joined, snippets, type Span } from '../src/lib/around';
 import type { Row } from '../src/lib/rows';
@@ -8,6 +8,7 @@ import { viewer } from '../src/lib/viewer.svelte';
 import { commit, ended, tag, threw } from '../src/lib/words';
 import { mark } from '../src/lib/address';
 import { observed } from './behaviour';
+import { mapped } from './atlas';
 import { calls } from './calls';
 import { talk } from './chat';
 import { objects } from './objects';
@@ -36,6 +37,7 @@ function print(r: Row) {
 
 if (arg === 'values') values(JSON.parse(text), say);
 else if (arg === 'calls') calls(say);
+else if (arg === 'atlas') mapped(say);
 else if (arg === 'shelf') listed(say);
 else if (arg === 'path') walk(say);
 else if (arg === 'behaviour') observed(say);

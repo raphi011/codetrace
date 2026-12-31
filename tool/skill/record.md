@@ -26,6 +26,13 @@ The test runs twice, once untouched under the language's coverage tool and once 
 - `codetrace behaviour Service.Create` shows what a function was given and what came of it over all recordings of the index, one example for each way through it, and `behaviour NAME -t trace.json` the same for one. It is what was seen: write "in the 12 recorded calls", never "always". `R1#4` is call 4 of the first recording that it lists.
 - For other languages `index` refuses. `index record` works, and all else stays unknown.
 
+## A map of the project
+`codetrace atlas -text` prints what the index knows of the whole project: packages with whom they call, main flows, what the most tests reach, what none reaches and what isn't known. `codetrace atlas orders Service.Place` tells more of a package or function, each call with the recording and the number that `show` takes. `codetrace atlas -no-open` only writes the page for the user, who can also open it in `codetrace serve`.
+
+- Read its first lines before you use the rest: they say how many functions have a recorded call. With few, tell the user, and offer `codetrace atlas -record 5`. It records the tests that add the most, with real values, so ask first.
+- `before a change` isn't true of the code as it is now. Record that test again.
+- A flow is what one call did in one recording. Two calls of two recordings don't make a longer one.
+
 ## How far to trust it
 - `0 mismatches`: the recording has all that the coverage tool saw.
 - Mismatches are grouped by what is known of their cause, `codetrace outline -mismatches` lists all. Record once more: what only a first run does, such as setup, is gone then. Goroutines and threads can do more in one run than in the other. For a function that is still named, find out why before you explain it, and tell the reader how many are left.

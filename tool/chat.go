@@ -475,6 +475,8 @@ func (c *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.show(w, parts[2])
+	case r.Method == http.MethodGet && len(parts) > 3 && sameKey(parts[1], c.token) && strings.HasPrefix(parts[2], mapPrefix):
+		c.showMap(w, r, parts[2][len(mapPrefix):], parts[3:])
 	case r.Method == http.MethodGet && len(parts) == 4 && sameKey(parts[1], c.token) && parts[2] != "" && parts[2] != "list" && parts[3] == "":
 		if !c.showPath(w, parts[2], r.URL.Query()) {
 			c.show(w, parts[2])

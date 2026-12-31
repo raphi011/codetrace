@@ -6,9 +6,11 @@ import { plain } from './markdown';
 export interface Card {
   id: string; kind: 'trace' | 'review' | 'path'; title: string; name: string; project: string; lang: string; date: string;
   git: { commit: string; branch?: string; subject: string; dirty?: boolean } | null;
-  calls: number; steps: number; findings: Record<string, number> | null; proven: number; changed: number; closed: string; bad: string; do: string;
+  calls: number; steps: number; findings: Record<string, number> | null; proven: number; changed: number; closed: string; bad: string; do: string; /** The project whose map leads to it. */ in?: string;
 }
-export interface List { cards: Card[]; cut: boolean; places: string[] }
+/** A project with an index, whose map leads to all else that is known of it. See atlas_serve.go. */
+export interface Project { id: string; name: string; dir: string; date: string; recordings: number }
+export interface List { projects?: Project[]; cards: Card[]; cut: boolean; places: string[] }
 
 const count = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const RANKS = ['high', 'medium', 'low'];
@@ -28,16 +30,16 @@ export function matching(cards: Card[], text: string): Card[] {
   return cards.filter((c) => { const hay = [c.title, c.name, c.project, c.lang, c.date, kind(c), c.git?.commit, c.git?.branch, c.git?.subject].join(' ').toLowerCase(); return words.every((w) => hay.includes(w)); });
 }
 /** Titles come from files that anyone can have written. */
-const tidy = (l: List): List => ({ ...l, cards: l.cards.map((c) => ({ ...c, title: plain(c.title) || 'Without a title', name: plain(c.name), project: plain(c.project), do: plain(c.do), closed: plain(c.closed), bad: plain(c.bad), git: c.git && { ...c.git, branch: plain(c.git.branch || ''), subject: plain(c.git.subject) } })) });
+const tidy = (l: List): List => ({ ...l, projects: (l.projects ?? []).map((p) => ({ ...p, name: plain(p.name), dir: plain(p.dir) })), cards: l.cards.map((c) => ({ ...c, title: plain(c.title) || 'Without a title', name: plain(c.name), project: plain(c.project), do: plain(c.do), closed: plain(c.closed), bad: plain(c.bad), git: c.git && { ...c.git, branch: plain(c.git.branch || ''), subject: plain(c.git.subject) } })) });
 
 class Shelf {
-  private data = (() => { try { return JSON.parse(document.getElementById('shelf')?.textContent || 'null') as { id?: string; why?: string; note?: string; list?: List; projects?: { id: string; name: string }[] | null } | null; } catch { return null; } })();
+  private data = (() => { try { return JSON.parse(document.getElementById('shelf')?.textContent || 'null') as { id?: string; why?: string; note?: string; list?: List; project?: string } | null; } catch { return null; } })();
   /** Whether there is a list to go to. */
   readonly on = !!this.data;
   /** The list, if this is its page, and why it's shown instead of what was asked for. */
   readonly list = this.data?.list ? tidy(this.data.list) : null; readonly note = plain(this.data?.note || '');
-  /** Projects with an index, whose functions have pages. */
-  readonly projects = (this.data?.projects || []).map((p) => ({ ...p, name: plain(p.name) }));
+  /** The project that a map is of. */
+  readonly project = this.data?.project || '';
   /** Why this recording has no chat and no editors. */
   readonly why = plain(this.data?.why || '');
   /** The other recordings that can be opened, once they were asked for. */

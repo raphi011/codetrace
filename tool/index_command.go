@@ -196,7 +196,7 @@ func (ix *Index) summary() {
 	}
 	lost := 0
 	for _, r := range ix.Recordings {
-		if r.Changed != nil {
+		if r.Age.Old {
 			lost++
 		}
 	}
@@ -231,8 +231,8 @@ func indexStatus(args []string) {
 	for i, r := range ix.Recordings {
 		p, _ := ix.recording(i)
 		s := ""
-		if r.Changed != nil {
-			s = ", changed since: " + strings.Join(few(r.Changed), ", ")
+		for _, x := range r.Age.Says {
+			s += ", " + x
 		}
 		fmt.Println(" ", oneLine(fmt.Sprintf("%s, %s, %d calls%s: %s", r.Title, r.Date, r.Calls, s, p)))
 	}
@@ -261,6 +261,9 @@ func indexRecord(args []string) {
 
 // record makes a whole recording and takes it in.
 func (ix *Index) record(k take) int {
+	if i := ix.test(ix.testOf(k.run, k.pkg)); i >= 0 && k.title == "" { // not the regexp for it
+		k.title = ix.Tests[i].Name
+	}
 	t := capture(k)
 	t.fromCache()
 	i, err := ix.keepRecording(t, ix.testOf(k.run, k.pkg), true)

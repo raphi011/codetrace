@@ -10,7 +10,7 @@ export interface Stop {
 }
 /** A package: `told` functions are shown in a story, `ran` ones only ran. */
 export interface Part { pkg: string; fns: number; told: number; ran: number; why: string }
-interface Data { id: string; title: string; about: string; project: string; stops: Stop[]; parts: Part[] | null; notes: string[] | null; do: string; at: number; home: string }
+interface Data { id: string; title: string; about: string; project: string; stops: Stop[]; parts: Part[] | null; notes: string[] | null; do: string; at: number; home: string; /** The map of the project, if codetrace serve has one. */ map?: string }
 /** What was read, and when that changed last. */
 interface Progress { when: number; done: string[] }
 

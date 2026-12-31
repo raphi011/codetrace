@@ -230,7 +230,7 @@ func pathRecord(args []string) {
 				fmt.Printf("    its story is now in %s, too. That has values of the recording: look at them before you commit it\n", s.Notes)
 			}
 		}
-		if all || was == nil || ix.since(x.recording) != "" {
+		if all || was == nil || ix.Recordings[x.recording].Age.Old {
 			k.dir, k.pkg, k.run, k.skip, k.redact, k.title = dir, s.Pkg, s.Run, s.Skip, s.Redact, x.Title
 			fmt.Print("    ")
 			x.recording = ix.record(k)
@@ -315,11 +315,12 @@ type pathPage struct {
 	*PathReport
 	At   int    `json:"at"`   // the stop, or -1
 	Home string `json:"home"` // the first page
+	Map  string `json:"map"`  // of the project, or empty
 }
 
 // first is the page with all stops. In serve it has an id, and the list of recordings to go to.
-func (r *PathReport) first(id string) (string, error) {
-	page, ok := put(viewer, "path", pathPage{r, -1, ""})
+func (r *PathReport) first(id, toMap string) (string, error) {
+	page, ok := put(viewer, "path", pathPage{r, -1, "", toMap})
 	if ok && id != "" {
 		page, ok = put(page, "shelf", map[string]any{"id": id})
 	}
@@ -333,7 +334,7 @@ func (r *PathReport) first(id string) (string, error) {
 func (r *PathReport) around(page string, at int, home string) (string, error) {
 	c := *r
 	c.Parts, c.Notes, c.Faults = nil, nil, nil
-	page, ok := put(page, "path", pathPage{&c, at, home})
+	page, ok := put(page, "path", pathPage{&c, at, home, ""})
 	if !ok {
 		return "", errors.New("the built-in viewer is damaged")
 	}
@@ -375,7 +376,7 @@ func pathView(args []string) {
 		must(err)
 		must(os.WriteFile(file, []byte(page), 0o600))
 	}
-	page, err := r.first("")
+	page, err := r.first("", "")
 	must(err)
 	file := filepath.Join(out, "index.html")
 	must(os.WriteFile(file, []byte(page), 0o600))
@@ -435,7 +436,11 @@ func (s *server) showPath(w http.ResponseWriter, what string, q url.Values) bool
 	}
 	page := ""
 	if at < 0 {
-		page, err = r.first(id)
+		toMap, all := "", s.projects()
+		if i := slices.IndexFunc(all, func(x indexedProject) bool { return x.Dir == r.dir }); i >= 0 {
+			toMap = "../" + mapPrefix + all[i].ID + "/"
+		}
+		page, err = r.first(id, toMap)
 	} else if at == 0 { // it was recorded again since, or left the path
 		return fail(errors.New("this story isn't in it any more. Open the path again"))
 	} else {

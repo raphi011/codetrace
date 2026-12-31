@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -279,6 +280,26 @@ read 2 of 2, next none
 	if _, page = get(href[1]); !strings.Contains(page, `id="path">null`) {
 		t.Error("a recording that was opened on its own is in a path")
 	}
+	// The project is one entry of the start page. From its map there is a way to the path and to each function, and from there one back.
+	if len(l.Projects) != 1 || l.Cards[0].In != l.Projects[0].ID {
+		t.Fatalf("the path isn't at its project: %+v", l)
+	}
+	at := mapPrefix + l.Projects[0].ID + "/"
+	if _, page := get(id + "/"); !strings.Contains(page, `"map":"../`+at+`"`) {
+		t.Error("the path has no way to the map")
+	}
+	if code, page := get(at); code != 200 || !strings.Contains(page, `"project":"`+l.Projects[0].ID+`"`) {
+		t.Error("the map:", code)
+	}
+	if code, page := get("behaviour/" + l.Projects[0].ID + "/?fn=" + url.QueryEscape("fare/a.go|Quote")); code != 200 || !strings.Contains(page, `"map":"../../`+at+`"`) {
+		t.Error("the function has no way to the map:", code)
+	}
+	a := must1(openIndex(dir)).atlas("")
+	a.addPaths(pathsOf(dir), nil)
+	if len(a.Pages) != 1 || a.Pages[0].Title != "The office" || a.Pages[0].Say != "2 stops" || a.Pages[0].Href != "" || a.Pages[0].Do != "codetrace path view "+file || !slices.ContainsFunc(a.Fns, func(f atlasFn) bool { return f.Key == "fare/a.go|Quote" }) {
+		t.Errorf("%+v", a.Pages)
+	}
+	has(t, printed(t, a.print), "  The office (2 stops): codetrace path view ")
 	if code, page = get(id + "/?" + url.Values{"path": {id}}.Encode()); code != 404 || !strings.Contains(page, "isn't in it any more") {
 		t.Error(code)
 	}

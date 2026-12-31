@@ -130,16 +130,7 @@ func (r Witness) says() string {
 	} else if !r.Checked {
 		s = append(s, "not checked against a coverage")
 	}
-	if len(r.Changed) > 0 {
-		s = append(s, "changed since: "+oneLine(listed(r.Changed)))
-	}
-	if r.Moved {
-		s = append(s, "the test has changed since")
-	}
-	if r.Unsure {
-		s = append(s, "whether the test or code outside of functions has changed since isn't known")
-	}
-	return strings.Join(s, ", ")
+	return strings.Join(append(s, r.Age.Says...), ", ")
 }
 
 // often is how much was seen.

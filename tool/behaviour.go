@@ -193,19 +193,17 @@ type Contact struct {
 
 // Witness is a recording with calls of the function.
 type Witness struct {
-	Title   string   `json:"title"`
-	Test    string   `json:"test,omitempty"`
-	Date    string   `json:"date"`
-	Result  string   `json:"result,omitempty"`
-	Differs int      `json:"differs,omitempty"`
-	Checked bool     `json:"checked"`
-	Changed []string `json:"changed,omitempty"` // files that changed since
-	Moved   bool     `json:"moved,omitempty"`   // the test has, so it can give the function something else now
-	Unsure  bool     `json:"unsure,omitempty"`  // nobody can tell whether the test has, or code outside of functions
-	Old     bool     `json:"old,omitempty"`     // the function or what it depends on has
-	File    string   `json:"file"`
-	Href    string   `json:"href,omitempty"` // its page
-	Mark    string   `json:"mark,omitempty"` // see pageMark
+	Title   string `json:"title"`
+	Test    string `json:"test,omitempty"`
+	Date    string `json:"date"`
+	Result  string `json:"result,omitempty"`
+	Differs int    `json:"differs,omitempty"`
+	Checked bool   `json:"checked"`
+	Age     Age    `json:"age"`           // what has changed since
+	Old     bool   `json:"old,omitempty"` // the function or what it depends on has
+	File    string `json:"file"`
+	Href    string `json:"href,omitempty"` // its page
+	Mark    string `json:"mark,omitempty"` // see pageMark
 }
 
 // Missing is a test that reaches the function without a recording of the code as it is now.
@@ -241,23 +239,15 @@ func (ix *Index) behaviour(fn int, one bool, load func(int) (*Trace, error), pat
 	at := map[int]int{} // recordings of the index in those of b
 	for _, s := range ix.recordingsOf(fn) {
 		x := ix.Recordings[s.Recording]
-		src := Witness{Title: oneLine(x.Title), Test: oneLine(x.Test), Date: oneLine(x.Date), Result: oneLine(x.Result), Differs: x.Differs, Checked: x.Checked, Changed: x.Changed, File: path(s.Recording), Moved: x.Since.Test, Unsure: !one && !x.Since.Known}
+		src := Witness{Title: oneLine(x.Title), Test: oneLine(x.Test), Date: oneLine(x.Date), Result: oneLine(x.Result), Differs: x.Differs, Checked: x.Checked, Age: x.Age, File: path(s.Recording)}
 		t, err := load(s.Recording)
 		if err != nil {
 			b.Notes = append(b.Notes, oneLine(fmt.Sprintf("The recording %s can't be opened, so its %s missing here: %v", x.Title, count(s.Calls+s.Counted, "call is", "calls are"), err)))
 			continue
 		}
-		o, key, why := b.Now, "", ""
-		if code := recordedSource(x, s.Fn); s.Old && code == "" {
-			key, why = "code", "the recording doesn't have its code, so nobody can tell whether it was the same"
-		} else if s.Old {
-			key, why = "code "+code, "the function was different then"
-		} else if gone, unsure := ix.below(x, t, s.Fn); gone != nil {
-			key, why = "below "+strings.Join(gone, "\n"), "the function was as it is now, but not what it called: "+oneLine(listed(gone))
-		} else if unsure != nil {
-			key, why = "unsure", "the function was as it is now, but nobody can tell that of what it called: "+oneLine(listed(unsure))
-		} else if x.Since.With {
-			key, why = "with", "the function was as it is now, but a type, a variable, a helper of the tests, the language or a library has changed, which it can depend on"
+		o, key, why := b.Now, "", s.Why
+		if k := slices.IndexFunc(x.Fns, func(f RecordedFn) bool { return f.At == s.Fn }); k >= 0 {
+			key = x.lapsed(k).key
 		}
 		if key != "" {
 			src.Old, o = true, older[key]
@@ -270,7 +260,7 @@ func (ix *Index) behaviour(fn int, one bool, load func(int) (*Trace, error), pat
 				older[key] = o
 				b.Older = append(b.Older, o)
 			}
-			if s.Old && t.Files[t.Fns[s.Fn].File] != "" {
+			if strings.HasPrefix(key, "code") && t.Files[t.Fns[s.Fn].File] != "" {
 				o.Source = t.source(t.Fns[s.Fn])
 			}
 		}
@@ -367,47 +357,6 @@ func (ix *Index) recordCommand(test int) string {
 		s += " -dir " + inShell(ix.Dir)
 	}
 	return s
-}
-
-func recordedSource(x Recording, fn int) string {
-	for _, f := range x.Fns {
-		if f.At == fn {
-			return f.Source
-		}
-	}
-	return ""
-}
-
-// below names the functions that calls of fn called, themselves or through others, and that have changed since or are gone, and those of
-// which nobody can tell, as the recording doesn't have their code.
-func (ix *Index) below(x Recording, t *Trace, fn int) (gone, unsure []string) {
-	in, fns := make([]bool, len(t.Nodes)), map[int]bool{}
-	for i, n := range t.Nodes { // a call comes before those that it made
-		in[i] = n.Fn == fn || n.Up >= 0 && in[n.Up] && !n.Bg
-		if !in[i] {
-			continue
-		}
-		fns[n.Fn] = true
-		for _, r := range n.Rest {
-			fns[r.Fn] = true
-			if r.By >= 0 {
-				fns[r.By] = true
-			}
-		}
-	}
-	for k, f := range x.Fns {
-		if !fns[f.At] || f.At == fn {
-			continue
-		}
-		if name := t.fname(t.Fns[f.At]); x.at[k] >= 0 && f.Source == "" {
-			unsure = append(unsure, name)
-		} else if x.at[k] < 0 || ix.moved(f, x.at[k]) {
-			gone = append(gone, name)
-		}
-	}
-	slices.Sort(gone)
-	slices.Sort(unsure)
-	return slices.Compact(gone), slices.Compact(unsure)
 }
 
 // take adds the calls of one recording.
@@ -879,7 +828,7 @@ func (b *Behaviour) contacts(ix *Index, fn int, at map[int]int) {
 				if me != fn || side == 1 && e.From < 0 {
 					continue
 				}
-				k := key{other, e.Line, oneLine(e.Via), e.Go, ix.moved(x.Fns[e.To], max(to, 0)) || to < 0 || e.From >= 0 && (from < 0 || ix.moved(x.Fns[e.From], from)) || b.Recordings[rec].Old}
+				k := key{other, e.Line, oneLine(e.Via), e.Go, x.apart(e)}
 				c := Contact{Via: k.via, Go: e.Go, Old: k.old, At: At{rec, e.Call}}
 				if rfn >= 0 {
 					f := x.Fns[rfn]

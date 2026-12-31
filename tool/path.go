@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -321,41 +323,6 @@ func (ix *Index) facts(i int) (f facts) {
 	return f
 }
 
-// since says what of a recording isn't as it is in the code now, or nothing.
-func (ix *Index) since(i int) string {
-	r := ix.Recordings[i]
-	var fns, gone, more []string
-	for k, f := range r.Fns {
-		if f.Calls+f.Counted == 0 {
-			continue
-		}
-		if at := r.at[k]; at < 0 {
-			gone = append(gone, f.Name)
-		} else if ix.moved(f, at) {
-			fns = append(fns, ix.fname(at))
-		}
-	}
-	if fns != nil {
-		more = append(more, listed(fns)+map[bool]string{true: " has changed", false: " have changed"}[len(fns) == 1])
-	}
-	if gone != nil {
-		more = append(more, listed(gone)+map[bool]string{true: " is gone", false: " are gone"}[len(gone) == 1])
-	}
-	if r.Since.Test {
-		more = append(more, "the test itself has changed")
-	}
-	if r.Since.Known && !r.Since.With { // then it's other functions in these files, which didn't run
-		return strings.Join(more, ", and ")
-	}
-	if more == nil && len(r.Changed) > 0 {
-		more = append(more, "none of the functions that ran has changed, but something else in "+listed(r.Changed)+" has")
-	}
-	if more == nil && r.Since.With {
-		more = append(more, "something that it depends on has changed outside of the functions that ran: a type, a variable, a helper of the tests, or a version")
-	}
-	return strings.Join(more, ", and ")
-}
-
 // named is the function with a name that a function is in.
 func (ix *Index) named(fn int) int {
 	f := ix.Fns[fn]
@@ -530,13 +497,11 @@ func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 			}
 		}
 	}
-	if old := ix.since(x.recording); old != "" {
-		if x.State == stopReady {
-			x.State = stopStale
-		}
-		say(x.State, "since it was recorded, %s", old)
-	} else if ix.Lang.ID == "go" && !r.Since.Known || ix.Tool == "" {
-		say(x.State, "nobody can tell whether the test itself has changed since")
+	if r.Age.Old && x.State == stopReady {
+		x.State = stopStale
+	}
+	for _, s := range r.Age.Says {
+		say(x.State, "%s", s)
 	}
 	if r.Result == "failed" {
 		say(x.State, "the test failed when it was recorded")
@@ -547,6 +512,54 @@ func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 		say(x.State, "no independent tool checked the recording")
 	}
 	return
+}
+
+// pathsOf finds the path files of a project: in its repository, and in other folders that were named.
+func pathsOf(dir string, places ...string) (out []*Path) {
+	seen, dirs, until := map[string]bool{}, 0, time.Now().Add(maxLook)
+	for _, top := range append([]string{topRepository(dir), dir}, places...) {
+		filepath.WalkDir(top, func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if e.IsDir() {
+				rel, _ := filepath.Rel(top, p)
+				if dirs++; dirs > maxDirs || time.Now().After(until) {
+					return fs.SkipAll
+				}
+				if p != top && (strings.HasPrefix(e.Name(), ".") || slices.Contains(heavy, e.Name()) || strings.Count(filepath.ToSlash(rel), "/") >= deepest) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !e.Type().IsRegular() || !strings.HasSuffix(p, ".json") || seen[p] {
+				return nil
+			}
+			seen[p] = true
+			if !startsPath(p) {
+				return nil
+			}
+			if x, err := loadPath(p); err == nil {
+				if at, err := x.module(); err == nil && at == dir {
+					out = append(out, x)
+				}
+			}
+			return nil
+		})
+	}
+	slices.SortFunc(out, func(a, b *Path) int { return strings.Compare(a.file, b.file) })
+	return out
+}
+
+func startsPath(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 200)
+	n, _ := io.ReadFull(f, b)
+	return isPath(b[:n])
 }
 
 // parts says how much of each package the stories reach.

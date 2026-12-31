@@ -301,7 +301,7 @@ func TestBehaviourIndex(t *testing.T) {
 	d, _, get := shelfOf(t)
 	d.here = dir
 	all := d.projects()
-	if len(all) != 1 || all[0].dir != dir {
+	if len(all) != 1 || all[0].Dir != dir {
 		t.Fatalf("projects %+v", all)
 	}
 	at := "behaviour/" + all[0].ID + "/"

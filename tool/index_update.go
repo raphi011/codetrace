@@ -665,6 +665,10 @@ func (t *Trace) digest() Recording {
 		rest(i, k, n.Rest)
 	}
 	rest(-1, -1, t.Rest)
+	if r.Flows = t.flows(fn); r.Flows == nil {
+		r.Flows = []recordedFlow{}
+	}
+	r.Below = t.below(fn, len(r.Fns))
 	return r
 }
 
@@ -705,6 +709,7 @@ func (ix *Index) place() error {
 			}
 		}
 	}
+	ix.ages()
 	return nil
 }
 

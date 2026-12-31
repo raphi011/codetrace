@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ChevronRight, Info, Search, TriangleAlert } from '@lucide/svelte';
+  import { ChevronRight, Info, Map, Search, TriangleAlert } from '@lucide/svelte';
   import { licences } from '../lib/licences.svelte';
   import { nav } from '../lib/history.svelte';
   import { holds, kind, matching, shelf, type Card } from '../lib/shelf.svelte';
@@ -9,7 +9,9 @@
   // The start page of codetrace serve: what was recorded in a folder, the newest first.
   const list = shelf.list!, good = list.cards.filter((c) => !c.bad), bad = list.cards.filter((c) => c.bad);
   let text = $state(''), last = '', input = $state<HTMLInputElement>(), ol = $state<HTMLElement>(), box: HTMLElement;
-  const shown = $derived(matching(good, text)), broken = $derived(matching(bad, text));
+  // A path of a project stands there, unless it's looked for.
+  const projects = list.projects ?? [], rows = good.filter((c) => !projects.some((p) => p.id === c.in));
+  const shown = $derived(text.trim() ? matching(good, text) : rows), broken = $derived(matching(bad, text));
   /** Two with the same title are told apart by where they are, which is always there. */
   const facts = (c: Card) => [c.project, c.lang, holds(c)].filter(Boolean).join(' · ');
   const links = () => [...(ol?.querySelectorAll<HTMLElement>('a') ?? [])];
@@ -34,16 +36,32 @@
   <main class="mx-auto max-w-[860px] px-4 pt-8 pb-24 sm:px-8 sm:pt-12">
     <header class="flex items-start gap-4">
       <div class="min-w-0 flex-1">
-        <h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em]">Recordings</h1>
+        <h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em]">{projects.length ? (projects.length === 1 ? 'Project' : 'Projects') : 'Recordings'}</h1>
         <p class="mt-2 font-mono text-xs text-mut wrap-anywhere">{list.places.join(', ')}</p>
-        {#if shelf.projects.length}<p class="mt-2 text-[13px] text-mut wrap-anywhere">What each function did, over all recordings of: {#each shelf.projects as p, i (p.id)}{i ? ', ' : ''}<a class="text-accent hover:underline" href="behaviour/{p.id}/">{p.name}</a>{/each}</p>{/if}
       </div>
       <Themes />
     </header>
     {#if shelf.note}<p role="alert" class="mt-6 flex gap-2.5 rounded-lg border px-3.5 py-2.5 wrap-anywhere"><TriangleAlert size={16} class="mt-0.5 shrink-0 text-warn" aria-hidden="true" />{shelf.note}</p>{/if}
 
-    {#if list.cards.length}
-      <label class="mt-8 flex h-10 items-center gap-2.5 rounded-lg border bg-surface px-3 focus-within:border-accent"><Search size={16} class="shrink-0 text-mut" aria-hidden="true" /><input bind:this={input} bind:value={text} type="text" placeholder="Filter by title, project, branch or file" aria-label="Filter the recordings" class="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-mut" /></label>
+    {#if projects.length}
+      <ul class="mt-8 grid gap-3" aria-label="Projects">
+        {#each projects as p (p.id)}
+          {const paths = good.filter((c) => c.in === p.id)}
+          <li class="rounded-lg border bg-surface">
+            <a href="map-{p.id}/" class="group flex items-center gap-4 rounded-lg px-4 py-3.5 -outline-offset-2 hover:bg-raised/50">
+              <Map size={18} class="shrink-0 text-accent" aria-hidden="true" />
+              <span class="min-w-0 flex-1"><span class="block text-[17px] leading-snug font-semibold wrap-anywhere">{p.name}</span><span class="mt-0.5 block text-[13px] leading-relaxed text-mut wrap-anywhere">Its map, where to start, and what each function did in {p.recordings === 1 ? '1 recording' : p.recordings + ' recordings'}</span>{#if projects.some((o) => o !== p && o.name === p.name)}<span class="block font-mono text-xs leading-relaxed text-mut wrap-anywhere">{p.dir}</span>{/if}</span>
+              <ChevronRight size={18} class="shrink-0 text-mut group-hover:text-ink" aria-hidden="true" />
+            </a>
+            {#if paths.length}<ul class="border-t px-4 py-2 pl-[3.125rem]">{#each paths as c (c.id)}<li class="py-1 leading-snug wrap-anywhere"><a class="font-medium text-accent hover:underline" href={shelf.href(c)}>{c.title}</a> <span class="text-[13px] text-mut">Path, {holds(c)}</span></li>{/each}</ul>{/if}
+          </li>
+        {/each}
+      </ul>
+      <h2 class="mt-12 text-[19px] font-semibold tracking-tight">Recordings</h2>
+    {/if}
+
+    {#if rows.length || broken.length}
+      <label class="{projects.length ? 'mt-4' : 'mt-8'} flex h-10 items-center gap-2.5 rounded-lg border bg-surface px-3 focus-within:border-accent"><Search size={16} class="shrink-0 text-mut" aria-hidden="true" /><input bind:this={input} bind:value={text} type="text" placeholder="Filter by title, project, branch or file" aria-label="Filter the recordings" class="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-mut" /></label>
       <p class="sr-only" aria-live="polite">{shown.length} of {good.length} shown</p>
       <ol bind:this={ol} class="mt-4 border-t">
         {#each shown as c (c.id)}
@@ -79,8 +97,8 @@
         </section>
       {/if}
     {:else}
-      <section class="mt-12 border-t pt-8">
-        <h2 class="text-[17px] font-semibold">Nothing was recorded here yet</h2>
+      <section class={projects.length ? 'mt-3' : 'mt-12 border-t pt-8'}>
+        <h2 class="{projects.length ? 'text-[15px]' : 'text-[17px]'} font-semibold">{projects.length ? 'None besides those of the index' : 'Nothing was recorded here yet'}</h2>
         <p class="mt-2 max-w-[60ch] leading-relaxed text-mut">Record a test in your project, then reload this page:</p>
         <code class="mt-3 block rounded-md bg-surface px-3.5 py-2.5 font-mono text-[13px] select-all">codetrace record -run TestName</code>
         <p class="mt-4 max-w-[60ch] leading-relaxed text-mut">Recordings somewhere else show up when you name their folder: <code class="font-mono text-[13px] text-ink">codetrace serve FOLDER</code></p>

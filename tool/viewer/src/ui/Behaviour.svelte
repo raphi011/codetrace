@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, Library, TriangleAlert } from '@lucide/svelte';
+  import { ArrowLeft, Library, Map, TriangleAlert } from '@lucide/svelte';
   import { behaviour, count, page, place, range, reach, often, says, unseen, type Contact, type Place } from '../lib/behaviour';
   import { licences } from '../lib/licences.svelte';
   import Functions from './Functions.svelte';
@@ -45,7 +45,7 @@
   <main class="mx-auto max-w-[1280px] px-4 pt-6 pb-24 sm:px-8 sm:pt-8">
     <header class="flex items-start gap-4">
       <div class="min-w-0 flex-1">
-        {#if P.served}<nav class="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-[13px]"><a class="flex items-center gap-1.5 text-mut hover:text-ink" href="../../"><Library size={14} aria-hidden="true" />Recordings</a>{#if b}<a class="flex items-center gap-1.5 text-mut hover:text-ink" href="./"><ArrowLeft size={14} aria-hidden="true" />Functions of {P.project}</a>{/if}</nav>{/if}
+        {#if P.served}<nav class="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-[13px]"><a class="flex items-center gap-1.5 text-mut hover:text-ink" href="../../"><Library size={14} aria-hidden="true" />Start page</a>{#if P.map}<a class="flex items-center gap-1.5 text-mut hover:text-ink" href={P.map + (b ? '#' + new URLSearchParams({ key: b.key }) : '')}><Map size={14} aria-hidden="true" />{b ? 'On the map' : 'Map'} of {P.project}</a>{/if}{#if b}<a class="flex items-center gap-1.5 text-mut hover:text-ink" href="./"><ArrowLeft size={14} aria-hidden="true" />All functions</a>{/if}</nav>{/if}
         {#if b}
           <h1 class="font-mono text-[22px] leading-tight font-semibold wrap-anywhere sm:text-[26px]">{b.name}</h1>
           <p class="mt-1.5 font-mono text-xs text-mut wrap-anywhere">{b.file}:{b.line}–{b.end}{#if b.of}<span class="font-sans">, inside of {b.of}</span>{/if}</p>

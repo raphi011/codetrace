@@ -118,3 +118,9 @@
 .t-com { color: var(--s-com); font-style: italic; }
 .t-op { color: var(--s-op); }
 .t-mut { color: var(--mut); }
+
+/* What is known of a function on the map of a project. What nobody knows is striped, so that it doesn't look like a quarter of something. */
+.state-reached { background: color-mix(in oklch, var(--p1) 85%, var(--ink)); }
+.state-start { background: color-mix(in oklch, var(--p1) 45%, var(--bg)); }
+.state-unreached { background: var(--warn); }
+.state-unknown { background: repeating-linear-gradient(135deg, var(--mut) 0 1.5px, var(--raised) 1.5px 4px); }

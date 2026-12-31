@@ -4,14 +4,18 @@ import type { Review, Trace } from './types';
 type Run = Omit<Trace, 'nodes'> & { code: number; nodes: Record<'in' | 'out' | 'post' | 'vals', unknown>[] };
 interface Packed { values: string[]; codes: Partial<Trace>[]; runs: Run[]; review?: Review; of?: [number, number][] }
 
-async function read(): Promise<Trace | Review | null> {
-  const t = document.getElementById('trace')?.textContent || 'null';
-  let d: Packed | null;
+/** What an element of the page holds, unpacked. */
+export async function unpack<T>(id: string): Promise<T | null> {
+  const t = document.getElementById(id)?.textContent || 'null';
   if (t[0] === 'H') {
     if (!('DecompressionStream' in globalThis)) { document.body.textContent = 'This page needs a browser from 2023 or later.'; throw new Error('no DecompressionStream'); }
     const s = atob(t), b = new Uint8Array(s.length); for (let i = 0; i < b.length; i++) b[i] = s.charCodeAt(i);
-    d = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
-  } else d = t[0] === '{' ? JSON.parse(t) : null; // plain in tests
+    return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+  }
+  return t[0] === '{' ? JSON.parse(t) : null; // plain in tests
+}
+async function read(): Promise<Trace | Review | null> {
+  const d = await unpack<Packed>('trace');
   if (!d) return null;
   const { values } = d, put = (l: unknown) => ((l as number[] | null) || []).map((k) => values[k]);
   const runs = d.runs.map((r) => {

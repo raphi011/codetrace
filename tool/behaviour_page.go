@@ -63,42 +63,6 @@ func pageMark(t *Trace) string {
 	return strconv.FormatUint(uint64(h), 36)
 }
 
-// indexedProject is a project with an index that serve may show.
-type indexedProject struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	dir  string
-}
-
-// projects are those with an index that lie in the project in which serve was started, as for what agents may read. The id means
-// something only for this folder, so an address can't name another one.
-func (s *server) projects() (out []indexedProject) {
-	home, err := indexHome(s.here)
-	if err != nil {
-		return nil
-	}
-	all, _ := filepath.Glob(filepath.Join(filepath.Dir(home), "*", "index.json"))
-	for _, p := range all {
-		dir, err := indexDir(p)
-		if err != nil {
-			continue
-		}
-		if own, err := indexHome(dir); err != nil || own != filepath.Dir(p) {
-			continue
-		}
-		if root, err := readable("", dir, s.here, s.home); err != nil || root != dir {
-			continue
-		}
-		name := filepath.Base(dir)
-		if rel, err := filepath.Rel(topRepository(s.here), dir); err == nil && rel != "." {
-			name = filepath.ToSlash(rel)
-		}
-		out = append(out, indexedProject{sumOf([]byte(dir))[:12], oneLine(name), dir})
-	}
-	slices.SortFunc(out, func(a, b indexedProject) int { return strings.Compare(a.Name, b.Name) })
-	return out
-}
-
 // indexDir reads of which folder an index is. That comes right after its version.
 func indexDir(path string) (dir string, err error) {
 	f, err := os.Open(path)
@@ -140,7 +104,7 @@ func (ix *Index) listFns() []listedFn {
 			}
 		}
 		for _, s := range ix.recordingsOf(i) {
-			if s.Old || ix.Recordings[s.Recording].Since.With {
+			if s.Old {
 				x.Old += s.Calls + s.Counted
 			} else {
 				x.Calls, x.Counted = x.Calls+s.Calls, x.Counted+s.Counted
@@ -183,10 +147,10 @@ func (s *server) behaviourOf(data map[string]any, title *string, project, key st
 	if i < 0 {
 		return errors.New("there is no index of such a project here. codetrace index makes one")
 	}
-	data["project"] = all[i].Name
+	data["project"], data["map"] = all[i].Name, "../../"+mapPrefix+all[i].ID+"/"
 	s.behaving.Lock() // it can start the language's tools and needs memory for the recordings
 	defer s.behaving.Unlock()
-	ix, err := openIndex(all[i].dir)
+	ix, err := openIndex(all[i].Dir)
 	if err != nil {
 		return fmt.Errorf("the index can't be read: %w", err)
 	}

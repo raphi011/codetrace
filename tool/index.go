@@ -160,7 +160,7 @@ type Sighting struct {
 	Go        bool   // it was started, as by a go statement, not called
 	Counted   bool   // such calls were counted, not recorded
 	N         int    // how many of them
-	Old       bool   // one of both has changed since
+	Old       bool   // one of both has changed since, or what is outside of functions
 }
 
 // Recording is a whole recording that the index keeps a copy of.
@@ -181,11 +181,16 @@ type Recording struct {
 	With    string            `json:"with,omitempty"`    // of what all tests of its group depend on, see surveyGroup. Empty if it isn't known
 	Fns     []RecordedFn      `json:"fns"`
 	Edges   []recordedEdge    `json:"edges"`
-	Changed []string          `json:"-"` // those files that aren't as recorded any more
-	Lost    int               `json:"-"` // functions that aren't there any more. Their edges are left out
-	Since   Since             `json:"-"` // what else has changed
+	Flows   []recordedFlow    `json:"flows"` // null if it was taken in before they were written down
+	Changed []string          `json:"-"`     // those files that aren't as recorded any more
+	Lost    int               `json:"-"`     // functions that aren't there any more. Their edges are left out
+	Since   Since             `json:"-"`     // what else has changed
+	Below   [][]int           `json:"below"` // for each of Fns, those that ran below its calls. Null if it was taken in before that was written down
+	Age     Age               `json:"-"`     // whether it has to be recorded again
 
-	at []int // Fns in those of the index, or -1
+	at    []int   // Fns in those of the index, or -1
+	moved []bool  // of Fns, see index_age.go
+	was   []lapse // of Fns
 }
 
 // Since is what changed after a recording in the code that isn't in it: the test, if that isn't, and what is outside of functions.
@@ -417,7 +422,7 @@ func (ix *Index) reachOf(fn int, pieces []int) (r Reach) {
 		if k < 0 || x.Fns[k].Calls+x.Fns[k].Counted == 0 {
 			continue
 		}
-		h := Hit{Test: ix.test(x.Test), Recording: i, Call: x.Fns[k].First, Old: len(x.Changed) > 0 || f.Old}
+		h := Hit{Test: ix.test(x.Test), Recording: i, Call: x.Fns[k].First, Old: x.Age.Old || f.Old}
 		for _, g := range x.Fns {
 			if g.Calls+g.Counted > 0 {
 				h.Fns++
@@ -638,7 +643,7 @@ func (ix *Index) edges() []Edge {
 				at[k] = len(out)
 				out = append(out, Edge{From: from, To: to})
 			}
-			p := Sighting{Recording: i, Call: e.Call, Line: e.Line, Via: e.Via, Go: e.Go, Counted: e.Counted, N: e.N, Old: ix.moved(x.Fns[e.To], to) || e.From >= 0 && ix.moved(x.Fns[e.From], from)}
+			p := Sighting{Recording: i, Call: e.Call, Line: e.Line, Via: e.Via, Go: e.Go, Counted: e.Counted, N: e.N, Old: x.apart(e)}
 			out[at[k]].Seen = append(out[at[k]].Seen, p)
 		}
 	}
@@ -659,15 +664,12 @@ func (ix *Index) edges() []Edge {
 	return out
 }
 
-// moved tells whether a function isn't what was recorded any more.
-func (ix *Index) moved(f RecordedFn, now int) bool {
-	g := ix.Fns[now]
-	return g.Old || f.Source != sourceSum(ix.text[g.File], g.Line, g.End)
-}
-
 // sourceSum is the hash of some lines, or empty if they aren't there.
 func sourceSum(src string, from, to int) string {
-	l := strings.Split(src, "\n")
+	return sumOfLines(strings.Split(src, "\n"), from, to)
+}
+
+func sumOfLines(l []string, from, to int) string {
 	if from < 1 || to < from || to > len(l) {
 		return ""
 	}
@@ -702,11 +704,12 @@ func (ix *Index) packageEdges() (out []PackageEdge) {
 // Seen is a recording that has calls of a function.
 type Seen struct {
 	Recording int
-	Fn        int  // the function in Fns of its trace, for Node.Fn
-	Calls     int  // recorded
-	First     int  // the first of them, or -1
-	Counted   int  // those that were only counted
-	Old       bool // the function has changed since
+	Fn        int    // the function in Fns of its trace, for Node.Fn
+	Calls     int    // recorded
+	First     int    // the first of them, or -1
+	Counted   int    // those that were only counted
+	Old       bool   // what it did there isn't what it does now, and
+	Why       string // why
 }
 
 // recordingsOf are the recordings with calls of a function, those of the code as it is now first.
@@ -714,7 +717,7 @@ func (ix *Index) recordingsOf(fn int) (out []Seen) {
 	for i, x := range ix.Recordings {
 		if k := slices.Index(x.at, fn); k >= 0 && x.Fns[k].Calls+x.Fns[k].Counted > 0 {
 			f := x.Fns[k]
-			out = append(out, Seen{i, f.At, f.Calls, f.First, f.Counted, ix.moved(f, fn)})
+			out = append(out, Seen{i, f.At, f.Calls, f.First, f.Counted, x.lapsed(k).key != "", x.lapsed(k).why})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Seen) int { return map[bool]int{true: 1}[a.Old] - map[bool]int{true: 1}[b.Old] })

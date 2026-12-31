@@ -91,15 +91,17 @@ type card struct {
 	Changed  int            `json:"changed"`  // files that aren't as they were recorded, or -1 if nobody looked
 	Closed   string         `json:"closed"`   // why agents and editors stay out
 	Bad      string         `json:"bad"`      // why it can't be opened
+	In       string         `json:"in"`       // the project whose map leads to it
 	Do       string         `json:"do"`       // what helps then
 
 	root, command string
 	sums          map[string]string
 }
 type shelf struct {
-	Cards  []card   `json:"cards"`
-	Cut    bool     `json:"cut"` // there may be more
-	Places []string `json:"places"`
+	Projects []indexedProject `json:"projects"` // see atlas_serve.go
+	Cards    []card           `json:"cards"`
+	Cut      bool             `json:"cut"` // there may be more
+	Places   []string         `json:"places"`
 }
 
 // book is a file that the pages can ask for. In a folder, no link leads out of it.
@@ -181,7 +183,7 @@ func (c *chat) open() (*os.File, error) {
 func (s *server) list() shelf {
 	s.looking.Lock()
 	defer s.looking.Unlock()
-	out, until, seen, disk := shelf{Cards: []card{}, Places: s.places}, time.Now().Add(maxLook), map[string]bool{}, map[string]string{}
+	out, until, seen, disk := shelf{Projects: s.projects(), Cards: []card{}, Places: s.places}, time.Now().Add(maxLook), map[string]bool{}, map[string]string{}
 	when := map[string]time.Time{}
 	add := func(path, folder string, size int64, mod time.Time) {
 		c := s.book(path, folder)
@@ -216,6 +218,13 @@ func (s *server) list() shelf {
 		}
 		if x.Kind == "path" {
 			x.Do = "codetrace guide path"
+			if p, err := loadPath(path); err == nil {
+				if dir, err := p.module(); err == nil {
+					if i := slices.IndexFunc(out.Projects, func(p indexedProject) bool { return p.Dir == dir }); i >= 0 {
+						x.In = out.Projects[i].ID
+					}
+				}
+			}
 		} else if x.Bad != "" {
 			x.Do = x.redo(s.here, x.Name)
 		} else if root, err := readable(c.dir, x.root, s.here, s.home); err != nil {
@@ -658,7 +667,7 @@ func (r *jsonReader) object(f func(key string)) {
 
 // listPage is the start page. note says why it's shown instead of what was asked for.
 func (s *server) listPage(note string) string {
-	p, ok := put(viewer, "shelf", map[string]any{"list": s.list(), "note": note, "projects": s.projects()})
+	p, ok := put(viewer, "shelf", map[string]any{"list": s.list(), "note": note})
 	if before, after, found := strings.Cut(p, csp); ok && found {
 		p = before + servedCSP + after
 		if p, err := pageFrom(p, "Recordings", nil, nil); err == nil {

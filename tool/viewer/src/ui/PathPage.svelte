@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowRight, Check, CircleCheck, TriangleAlert } from '@lucide/svelte';
+  import { ArrowRight, Check, CircleCheck, Map, TriangleAlert } from '@lucide/svelte';
   import { licences } from '../lib/licences.svelte';
   import { facts, path, reach } from '../lib/path.svelte';
   import ShelfButton from './ShelfButton.svelte';
@@ -17,6 +17,7 @@
   <main class="mx-auto max-w-[860px] px-4 pt-8 pb-24 sm:px-8 sm:pt-12">
     <header class="flex items-start gap-4">
       <div class="min-w-0 flex-1">
+        {#if d.map}<a class="mb-3 inline-flex items-center gap-1.5 text-[13px] text-mut hover:text-ink" href={d.map}><Map size={14} aria-hidden="true" />Map of {d.project}</a>{/if}
         <h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em] text-balance wrap-anywhere">{d.title}</h1>
         {#if d.about}<p class="mt-3 max-w-[62ch] text-[17px] leading-[1.6] text-pretty whitespace-pre-line wrap-anywhere">{d.about}</p>{/if}
       </div>

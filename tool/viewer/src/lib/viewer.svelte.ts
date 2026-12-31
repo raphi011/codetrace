@@ -329,7 +329,8 @@ nav.part({
   },
   write(get, saved) {
     const v = viewer, M = v.M; if (!M || v.review?.closed) return;
-    const same = get('t') === mark(M).id, [view, n, line, q] = same ? get('at').split('.') : [''];
+    // Without a mark the address was made for this trace just now, by the map of codetrace serve.
+    const same = !get('t') || get('t') === mark(M).id, [view, n, line, q] = same ? get('at').split('.') : [''];
     v.recall(view, /^\d+$/.test(n) ? +n : -1, line === 'ret' ? line : +line || undefined, same ? get('panel').split('_') : [], saved, +q || undefined);
     return () => { if (v.view === 'read' && !saved('read')) v.scroll(); };
   },

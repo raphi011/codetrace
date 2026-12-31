@@ -374,6 +374,7 @@ For a whole project:
   codetrace find FUNCTION      the tests that reach a function, best first
   codetrace path               stories in an order that introduces the project, or -h for all it can do
   codetrace behaviour FUNCTION what a function was given and what came of it, in all recordings of the index
+  codetrace atlas              one map of it: what calls what, where to start, what no test reaches. -text prints it
 
 For an agent that explains the trace:
   codetrace guide              what to do, from start to end
@@ -429,6 +430,8 @@ func main() {
 		pathCommand(a)
 	case "behaviour", "behavior":
 		behaviourCommand(a)
+	case "atlas":
+		atlasCommand(a)
 	case "adapter":
 		adapterCommand(a)
 	case "annotate":
