@@ -124,9 +124,12 @@ func recordMost(dir string, n int, k take) {
 		fmt.Printf("%s reaches %s\n", oneLine(t.ID), count(next[0].Adds, "function that no recording has", "functions that no recording has"))
 		k.dir, k.skip, k.title = ix.Dir, ix.Options.Skip, t.Name
 		k.run, k.pkg = ix.runs(next[0].Test)
-		at, tr, err := ix.takeIn(k)
+		at, tr, kept, err := ix.takeIn(k)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  it can't be recorded: %s\n", calm(err.Error()))
+			continue
+		}
+		if kept {
 			continue
 		}
 		p, err := ix.recording(at)

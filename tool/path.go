@@ -480,6 +480,9 @@ func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 		return
 	case len(f.steps) == 0 && len(steps) > 0:
 		say(stopUntold, "the recording doesn't have the story of %s", s.Notes)
+		if old, _ := ix.earlier(test); old != nil {
+			say(stopUntold, "the recording that had one was set aside for a new one. codetrace path refit compares both and proposes the new numbers")
+		}
 	case len(f.steps) == 0:
 		x.untold = true
 		say(stopUntold, "nobody has written a story for it. codetrace guide path says how, and codetrace path record adds it")

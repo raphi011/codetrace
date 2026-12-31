@@ -21,6 +21,7 @@ const pathUsage = `codetrace path: some stories in an order that introduces the 
 
   codetrace path propose [-o path.json]   which tests to tell, and in which order. Needs codetrace index
   codetrace path record path.json         record the stops that need it into the index, and add their stories
+  codetrace path refit path.json [STOP]   where the calls of a story are in a new recording. A proposal, for you to read
   codetrace path check path.json          what is missing or out of date, and what the path leaves out. Runs nothing
   codetrace path view path.json           write the pages and open the first one
 
@@ -38,6 +39,8 @@ func pathCommand(args []string) {
 		pathPropose(args)
 	case "record":
 		pathRecord(args)
+	case "refit":
+		pathRefit(args)
 	case "check":
 		pathCheck(args)
 	case "view":
@@ -141,6 +144,15 @@ func indented(v any) ([]byte, error) {
 
 // pathFile parses the options of a command that takes a path file.
 func pathFile(name, does string, args []string, more func(*flag.FlagSet)) *Path {
+	p, rest := pathArgs(name, does, args, more)
+	if len(rest) > 0 {
+		die("%s needs one path file, and no other argument", name)
+	}
+	return p
+}
+
+// pathArgs also gives what stands after the file.
+func pathArgs(name, does string, args []string, more func(*flag.FlagSet)) (*Path, []string) {
 	fl := flag.NewFlagSet(name, flag.ExitOnError)
 	fl.Usage = func() { fmt.Fprintf(fl.Output(), "codetrace %s FILE: %s\n", name, does); fl.PrintDefaults() }
 	if more != nil {
@@ -154,12 +166,12 @@ func pathFile(name, does string, args []string, more func(*flag.FlagSet)) *Path 
 		}
 		files, args = append(files, fl.Arg(0)), fl.Args()[1:]
 	}
-	if len(files) != 1 {
+	if files == nil {
 		die("%s needs one path file. codetrace path propose -o path.json makes one", name)
 	}
 	p, err := loadPath(files[0])
 	must(err)
-	return p
+	return p, files[1:]
 }
 
 // notesFile is what annotate takes, made from what a recording has.
@@ -184,20 +196,33 @@ func (n Notes) notesFile() ([]byte, error) {
 	return indented(out)
 }
 
+const cantLast = "If a value is another one in each run, as a time or a random ID is, it can't last: leave it out, or name what stays the same"
+
 func pathRecord(args []string) {
-	all, lang := false, ""
+	if recordPath(args) > 0 {
+		cleanup()
+		os.Exit(1)
+	}
+}
+
+// recordPath returns how many stops it couldn't do.
+func recordPath(args []string) (bad int) {
+	all, anew, lang := false, 0, ""
 	var k take
 	p := pathFile("path record", "records the stops that aren't recorded here or whose code has changed into the index, and adds their stories", args, func(fl *flag.FlagSet) {
-		fl.BoolVar(&all, "all", false, "record all of them again")
+		fl.BoolVar(&all, "all", false, "record all of them again. While the code hasn't changed, a recording stays if its story doesn't hold on the new one")
+		fl.IntVar(&anew, "new", 0, "record the stop with this number again, and take the new recording whatever becomes of its story. codetrace path refit then helps to write that anew")
 		fl.StringVar(&lang, "lang", "", "language: "+builtin()+", or NAME for the program codetrace-lang-NAME (default: by the build file)")
 		fl.DurationVar(&k.timeout, "timeout", defaultLimit, "stop a test after this long, as for record")
 	})
+	if anew < 0 || anew > len(p.Stops) {
+		die("-new is the number of a stop, 1 to %d", len(p.Stops))
+	}
 	dir, err := p.module()
 	must(err)
 	ix, a, unlock := changing(dir, lang, false)
 	defer unlock()
 	must(ix.compare(a))
-	bad := 0
 	fail := func(f string, a ...any) {
 		bad++
 		fmt.Printf("    "+f+"\n", a...)
@@ -220,7 +245,7 @@ func pathRecord(args []string) {
 		}
 		if b == nil && was != nil && len(was.Notes.Story) > 0 { // it has only the recording, which a new one replaces
 			if s.Notes == "" {
-				if all || x.State == stopStale || x.other {
+				if all || anew == i+1 || ix.Recordings[x.recording].Age.Old || x.other {
 					fail(`its story is only in the recording. Give the stop a file for it, as in "notes": "stories/%d.json", or it's lost with a new recording`, i+1)
 					continue
 				}
@@ -233,7 +258,9 @@ func pathRecord(args []string) {
 				fmt.Printf("    its story is now in %s, too. That has values of the recording: look at them before you commit it\n", s.Notes)
 			}
 		}
-		if all || was == nil || x.other || ix.Recordings[x.recording].Age.Old {
+		if all || anew == i+1 || was == nil || x.other || ix.Recordings[x.recording].Age.Old {
+			k.story, k.all, k.anew = b, true, anew == i+1
+			k.force = fmt.Sprintf("codetrace path record -new %d %s", i+1, inShell(p.file))
 			k.said = map[string]bool{"skip": true} // the stop has it, or wants none
 			k.dir, k.pkg, k.run, k.skip, k.redact, k.title = dir, s.Pkg, s.Run, s.Skip, s.Redact, x.Title
 			fmt.Print("    ")
@@ -243,8 +270,13 @@ func pathRecord(args []string) {
 			} else {
 				x.recording = n
 			}
+			if !ix.Recordings[x.recording].fits(s) {
+				fail("so it still has other options than the stop: -skip or -redact")
+			}
+		} else if says := ix.Recordings[x.recording].Age.Says; says != nil {
+			fmt.Printf("    is recorded, and nothing is known to have changed since. But %s\n", oneLine(strings.Join(says, ", and ")))
 		} else {
-			fmt.Println("    is recorded, and the code hasn't changed since")
+			fmt.Println("    is recorded, and nothing has changed since")
 		}
 		at, err := ix.recording(x.recording)
 		must(err)
@@ -257,20 +289,34 @@ func pathRecord(args []string) {
 		}
 		t, err := ix.trace(x.recording)
 		must(err)
-		n, no, hide := t.addNotes(s.Notes, b)
+		value := false
+		n, no, hide := t.takeNotes(s.Notes, b, func(f string, a ...any) {
+			fmt.Printf(f+"\n", a...)
+			for _, x := range a {
+				if err, ok := x.(error); ok {
+					value = value || errors.As(err, &otherValue{})
+				}
+			}
+		})
 		t.Title = x.Title // the author may have found a better one
 		t.save(at)
 		t.toCache(hide)
 		if fmt.Printf("    %d notes and steps added from %s\n", n, s.Notes); no > 0 {
 			fail("%d rejected", no)
+			if value {
+				fmt.Printf("    %s\n", cantLast)
+			}
+			if old, _ := ix.earlier(ix.Recordings[x.recording].Test); old != nil {
+				fmt.Printf("    %s. The one before is still here, so codetrace path refit %s %d can propose the new numbers\n", numbersDiffer, inShell(p.file), i+1)
+			} else {
+				fmt.Printf("    %s, so a story about one can be right and not hold on another\n", numbersDiffer)
+			}
+		} else if len(t.Notes.Story) > 0 {
+			ix.forgetEarlier(ix.Recordings[x.recording].Test)
 		}
 	}
 	fmt.Printf("codetrace path check %s says what else is missing\n", inShell(p.file))
-	if bad > 0 {
-		unlock()
-		cleanup()
-		os.Exit(1)
-	}
+	return bad
 }
 
 func pathCheck(args []string) {

@@ -203,11 +203,11 @@ func (r Recording) fits(s Stop) bool {
 	return r.Skip == s.Skip && covers(r.Redact, s.Redact)
 }
 
-// takeIn records a test and keeps the recording in the index.
-func (ix *Index) takeIn(k take) (i int, t *Trace, err error) {
+// takeIn records a test and keeps the recording in the index. kept tells that it is the one of before instead, see keeps.
+func (ix *Index) takeIn(k take) (i int, t *Trace, kept bool, err error) {
 	say, err := ix.again(&k)
 	if err != nil {
-		return -1, nil, err
+		return -1, nil, false, err
 	}
 	for _, s := range say {
 		if s = oneLine(s); !slices.Contains(ix.told, s) { // once is enough for several tests
@@ -215,12 +215,97 @@ func (ix *Index) takeIn(k take) (i int, t *Trace, err error) {
 			ix.told = append(ix.told, s)
 		}
 	}
+	test := ix.testOf(k.run, k.pkg)
+	was, guarded := ix.keeps(k, test)
+	if guarded && !k.all && ix.settled(was, k) {
+		fmt.Printf("%s isn't recorded again: its recording has a story, and nothing has changed since. To do it all the same: %s\n", oneLine(test), ix.forced(k, test))
+		t, err = ix.trace(was)
+		return was, t, true, err
+	}
 	if t, err = k.trace(); err != nil {
-		return -1, nil, err
+		return -1, nil, false, err
 	}
 	t.fromCache()
-	i, err = ix.keepRecording(t, ix.testOf(k.run, k.pkg), true)
-	return i, t, err
+	if guarded {
+		old, err := ix.trace(was)
+		if err != nil {
+			return -1, nil, false, err
+		}
+		own := k.story == nil
+		if own {
+			if k.story, err = old.Notes.notesFile(); err != nil {
+				return -1, nil, false, err
+			}
+		}
+		if no := t.refuses(k.story); no != "" {
+			r := ix.Recordings[was]
+			fmt.Printf("the new recording of %s isn't taken: the story doesn't hold on it (%s), and nothing is known to have changed since %s, so that recording stays with its story", oneLine(test), oneLine(no), r.Date)
+			if r.Age.Says != nil {
+				fmt.Printf(". Of that one, %s", oneLine(strings.Join(r.Age.Says, ", and ")))
+			}
+			fmt.Printf(". %s\nTo take the new one: %s\n", numbersDiffer, ix.forced(k, test))
+			return was, old, true, nil
+		}
+		if own {
+			t.Notes = old.Notes
+		}
+	}
+	i, err = ix.keepRecording(t, test, true)
+	return i, t, false, err
+}
+
+const numbersDiffer = "A test with goroutines, threads or tasks that run at the same time numbers its calls differently in each recording"
+
+// keeps finds the recording of a test with a story that mustn't be lost. The code has to be as it was then, as far as anybody knows: else
+// the story can be about what isn't so any more. One that shows what is to be hidden now never stays.
+func (ix *Index) keeps(k take, test string) (int, bool) {
+	i := ix.before(test)
+	if i < 0 || k.anew || ix.Recordings[i].Age.Old || k.asRecording().hidesMore(ix.Recordings[i]) {
+		return i, false
+	}
+	f := ix.facts(i)
+	return i, f.err == nil && f.fault == "" && len(f.steps) > 0
+}
+
+// settled tells whether a recording is known to be what a new one would be made for.
+func (ix *Index) settled(i int, k take) bool {
+	r := ix.Recordings[i]
+	return r.Age.Says == nil && !r.Unsaid && r.Skip == k.skip && !r.hidesMore(k.asRecording())
+}
+
+func (k take) asRecording() Recording { return Recording{Skip: k.skip, Redact: k.hides} }
+
+// hidesMore tells whether a recording leaves out or redacts something that another one can show.
+func (r Recording) hidesMore(old Recording) bool {
+	return r.Unsaid && r.Hidden || r.Skip != "" && r.Skip != old.Skip || slices.ContainsFunc(r.Redact, func(s string) bool { return !covers(old.Redact, s) })
+}
+
+// forced is the command that takes a new recording whatever becomes of the story.
+func (ix *Index) forced(k take, test string) string {
+	if k.force != "" {
+		return k.force
+	}
+	s := "codetrace index record -new -dir " + inShell(ix.Dir) + " -run " + inShell(k.run)
+	if k.pkg != "" {
+		s += " -pkg " + inShell(k.pkg)
+	}
+	return s + ix.optionsFor(test)
+}
+
+// refuses says what of some notes doesn't hold on a recording, or nothing.
+func (t *Trace) refuses(notes []byte) string {
+	c := *t
+	c.Notes = Notes{Functions: map[string]string{}}
+	var no []string
+	c.takeNotes("the notes", notes, func(f string, a ...any) {
+		if s, ok := strings.CutPrefix(fmt.Sprintf(f, a...), "rejected "); ok {
+			no = append(no, s)
+		}
+	})
+	if len(no) > 3 {
+		no = append(no[:3], fmt.Sprintf("and %d more", len(no)-3))
+	}
+	return strings.Join(no, "; ")
 }
 
 var errLessHidden = errors.New("the index has a recording of this test with redacted values, and this one doesn't have the same redacted. Record the test with codetrace index record, which redacts them again")

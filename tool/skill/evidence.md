@@ -27,4 +27,6 @@ One recorded fact that a sentence rests on. Notes, stories and findings all use 
 - An inner function (a closure, a lambda) is a call of its own: its lines and variables are evidence under its ID, which `outline` lists below the call that ran it.
 - Write a value into the text as `{as}`, or `{name}` when there is no `as`: codetrace fills it in. Any other number has to be in the evidence or in the function's source.
 
+- Don't cite what is another value in each run: a time, a duration, a random ID, a port, a temporary path, or how often something was polled. It holds for this recording only, and the story is rejected on the next one. Cite what stays the same, such as a status, an amount or a name that the test gives.
+
 codetrace checks the values, and the words are yours: read each sentence again and ask whether its evidence shows it.

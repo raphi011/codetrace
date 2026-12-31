@@ -44,4 +44,17 @@ About 5 to 8 stories in an order that introduces a codebase to someone new. The 
 ## When the code changes
 `path check` says which stops are out of date and why. `path record` records those again and puts the stories to the test. What is rejected describes what the code did before: read the new recording and tell what it does now. A story that still holds can be out of date in its words, as only values and lines are checked. So read it again beside the function that changed.
 
+## When the numbers change
+In a test with goroutines, threads or tasks a call has another number in each recording, and a story names calls by number. So a recording whose story holds stays while its code hasn't changed: `path record -all` and `index record` take a new one only if the whole story holds on that, too, and say it when they don't. A recording that was kept isn't newer for it: what isn't known of it stays unknown, and `path check` says so. One with values that `redact` or `skip` now hides never stays.
+
+When the code changed, or you want the new recording all the same (`path record -new STOP path.json`), the old one is set aside and the story can be rejected. Then:
+
+1. `codetrace path refit docs/path.json STOP` compares both recordings and writes a draft beside the notes, `NAME.draft.json`. For each call it says which one it proposes and why, what differs, and what is OPEN with the calls that it can be. An open number is -1 in the draft, which no recording takes.
+2. Read each step beside the new recording, with `show`. A proposal is a guess by likeness: two calls can look alike and mean something else, and a text can be wrong about a call that is right.
+3. Put the corrected draft in place of the notes, delete it, and run `path record`, which checks it as any story.
+
+**Don't cite what is another value in each run**, such as a time or a random ID: see [evidence.md](evidence.md).
+
+On another machine a story is checked by its numbers as they are in the file. If a concurrent test is rejected there, that can be all that is wrong. It needs a refit there, with the recording that the story was written for: `-from FILE`.
+
 A notes file has the values that its evidence names. Look at them before you commit it.

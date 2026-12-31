@@ -263,7 +263,7 @@ func TestIndexDamaged(t *testing.T) {
 	if d, err := indexDir(filepath.Join(home, "index.json")); err != nil || d != ix.Dir {
 		t.Errorf("serve finds %s, %v", d, err)
 	}
-	if _, _, err := ix.takeIn(take{dir: dir, run: "^TestPay$", pkg: ".", timeout: time.Minute}); err == nil || !strings.Contains(err.Error(), "Give them again") {
+	if _, _, _, err := ix.takeIn(take{dir: dir, run: "^TestPay$", pkg: ".", timeout: time.Minute}); err == nil || !strings.Contains(err.Error(), "Give them again") {
 		t.Errorf("a recording with unknown redaction was replaced: %v", err)
 	}
 }

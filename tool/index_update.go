@@ -670,6 +670,11 @@ func (ix *Index) keepRecording(t *Trace, test string, now bool) (int, error) {
 	} else if now {
 		ix.witness(&r)
 	}
+	if test != "" {
+		if err := ix.setAside(home, test, r, len(t.Notes.Story) > 0); err != nil {
+			return -1, err
+		}
+	}
 	r.File = "recordings/" + fileName(cmp.Or(test, t.Title)) + "-" + r.Sum[:8] + ".json"
 	b, err := json.Marshal(t)
 	if err != nil {

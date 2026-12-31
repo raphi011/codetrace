@@ -1058,7 +1058,7 @@ func (t *Trace) prove(e *Ev) error {
 	}
 	want := func(got string) error {
 		if e.Value != "" && !equal(string(e.Value), got, false) {
-			return fmt.Errorf("%s: recorded %s, not %s", where, got, e.Value)
+			return otherValue{fmt.Errorf("%s: recorded %s, not %s", where, got, e.Value)}
 		}
 		e.Value = text(got)
 		return nil
@@ -1231,8 +1231,11 @@ func (t *Trace) prove(e *Ev) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s: %s was %s, not %s", where, e.Name, cut(strings.Join(got, ", then "), 200), cut(string(e.Value), 80))
+	return otherValue{fmt.Errorf("%s: %s was %s, not %s", where, e.Name, cut(strings.Join(got, ", then "), 200), cut(string(e.Value), 80))}
 }
+
+// otherValue is evidence that names a value which isn't there.
+type otherValue struct{ error }
 
 var hole = regexp.MustCompile(`\{([^{}]+)\}`)
 var number = regexp.MustCompile(`(?:^|[^\pL\pN_])(\d+(?:[.,]\d+)*)(\pL*)`)
@@ -1491,6 +1494,10 @@ func annotate(args []string) {
 
 // addNotes takes those notes of a file that hold, and says why not of the others. hide tells whether it says what to hide.
 func (t *Trace) addNotes(p string, b []byte) (added, bad int, hide bool) {
+	return t.takeNotes(p, b, func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
+}
+
+func (t *Trace) takeNotes(p string, b []byte, say func(string, ...any)) (added, bad int, hide bool) {
 	var in struct {
 		Summary   *Note `json:"summary"`
 		Functions []struct {
@@ -1508,7 +1515,7 @@ func (t *Trace) addNotes(p string, b []byte) (added, bad int, hide bool) {
 	}
 	reject := func(what string, err error) {
 		bad++
-		fmt.Printf("rejected %s: %v\n", what, err)
+		say("rejected %s: %v", what, err)
 	}
 	if in.Summary != nil {
 		if err := t.checkNote(in.Summary, true); err != nil {
@@ -1577,11 +1584,11 @@ func (t *Trace) addNotes(p string, b []byte) (added, bad int, hide bool) {
 			added += len(*in.Story)
 			for i, s := range t.Notes.Story {
 				for _, w := range t.blank(s) {
-					fmt.Printf("warning: story[%d], %q: %s\n", i, s.Title, w)
+					say("warning: story[%d], %q: %s", i, s.Title, w)
 				}
 			}
 		} else {
-			fmt.Println("the story wasn't changed, all of its steps must hold")
+			say("the story wasn't changed, all of its steps must hold")
 		}
 	}
 	for i := range in.Notes {

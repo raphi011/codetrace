@@ -237,6 +237,10 @@ type take struct {
 	dir, root, lang, pkg, run, title, skip, focus, redact string
 	said                                                  map[string]bool // options that the user gave, see again
 	hides                                                 []string        // redact, if it is several put together
+	story                                                 []byte          // the notes that a recording in the index should have, if they aren't in it, see keeps
+	all                                                   bool            // record also what is up to date, and
+	anew                                                  bool            // take the new recording whatever becomes of the story of the old one
+	force                                                 string          // the command for that
 	timeout                                               time.Duration
 
 	git     *Git          // the commit, if dir isn't where it is

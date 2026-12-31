@@ -292,6 +292,7 @@ func indexRecord(args []string) {
 		fl.StringVar(&k.skip, "skip", "", "regexp of files to leave out (default: as in the recording of this test that is there)")
 		fl.StringVar(&k.redact, "redact", "", "regexp of the names of fields, variables and functions whose values or results to redact. What was redacted in the recording that is there stays so, unless this is given as ''")
 		fl.DurationVar(&k.timeout, "timeout", defaultLimit, "stop the test after this long, as for record")
+		fl.BoolVar(&k.anew, "new", false, "take the new recording also if the one that is there has a story that is lost with it. Without this, that one stays while the code hasn't changed")
 	})
 	if k.run == "" || len(rest) > 0 {
 		die("index record needs -run, and takes no other argument")
@@ -309,9 +310,12 @@ func (ix *Index) record(k take) (int, error) {
 	if i := ix.test(ix.testOf(k.run, k.pkg)); i >= 0 && k.title == "" { // not the regexp for it
 		k.title = ix.Tests[i].Name
 	}
-	i, t, err := ix.takeIn(k)
+	i, t, kept, err := ix.takeIn(k)
 	if err != nil {
 		return -1, err
+	}
+	if kept {
+		return i, nil
 	}
 	p, err := ix.recording(i)
 	if err != nil {

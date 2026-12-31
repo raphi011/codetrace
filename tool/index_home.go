@@ -123,6 +123,68 @@ func drop(home string, r Recording) {
 	}
 }
 
+const earlierFolder = "earlier"
+
+// earlierFile is where the last recording of a test with a story is once another has taken its place without one. path refit compares both.
+func earlierFile(home, test string) string {
+	return filepath.Join(home, earlierFolder, fileName(test)+"-"+sumOf([]byte(test))[:8]+".json")
+}
+
+// earlier opens it. There is none if it's nil.
+func (ix *Index) earlier(test string) (*Trace, error) {
+	home, err := indexHome(ix.Dir)
+	if err != nil {
+		return nil, err
+	}
+	p := earlierFile(home, test)
+	if !ownHome(home) || !realFolder(filepath.Dir(p)) || !ownRecording(p) {
+		return nil, nil
+	}
+	t := &Trace{}
+	if err := json.Unmarshal(plainFile(p), t); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if t.Version != version || t.check(nil) != nil {
+		return nil, nil // of another version of codetrace, or not as it was written
+	}
+	return t, nil
+}
+
+// setAside keeps a recording whose story is lost with the one that replaces it, but nothing that this one hides. An earlier one with what is
+// hidden now goes, too.
+func (ix *Index) setAside(home, test string, by Recording, told bool) error {
+	if t, err := ix.earlier(test); told || err != nil || t != nil && by.hidesMore(t.digest()) {
+		ix.forgetEarlier(test)
+	}
+	i := ix.before(test)
+	if told || i < 0 {
+		return nil
+	}
+	old, f := ix.Recordings[i], ix.facts(i)
+	if f.err != nil || len(f.steps) == 0 || f.fault != "" || by.hidesMore(old) {
+		return nil
+	}
+	if _, err := ownFolder(home, earlierFolder); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(old.File)))
+	if err != nil {
+		return err
+	}
+	return replaceFile(earlierFile(home, test), string(b))
+}
+
+// forgetEarlier is for when the recording that is there has a story again.
+func (ix *Index) forgetEarlier(test string) {
+	home, err := indexHome(ix.Dir)
+	if err != nil {
+		return
+	}
+	if p := earlierFile(home, test); ownHome(home) && realFolder(filepath.Dir(p)) && ownRecording(p) {
+		os.Remove(p)
+	}
+}
+
 // removeIndex deletes what codetrace wrote for an index, and tells what else is there.
 func removeIndex(home string) (kept []string, err error) {
 	if !ownHome(home) {
@@ -138,7 +200,7 @@ func removeIndex(home string) (kept []string, err error) {
 			ours := false
 			switch {
 			case e.IsDir():
-				if at == "recordings" || at == "behaviour" || at == "pages" || in == "pages" {
+				if at == "recordings" || at == earlierFolder || at == "behaviour" || at == "pages" || in == "pages" {
 					folder(at)
 					os.Remove(path) // if nothing is left in it
 				}
@@ -152,7 +214,7 @@ func removeIndex(home string) (kept []string, err error) {
 				continue
 			case in == ".":
 				ours = at == "atlas.html" && ownPage(path) || at == "index.json" && ownIndex(path) || at == "index.json.lock"
-			case in == "recordings":
+			case in == "recordings" || in == earlierFolder:
 				ours = strings.HasSuffix(at, ".json") && ownRecording(path)
 			default:
 				ours = strings.HasSuffix(at, ".html") && ownPage(path)
