@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +30,12 @@ import (
 
 // What each test of a Go module reaches: the test program of a package is built once, with Go's coverage of the whole module, and runs
 // once for each test. What it does without any test, twice, is subtracted: init functions and TestMain say nothing about a test.
+
+// goLog is put in the place of the package in which Go notes what a test reads. That one only begins when TestMain runs the tests, so what
+// was read before would go unnoticed.
+//
+//go:embed testlog.go.txt
+var goLog []byte
 
 // goPackage is what go list says of one.
 type goPackage struct {
@@ -217,6 +225,12 @@ func (golang) survey(ix *Index) (*survey, error) {
 	if b, err := os.ReadFile(filepath.Join(filepath.Dir(ours[0].Module.GoMod), "go.mod")); err == nil {
 		base = append(base, godebugLines.FindAllString(string(b), -1)...)
 	}
+	from := goFrom(all, s.Module)
+	if gaps, err := goGaps(ix.Dir, s.Module, ours, from); err != nil {
+		return nil, err
+	} else {
+		s.Gaps = append(s.Gaps, gaps...)
+	}
 	for _, p := range ours {
 		tests, shared, err := goTests(p, func(n string) string {
 			if t, ok := ix.text[rel(p, n)]; ok {
@@ -226,7 +240,7 @@ func (golang) survey(ix *Index) (*survey, error) {
 			return string(b)
 		})
 		if err != nil {
-			s.Notes = append(s.Notes, "The tests of "+p.ImportPath+" can't be read: "+oneLine(err.Error()))
+			s.Gaps = append(s.Gaps, Gap{What: p.ImportPath, Why: "they can't be read: " + oneLine(cut(err.Error(), 300)), Pkgs: from(p.ImportPath, slices.Concat(p.TestGoFiles, p.XTestGoFiles), p.Dir)})
 			continue
 		}
 		if len(tests) == 0 {
@@ -236,14 +250,16 @@ func (golang) survey(ix *Index) (*survey, error) {
 		for _, n := range slices.Concat(p.TestEmbedFiles, p.XTestEmbedFiles) {
 			l = append(l, raw(p, n))
 		}
-		more := slices.Clone(l)
+		more, pkgs := slices.Clone(l), map[string]bool{p.ImportPath: true}
 		if m := all[p.ImportPath+".test"]; m != nil {
 			for _, d := range m.Deps {
 				x := of(d)
+				d, _, _ = strings.Cut(d, " [")
+				pkgs[d] = true
 				l, more = append(l, x.shared), append(more, x.shared, x.all)
 			}
 		}
-		s.Groups[p.ImportPath] = surveyGroup{Shared: hash([]byte(strings.Join(l, "\n"))), All: hash([]byte(strings.Join(more, "\n")))}
+		s.Groups[p.ImportPath] = surveyGroup{Shared: hash([]byte(strings.Join(l, "\n"))), All: hash([]byte(strings.Join(more, "\n"))), Pkgs: pkgs}
 		at := "."
 		if r := rel(p, p.Dir); r != "." && r != "" {
 			at = "./" + r
@@ -251,6 +267,9 @@ func (golang) survey(ix *Index) (*survey, error) {
 		for _, t := range tests {
 			t.File, t.Pkg, t.Group = rel(p, t.File), at, p.ImportPath
 			t.ID = at + " " + t.Name
+			if t.Twins {
+				s.Notes = append(s.Notes, "Two functions are named "+t.Name+" in the tests of "+p.ImportPath+". go test runs them together, so here they are one test.")
+			}
 			s.Tests = append(s.Tests, t)
 		}
 	}
@@ -423,6 +442,7 @@ func goTests(p *goPackage, text func(string) string) (tests []IndexTest, shared 
 	type test struct {
 		IndexTest
 		file, from, to int
+		prints         string // what an example has to print, which is in a comment
 	}
 	var found []test
 	var codes []*tokens
@@ -446,9 +466,10 @@ func goTests(p *goPackage, text func(string) string) (tests []IndexTest, shared 
 				return true
 			})
 		}
-		printed := map[string]bool{} // examples that run
+		printed, says := map[string]bool{}, map[string]string{} // examples that run
 		for _, x := range doc.Examples(files...) {
 			printed["Example"+x.Name] = x.Output != "" || x.EmptyOutput
+			says["Example"+x.Name] = fmt.Sprint(x.Unordered, x.Output)
 		}
 		for _, f := range files {
 			for _, d := range f.Decls {
@@ -457,7 +478,7 @@ func goTests(p *goPackage, text func(string) string) (tests []IndexTest, shared 
 					continue
 				}
 				q := fset.PositionFor(v.Pos(), false)
-				found = append(found, test{IndexTest{Name: v.Name.Name, File: q.Filename, Line: q.Line}, at[q.Filename], q.Offset, fset.PositionFor(v.End(), false).Offset})
+				found = append(found, test{IndexTest{Name: v.Name.Name, File: q.Filename, Line: q.Line}, at[q.Filename], q.Offset, fset.PositionFor(v.End(), false).Offset, says[v.Name.Name]})
 			}
 		}
 	}
@@ -472,6 +493,14 @@ func goTests(p *goPackage, text func(string) string) (tests []IndexTest, shared 
 	}
 	for _, t := range found {
 		t.own = codes[t.file].hash(t.from, t.to)
+		if t.prints != "" {
+			t.own = hash([]byte(t.own + "\n" + t.prints))
+		}
+		// A package and its x_test can both have a test with one name.
+		if i := slices.IndexFunc(tests, func(o IndexTest) bool { return o.Name == t.Name }); i >= 0 {
+			tests[i].own, tests[i].Twins = hash([]byte(tests[i].own+"\n"+t.own)), true
+			continue
+		}
 		tests = append(tests, t.IndexTest)
 	}
 	return tests, shared, nil
@@ -506,16 +535,40 @@ type goProgram struct {
 	fn          map[string]map[[4]int]int
 	base, again map[[2]int]int // how often pieces ran without a test
 	env         []string
+
+	early  bool          // goLog is in it
+	busy   bool          // something runs in the background before the tests do
+	waited time.Duration // how long that was watched
 }
 
 func (golang) program(ix *Index, group string, o measuring) (program, error) {
 	i := slices.IndexFunc(ix.Tests, func(t IndexTest) bool { return t.Group == group })
 	p := &goProgram{ix: ix, o: o, dir: filepath.Join(ix.Dir, filepath.FromSlash(ix.Tests[i].Pkg)), exe: filepath.Join(o.work, "it.test"), at: map[string]map[[4]int]int{}, fn: map[string]map[[4]int]int{}}
-	c := exec.Command("go", "test", "-c", "-o", p.exe, "-covermode=atomic", "-coverpkg=./...", group)
-	var out bytes.Buffer
-	c.Dir, c.Stdout, c.Stderr = ix.Dir, &out, &out
-	if err := runLimited(c, o.timeout, nil); err != nil {
-		return nil, fmt.Errorf("it can't be built: %w\n%s", err, out.String())
+	root, err := exec.Command("go", "env", "GOROOT", "GOFLAGS").Output()
+	if err != nil {
+		return nil, err
+	}
+	goroot, goflags, _ := strings.Cut(strings.TrimSpace(string(root)), "\n")
+	build := func(more ...string) error {
+		c := exec.Command("go", slices.Concat([]string{"test", "-c", "-o", p.exe, "-covermode=atomic", "-coverpkg=./..."}, more, []string{group})...)
+		var out bytes.Buffer
+		c.Dir, c.Stdout, c.Stderr = ix.Dir, &out, &out
+		if err := runLimited(c, o.timeout, nil); err != nil {
+			return fmt.Errorf("it can't be built: %w\n%s", err, out.String())
+		}
+		return nil
+	}
+	if !strings.Contains(goflags, "-overlay") { // it can only have one
+		log := filepath.Join(o.work, "log.go")
+		if err := errors.Join(os.WriteFile(log, goLog, 0o600), writeJSON(o.work, "overlay.json", map[string]any{"Replace": map[string]string{filepath.Join(goroot, "src", "internal", "testlog", "log.go"): log}})); err != nil {
+			return nil, err
+		}
+		p.early = build("-overlay="+filepath.Join(o.work, "overlay.json")) == nil
+	}
+	if !p.early {
+		if err := build(); err != nil {
+			return nil, err
+		}
 	}
 	for f, s := range ix.text { // the program has to be of the code that the index has
 		if b, err := os.ReadFile(filepath.Join(ix.Dir, filepath.FromSlash(f))); err != nil || string(b) != s {
@@ -531,20 +584,17 @@ func (golang) program(ix *Index, group string, o measuring) (program, error) {
 			p.at[k][x], p.fn[k][x] = n, i
 		}
 	}
-	root, err := exec.Command("go", "env", "GOROOT").Output()
-	if err != nil {
-		return nil, err
-	}
-	p.env = append(os.Environ(), "PWD="+p.dir, "PATH="+filepath.Join(strings.TrimSpace(string(root)), "bin")+string(filepath.ListSeparator)+os.Getenv("PATH")) // as go test does
+	p.env = append(os.Environ(), "PWD="+p.dir, "PATH="+filepath.Join(goroot, "bin")+string(filepath.ListSeparator)+os.Getenv("PATH")) // as go test does
 	return p, nil
 }
 
 func (p *goProgram) close() {}
 
-// one runs the program with one test, or with none, and gives how often each piece ran, or nothing if it didn't get to tell.
-func (p *goProgram) one(run string) (hits map[[2]int]int, m measured, out string, err error) {
-	cover, log := filepath.Join(p.o.work, "cover"), filepath.Join(p.o.work, "log")
-	if err := errors.Join(os.RemoveAll(cover), os.RemoveAll(log)); err != nil {
+// one runs the program with one test, or with none, and gives how often each piece ran, or nothing if it didn't get to tell. With wait it
+// lets that pass before the tests.
+func (p *goProgram) one(run string, wait time.Duration) (hits map[[2]int]int, m measured, out string, err error) {
+	cover, log, early := filepath.Join(p.o.work, "cover"), filepath.Join(p.o.work, "log"), filepath.Join(p.o.work, "early")
+	if err := errors.Join(os.RemoveAll(cover), os.RemoveAll(log), os.RemoveAll(early)); err != nil {
 		return nil, m, "", err
 	}
 	args := []string{"-test.paniconexit0", "-test.v", "-test.run=" + run, "-test.timeout=" + p.o.timeout.String(), "-test.coverprofile=" + cover, "-test.testlogfile=" + log}
@@ -553,7 +603,7 @@ func (p *goProgram) one(run string) (hits map[[2]int]int, m measured, out string
 	}
 	c := exec.Command(p.exe, args...)
 	var b bytes.Buffer
-	c.Dir, c.Env, c.Stdout, c.Stderr = p.dir, p.env, &b, &b
+	c.Dir, c.Env, c.Stdout, c.Stderr = p.dir, append(slices.Clone(p.env), "CODETRACE_EARLY="+early, fmt.Sprint("CODETRACE_WAIT=", int64(wait))), &b, &b
 	began := time.Now()
 	no := runLimited(c, p.o.timeout+time.Minute, nil)
 	m.took, out = time.Since(began), b.String()
@@ -564,8 +614,11 @@ func (p *goProgram) one(run string) (hits map[[2]int]int, m measured, out string
 	if no != nil {
 		m.result = "failed"
 	}
+	first, _ := os.ReadFile(early)
 	if l, err := os.ReadFile(log); err == nil {
-		m.reads = p.reads(string(l))
+		s, busy := strings.CutSuffix(string(first), "busy\n")
+		p.busy = p.busy || busy
+		m.reads, m.starts = p.reads(s + string(l))
 	}
 	prof, err := os.ReadFile(cover)
 	if err != nil || len(prof) == 0 {
@@ -632,9 +685,13 @@ func (p *goProgram) around() (map[[2]int]int, error) {
 var profilePiece = regexp.MustCompile(`^(.+):(\d+)\.(\d+),(\d+)\.(\d+) \d+ (\d+)$`)
 
 // reads are the files and variables that a test looked at, as Go's own cache of test results has them. Those outside of the repository
-// don't count.
-func (p *goProgram) reads(log string) (out []string) {
+// don't count, unless they are programs that it started.
+func (p *goProgram) reads(log string) (out, starts []string) {
 	top, pwd := p.ix.repository(), p.dir
+	own, err := filepath.EvalSymlinks(p.exe)
+	if err != nil {
+		own = p.exe
+	}
 	for _, l := range strings.Split(log, "\n") {
 		op, name, ok := strings.Cut(l, " ")
 		if !ok || strings.ContainsAny(name, "\r\n") {
@@ -653,6 +710,13 @@ func (p *goProgram) reads(log string) (out []string) {
 			pwd = name
 			continue
 		}
+		if op == "open" {
+			if name == p.exe || name == own || name == "/proc/self/exe" {
+				starts = append(starts, itself)
+			} else if runsMore(name) {
+				starts = append(starts, filepath.Base(name))
+			}
+		}
 		rel, err := filepath.Rel(p.ix.Dir, name)
 		if err != nil || !inside(top, name) || inside(p.o.work, name) {
 			continue
@@ -664,22 +728,56 @@ func (p *goProgram) reads(log string) (out []string) {
 			out = append(out, "x "+filepath.ToSlash(rel))
 		}
 	}
-	return
+	slices.Sort(starts)
+	return out, slices.Compact(starts)
+}
+
+// runsMore tells whether a file that a test opened is a program, which it then most likely started, and one that can run code of the
+// project. Which of both it did, Go doesn't note.
+func runsMore(name string) bool {
+	if runsNothing[strings.TrimSuffix(strings.ToLower(filepath.Base(name)), ".exe")] {
+		return false
+	}
+	if i, err := os.Stat(name); err != nil || !i.Mode().IsRegular() || runtime.GOOS != "windows" && i.Mode()&0o111 == 0 {
+		return false
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return true // it can be run and not read
+	}
+	defer f.Close()
+	b := make([]byte, 4)
+	n, _ := io.ReadFull(f, b)
+	return slices.ContainsFunc([]string{"#!", "\x7fELF", "MZ", "\xcf\xfa\xed\xfe", "\xce\xfa\xed\xfe", "\xca\xfe\xba\xbe"}, func(s string) bool { return strings.HasPrefix(string(b[:n]), s) })
+}
+
+// runsNothing are programs that tests often start and that don't run code of the project.
+var runsNothing = map[string]bool{}
+
+func init() {
+	for _, n := range strings.Fields("arp cat cc chmod chown clang cp date df diff du echo false file gcc git grep gzip head hostname id ifconfig ip kill ldconfig ln ls lsof mkdir mv openssl printf ps pwd rm sed sleep sort ssh-keygen stat stty sysctl tail tar test touch tr true tty uname uniq unzip wc which whoami zip") {
+		runsNothing[n] = true
+	}
 }
 
 func (p *goProgram) start() (m measured, _ []IndexTest, err error) {
 	var out string
-	if p.base, m, out, err = p.one("^$"); err != nil {
+	if p.base, m, out, err = p.one("^$", 0); err != nil {
 		return m, nil, err
 	}
 	if p.base == nil {
 		return m, nil, fmt.Errorf("it doesn't come to its end without a test, so nobody can tell what a test of it adds:\n%s", ends(out))
 	}
 	var more measured
-	if p.again, more, _, err = p.one("^$"); err != nil {
+	if p.again, more, _, err = p.one("^$", 200*time.Millisecond); err != nil {
 		return m, nil, err
 	}
-	m.reads, m.told = append(m.reads, more.reads...), true
+	m.reads, m.starts, m.told, m.blind = append(m.reads, more.reads...), slices.Compact(slices.Sorted(slices.Values(slices.Concat(m.starts, more.starts)))), true, !p.early
+	if p.busy {
+		if err := p.watch(time.Second); err != nil {
+			return m, nil, err
+		}
+	}
 	var ran, odd [][2]int
 	for k, n := range p.base {
 		if n != p.again[k] {
@@ -699,14 +797,40 @@ func (p *goProgram) start() (m measured, _ []IndexTest, err error) {
 	return m, nil, nil
 }
 
+// watch lets the program wait without a test. What runs more often then does so by itself, so when it runs during a test, nobody can tell
+// whether that called it.
+func (p *goProgram) watch(d time.Duration) error {
+	d = min(d, p.o.timeout/2)
+	if d <= p.waited {
+		return nil
+	}
+	hits, _, _, err := p.one("^$", d)
+	for k, n := range hits {
+		if n != p.base[k] {
+			p.again[k] = n
+		}
+	}
+	p.waited = d
+	return err
+}
+
 func (p *goProgram) run(t IndexTest) (measured, error) {
-	hits, m, out, err := p.one("^" + regexp.QuoteMeta(t.Name) + "$")
+	hits, m, out, err := p.one("^"+regexp.QuoteMeta(t.Name)+"$", 0)
+	if err == nil && p.busy && m.took > p.waited {
+		err = p.watch(2 * m.took)
+	}
 	if err != nil {
 		return m, err
 	}
-	how := ""
+	how, skips, all := "", 0, 0
 	for _, x := range regexp.MustCompile(`(?m)--- (PASS|FAIL|SKIP): `+regexp.QuoteMeta(t.Name)+` \(`).FindAllStringSubmatch(out, -1) {
 		how = x[1] // the last is the test's own, others are of what it started
+		if all++; how == "SKIP" {
+			skips++
+		}
+	}
+	if t.Twins && skips < all && how == "SKIP" { // the other one ran
+		how = "PASS"
 	}
 	switch {
 	case how == "" && m.result == "passed":
@@ -730,6 +854,8 @@ func (p *goProgram) run(t IndexTest) (measured, error) {
 			if n > 0 {
 				maybe = append(maybe, k)
 			}
+		} else if n > a && a > 0 && !p.early { // it isn't known whether something runs in the background
+			maybe = append(maybe, k)
 		} else if n > a {
 			ran = append(ran, k)
 		}

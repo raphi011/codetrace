@@ -36,11 +36,13 @@ type survey struct {
 	Tests  []IndexTest // with own. If Listed is false, they are only known once a program of their group ran
 	Listed bool
 	Notes  []string
+	Gaps   []Gap
 }
 type surveyGroup struct {
-	Shared  string // hash of what all its tests depend on, whatever they reach
-	All     string // the same with every function, for tests of which it isn't known what they reach
-	Listing string // of what tells which tests there are, if not Listed
+	Shared  string          // hash of what all its tests depend on, whatever they reach
+	All     string          // the same with every function, for tests of which it isn't known what they reach
+	Listing string          // of what tells which tests there are, if not Listed
+	Pkgs    map[string]bool // that its program is made of, or nil if nobody can say that
 }
 
 // measuring is how the tests run.
@@ -63,8 +65,11 @@ type measured struct {
 	ran, maybe  []part // by the functions of the survey. Of the start, maybe is what isn't the same each time
 	touch       []int
 	reads       []string // see input
+	starts      []string // programs, see IndexTest.Starts
 	open        bool     // of a start: it isn't known what runs after the tests
+	blind       bool     // of a start: nor what the program read before them
 	notes       []string // of a start: what else a reader should know
+	gaps        []Gap    // of a start
 	took        time.Duration
 }
 
@@ -143,6 +148,7 @@ func (ix *Index) take(s *survey) {
 		was[k] = i
 	}
 	ix.survey, ix.Tool, ix.Module, ix.Files, ix.Fns, ix.Notes = s, s.Tool, s.Module, s.Files, s.Fns, s.Notes
+	ix.Gaps = s.Gaps
 	now, same := map[int]int{}, map[int]bool{}
 	for i, k := range ix.keys() {
 		if o, ok := was[k]; ok {
@@ -203,7 +209,7 @@ func (ix *Index) take(s *survey) {
 		if !ok {
 			continue
 		}
-		t.Result, t.Told, t.Why, t.Date, t.Took, t.With, t.Sum, t.Inputs = o.Result, o.Told, o.Why, o.Date, o.Took, o.With, o.Sum, o.Inputs
+		t.Result, t.Told, t.Why, t.Date, t.Took, t.With, t.Sum, t.Inputs, t.Starts = o.Result, o.Told, o.Why, o.Date, o.Took, o.With, o.Sum, o.Inputs, o.Starts
 		var a, b, c []int
 		var x, y bool
 		t.Ran, a, x = move(o.Ran)
@@ -251,6 +257,7 @@ func (ix *Index) judge() {
 			t.State = fresh
 		}
 	}
+	ix.changed()
 }
 
 func (ix *Index) sumOf(keys []string, t IndexTest) string {
@@ -282,7 +289,8 @@ func (ix *Index) sum(keys []string, shared string, fns []part, more []int, own s
 }
 
 // input is the hash of something that a test reads: "e NAME" of an environment variable, "s FILE" of what is outside of functions in a
-// source file, "f FILE" of a file or the list of a folder, and "x FILE" of whether it is there and what it is.
+// source file, "f FILE" of a file or the list of a folder, and "x FILE" of what can be asked of it without
+// opening it: whether it is there and what it is, and of a file its size and when it was changed, as in Go's own cache of test results.
 func (ix *Index) input(n string) string {
 	if v, ok := ix.values[n]; ok {
 		return v
@@ -298,7 +306,9 @@ func (ix *Index) input(n string) string {
 		v = ix.Files[name].Shared
 	case "x":
 		if i, err := os.Stat(p); err == nil {
-			v = i.Mode().Type().String()
+			if v = i.Mode().String(); !i.IsDir() { // a folder changes with all that is put into it, such as what a test writes
+				v += fmt.Sprint(" ", i.Size(), " ", i.ModTime().UnixNano())
+			}
 		}
 	case "f":
 		i, err := os.Stat(p)
@@ -470,14 +480,16 @@ func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, t
 		return nil
 	}
 	p, err := m.program(ix, name, how)
-	if errors.Is(err, errMoving) {
+	if errors.Is(err, errMoving) || errors.Is(err, errLacking) {
 		return err
 	} else if err != nil {
 		return fail(err)
 	}
 	defer p.close()
 	x, tests, err := p.start()
-	if err != nil {
+	if errors.Is(err, errLacking) {
+		return err
+	} else if err != nil {
 		return fail(err)
 	}
 	mu.Lock()
@@ -491,10 +503,10 @@ func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, t
 	if sum := ix.sum(keys, s.Shared, slices.Concat(x.ran, x.maybe), x.touch, "", inputs); sum != g.Sum { // then all of them run again
 		g.Sum = sum
 	}
-	g.Touch, g.Open = x.touch, x.open
+	g.Touch, g.Open, g.Blind, g.Starts = x.touch, x.open, x.blind, x.starts
 	g.Start, g.Unsure, g.Inputs, g.Why, g.Listing = x.ran, x.maybe, inputs, "", s.Listing
 	if !ix.survey.Listed {
-		ix.Notes = x.notes
+		ix.Notes, ix.Gaps = x.notes, x.gaps
 		had := map[string]IndexTest{}
 		for _, t := range ix.Tests {
 			if t.Group == name {
@@ -528,7 +540,7 @@ func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, t
 		i := ix.test(t.ID)
 		n := &ix.Tests[i]
 		n.Told, n.Result, n.Why, n.Date, n.Took = x.told, x.result, x.why, time.Now().Format(day), int(x.took.Milliseconds())
-		n.Ran, n.Maybe, n.Touch, n.Was, n.With = x.ran, x.maybe, x.touch, nil, g.Sum
+		n.Ran, n.Maybe, n.Touch, n.Was, n.With, n.Starts = x.ran, x.maybe, x.touch, nil, g.Sum, x.starts
 		n.Inputs = ix.reading(x.reads)
 		n.Sum = ix.sumOf(keys, *n)
 		n.State, done[t.ID] = fresh, true
@@ -548,6 +560,9 @@ func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, t
 }
 
 var errMoving = errors.New("the source changed while it was indexed. Run codetrace index again")
+
+// errLacking is for what the project needs and this machine doesn't have. What would be measured without it would be wrong.
+var errLacking = errors.New("it can't be indexed here")
 
 func defaultWorkers() int { return runtime.GOMAXPROCS(0) }
 
@@ -572,10 +587,11 @@ func (ix *Index) keepRecording(t *Trace, test string, now bool) (int, error) {
 	}
 	r := t.digest()
 	r.Test = test
-	if i := ix.test(test); now && i >= 0 && ix.survey != nil {
-		r.Own, r.With = ix.Tests[i].own, ix.survey.Groups[ix.Tests[i].Group].Shared
-	} else if i := slices.IndexFunc(ix.Recordings, func(o Recording) bool { return o.Sum == r.Sum && o.Test == test }); i >= 0 {
-		r.Own, r.With = ix.Recordings[i].Own, ix.Recordings[i].With
+	if i := slices.IndexFunc(ix.Recordings, func(o Recording) bool { return o.Sum == r.Sum && o.Test == test }); !now && i >= 0 {
+		o := ix.Recordings[i]
+		r.Own, r.With, r.Reads, r.Cover, r.Left = o.Own, o.With, o.Reads, o.Cover, o.Left
+	} else if now {
+		ix.witness(&r)
 	}
 	r.File = "recordings/" + fileName(cmp.Or(test, t.Title)) + "-" + r.Sum[:8] + ".json"
 	b, err := json.Marshal(t)
@@ -602,11 +618,69 @@ func (ix *Index) keepRecording(t *Trace, test string, now bool) (int, error) {
 	return slices.IndexFunc(ix.Recordings, func(o Recording) bool { return o.File == r.File }), ix.save()
 }
 
+// witness notes what a recording that was just made can't tell itself: what its test is, what that read, and what it reached by the coverage.
+func (ix *Index) witness(r *Recording) {
+	if r.Skip != "" {
+		r.Left = map[string]string{}
+		if l, err := ix.leftBy(r.Skip); err == nil {
+			for _, f := range l {
+				r.Left[f] = hashFile(filepath.Join(ix.Dir, filepath.FromSlash(f)))
+			}
+		}
+	}
+	i := ix.test(r.Test)
+	if i < 0 || ix.survey == nil {
+		return
+	}
+	t := ix.Tests[i]
+	r.Own, r.With = t.own, ix.survey.Groups[t.Group].Shared
+	g := ix.Groups[t.Group]
+	if !t.Told || t.State != fresh || g == nil {
+		return
+	}
+	r.Reads, r.Cover = map[string]string{}, map[string]string{}
+	for _, k := range []int{t.Inputs, g.Inputs} {
+		if k < len(ix.Inputs) {
+			for _, n := range ix.Inputs[k] {
+				delete(ix.values, n) // the test may have changed it itself
+				r.Reads[n] = ix.input(n)
+			}
+		}
+	}
+	keys := ix.keys()
+	for _, p := range slices.Concat(t.Ran, t.Maybe) {
+		r.Cover[keys[p[0]]] = ix.Fns[p[0]].Hash
+	}
+}
+
+// leftBy lists the source files that an option -skip leaves out.
+func (ix *Index) leftBy(skip string) (out []string, err error) {
+	re, err := regexp.Compile(skip)
+	if err != nil {
+		return nil, err
+	}
+	a, err := pick(ix.Adapter, ix.Dir)
+	if err != nil {
+		return nil, err
+	}
+	l, err := a.language()
+	if err != nil {
+		return nil, err
+	}
+	all, err := l.sources(ix.Dir, nil)
+	return slices.DeleteFunc(all, func(f string) bool { return !re.MatchString(f) }), err
+}
+
 // digest is what the index keeps of a recording: the functions that were called, and from where.
 func (t *Trace) digest() Recording {
-	r := Recording{Sum: callsSum(t), Title: t.Title, Command: t.Command, Date: t.Date, Git: t.Git, Result: t.Test, Calls: len(t.Nodes), Differs: len(t.Check.Mismatches), Checked: t.Check.checked(), Files: map[string]string{}, Fns: []RecordedFn{}, Edges: []recordedEdge{}}
+	r := Recording{Unsaid: t.Made == nil, Sum: callsSum(t), Title: t.Title, Command: t.Command, Date: t.Date, Git: t.Git, Result: t.Test, Calls: len(t.Nodes), Differs: len(t.Check.Mismatches), Checked: t.Check.checked(), Files: map[string]string{}, Fns: []RecordedFn{}, Edges: []recordedEdge{}}
 	for f, s := range t.Files {
 		r.Files[f] = hash([]byte(s))
+	}
+	if t.Made != nil {
+		r.Skip, r.Redact = t.Made.Skip, t.Made.Redact
+	} else {
+		r.Hidden = strings.Contains(jsonText(t.Nodes), redacted)
 	}
 	names := keys(len(t.Fns), func(i int) (string, string, int) { return t.Fns[i].File, t.Fns[i].Name, t.Fns[i].Line })
 	at := map[int]int{}
@@ -675,7 +749,8 @@ func (t *Trace) digest() Recording {
 // place finds the functions of the recordings among those of the code as it is now.
 func (ix *Index) place() error {
 	at := map[string]int{}
-	for i, k := range ix.keys() {
+	ix.keyed = ix.keys()
+	for i, k := range ix.keyed {
 		at[k] = i
 	}
 	home, err := indexHome(ix.Dir)
@@ -694,10 +769,11 @@ func (ix *Index) place() error {
 			}
 			r.at[k] = n
 		}
-		r.Since = Since{}
+		r.Since = Since{Unread: r.Reads == nil}
 		if t := ix.test(r.Test); t >= 0 && r.With != "" && ix.survey != nil {
-			r.Since = Since{Known: true, Test: r.Own != ix.Tests[t].own, With: r.With != ix.survey.Groups[ix.Tests[t].Group].Shared}
+			r.Since.Known, r.Since.Test, r.Since.With = true, r.Own != ix.Tests[t].own, r.With != ix.survey.Groups[ix.Tests[t].Group].Shared
 		}
+		ix.since(r, at)
 		for _, f := range slices.Sorted(maps.Keys(r.Files)) {
 			s, ok := ix.text[f]
 			if !ok { // gone, or only left out of the index
@@ -710,6 +786,7 @@ func (ix *Index) place() error {
 		}
 	}
 	ix.ages()
+	ix.changed()
 	return nil
 }
 

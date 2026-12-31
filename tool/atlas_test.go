@@ -185,7 +185,7 @@ func TestAtlasEdges(t *testing.T) {
 		t.Errorf("%q", steps)
 	}
 	s := printed(t, a.print)
-	has(t, s, "Which others there are, and what tests reach, isn't known for "+ix.Lang.Name, "That is no proof that there is none", "desk.enter (desk/desk.kt:2), ran 3 functions: recording 1, call 0\n", "    calls made.bank (1), made.road (1)", "To see more calls: codetrace index record -run TEST", ".json (DeskTest.enters, whether the test or code outside of functions has changed since isn't known)")
+	has(t, s, "Which others there are, and what tests reach, isn't known for "+ix.Lang.Name, "That is no proof that there is none", "desk.enter (desk/desk.kt:2), ran 3 functions: recording 1, call 0\n", "    calls made.bank (1), made.road (1)", "To see more calls: codetrace index record -run TEST", ".json (DeskTest.enters, whether the test, what it read or code outside of functions has changed since isn't known)")
 	if strings.Contains(s, "No test reaches") || strings.Contains(s, "idle") {
 		t.Errorf("it says what it can't know:\n%s", s)
 	}

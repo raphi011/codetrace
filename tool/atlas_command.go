@@ -21,15 +21,15 @@ import (
 func atlasCommand(args []string) {
 	out, quiet, text, n := "", false, false, 0
 	k := take{}
-	dir, names, _ := flags("atlas [PACKAGE|FUNCTION]", "one map of a whole project, from its index: packages and which call each other, where to start, what many tests need, what none reaches and what isn't known. It opens a page, and with -text or a name it prints", args, func(fl *flag.FlagSet) {
+	dir, names, fl := flags("atlas [PACKAGE|FUNCTION]", "one map of a whole project, from its index: packages and which call each other, where to start, what many tests need, what none reaches and what isn't known. It opens a page, and with -text or a name it prints", args, func(fl *flag.FlagSet) {
 		fl.BoolVar(&text, "text", false, "print it, for an agent or the terminal")
 		fl.StringVar(&out, "o", "", "page to write (default: beside the index, in the user's cache). It has source and names, so keep it out of a repository")
 		fl.BoolVar(&quiet, "no-open", false, "only write the page")
 		fl.IntVar(&n, "record", 0, "before that, record up to this many tests into the index: "+coverSays)
-		fl.StringVar(&k.redact, "redact", "", "for -record: regexp of names whose values to redact")
+		fl.StringVar(&k.redact, "redact", "", "for -record: regexp of names whose values to redact. What was redacted in a recording of the test before stays so, unless this is given as ''")
 		fl.DurationVar(&k.timeout, "timeout", defaultLimit, "for -record: stop a test after this long")
 	})
-	if n > 0 {
+	if k.said = chosen(fl); n > 0 {
 		recordMost(dir, n, k)
 	}
 	ix, err := openIndex(dir)
@@ -117,14 +117,11 @@ func recordMost(dir string, n int, k take) {
 		fmt.Printf("%s reaches %s\n", oneLine(t.ID), count(next[0].Adds, "function that no recording has", "functions that no recording has"))
 		k.dir, k.skip, k.title = ix.Dir, ix.Options.Skip, t.Name
 		k.run, k.pkg = ix.runs(next[0].Test)
-		tr, err := k.trace()
+		at, tr, err := ix.takeIn(k)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  it can't be recorded: %s\n", calm(err.Error()))
 			continue
 		}
-		tr.fromCache()
-		at, err := ix.keepRecording(tr, t.ID, true)
-		must(err)
 		p, err := ix.recording(at)
 		must(err)
 		fmt.Printf("  %d calls, %s -> %s\n", tr.Check.Enters, tr.Check.brief(), p)
@@ -466,7 +463,9 @@ func (a *atlas) state(f atlasFn) string {
 	s := ""
 	switch f.State {
 	case reached:
-		s = "reached by " + count(f.Tests, "test", "tests")
+		if s = "reached by " + count(f.Tests, "test", "tests"); f.Tests == 0 {
+			s = "seen in a recording that doesn't tell of which test it is"
+		}
 	case atStart:
 		s = "only runs before or after the tests"
 	case unreached:

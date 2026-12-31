@@ -187,6 +187,64 @@ func (c *Changes) fn(name string) ChangedFn {
 	return ChangedFn{State: "not listed"}
 }
 
+// What was redacted stays so in a new file, whether the old one or a recording in the index had it, and only the user can say otherwise.
+func TestChangesStayHidden(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	src := "package till\n\ntype Card struct{ Pin, Code, Name string }\n\nfunc Open(c Card) string { return c.Name }\n"
+	dir := branch(t, map[string]string{"go.mod": "module till\n\ngo 1.25\n", "till.go": src, "till_test.go": "package till\n\nimport \"testing\"\n\nfunc TestOpen(t *testing.T) { Open(Card{\"pin-7\", \"code-8\", \"Ann\"}) }\n"},
+		map[string]string{"till.go": strings.Replace(src, "return c.Name", "n := c.Name; return n", 1)})
+	path := filepath.Join(t.TempDir(), "changes.json")
+	make := func(args ...string) (string, string) {
+		said := printed(t, func() { changesCommand(append([]string{"-dir", dir, "-t", path, "-times", "1"}, args...)) })
+		return jsonText(openChanges(path).after[0].Nodes), said
+	}
+	for _, x := range []struct {
+		args     []string
+		pin, has bool // whether they can be read
+		say      string
+	}{
+		{nil, true, true, ""},
+		{[]string{"-redact", "pin"}, false, true, ""},
+		{nil, false, true, "with -redact pin, as"},
+		{[]string{"-redact", "code"}, false, false, "with -redact 'pin|code'"},
+		{[]string{"-redact", "code"}, false, false, "with -redact 'pin|code'"},
+		{[]string{"-redact", ""}, true, true, ""},
+	} {
+		nodes, said := make(x.args...)
+		if strings.Contains(nodes, "pin-7") != x.pin || strings.Contains(nodes, "code-8") != x.has || !strings.Contains(said, x.say) || x.say == "" && strings.Contains(said, "with -redact") {
+			t.Errorf("%q: %s\n%s", x.args, nodes, said)
+		}
+	}
+	printed(t, func() { indexCommand([]string{"record", "-dir", dir, "-run", "^TestOpen$", "-redact", "code"}) })
+	if nodes, said := make(); strings.Contains(nodes, "code-8") || !strings.Contains(said, "with -redact code") {
+		t.Error("the index had it redacted:", nodes, said)
+	}
+}
+
+// Tests that ask for the time or the size of a file run again only if there is a reason: a copy has other times than the project.
+func TestChangesOfTimes(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	src := "package till\n\nimport \"os\"\n\nfunc Size() int64 { i, _ := os.Stat(\"list.txt\"); return i.Size() }\n"
+	dir := branch(t, map[string]string{"go.mod": "module till\n\ngo 1.25\n", "list.txt": "a\n", "till.go": src, "till_test.go": "package till\n\nimport \"testing\"\n\nfunc TestSize(t *testing.T) { Size() }\n"},
+		map[string]string{"till.go": strings.Replace(src, "return i.Size()", "n := i.Size(); return n", 1)})
+	ran := regexp.MustCompile(`(?m)^  (\d+) tests? run in`)
+	for n, want := range []string{"1", "0"} {
+		was := errout
+		errout = must1(os.Create(filepath.Join(t.TempDir(), "said")))
+		walked(t, dir, "-times", "1")
+		said := string(must1(os.ReadFile(errout.Name())))
+		errout.Close()
+		errout = was
+		if l := ran.FindAllStringSubmatch(said, -1); len(l) != 2 || l[0][1] != want || l[1][1] != want {
+			t.Errorf("time %d: %s", n+1, said)
+		}
+	}
+}
+
 func (f ChangedFn) has(s string) bool {
 	return slices.ContainsFunc(f.Diffs, func(d Diff) bool { return strings.Contains(d.String(), s) })
 }

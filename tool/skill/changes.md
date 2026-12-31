@@ -17,7 +17,7 @@
 - `can't be matched`, `not matched` and `unknown`: say so, don't guess.
 - `NOT CHANGED, BUT DIFFERENT`: what the change does to code that it doesn't touch.
 
-`-run '^TestName$' -pkg ./api` takes a test that shows more than the chosen ones. `-times 5` tells chance from change more surely. `-redact` hides values, and what is hidden isn't compared.
+`-run '^TestName$' -pkg ./api` takes a test that shows more than the chosen ones. `-times 5` tells chance from change more surely. `-redact` hides values, and what is hidden isn't compared. What was redacted before stays so: never give `-redact ''` without asking the user.
 
 ## Words
 ```json

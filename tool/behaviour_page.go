@@ -71,8 +71,8 @@ func indexDir(path string) (dir string, err error) {
 	}
 	defer f.Close()
 	d := json.NewDecoder(io.LimitReader(f, 1<<16))
-	for _, want := range []any{json.Delim('{'), "index", float64(indexVersion), "dir"} {
-		if t, err := d.Token(); err != nil || t != want {
+	for i, want := range []any{json.Delim('{'), "index", float64(indexVersion), "dir"} {
+		if t, err := d.Token(); err != nil || t != want && (i != 2 || t != float64(1)) { // see loadIndex
 			return "", errors.New("this is no index")
 		}
 	}
@@ -98,11 +98,7 @@ func (ix *Index) listFns() []listedFn {
 	for i, f := range ix.Fns {
 		r := ix.reach(i)
 		x := listedFn{Name: oneLine(ix.fname(i)), Key: keys[i], File: oneLine(f.File), Line: f.Line, State: r.State}
-		for _, h := range r.Hits {
-			if !h.Old && h.Test >= 0 {
-				x.Tests++
-			}
-		}
+		x.Tests, _ = r.tests(ix)
 		for _, s := range ix.recordingsOf(i) {
 			if s.Old {
 				x.Old += s.Calls + s.Counted

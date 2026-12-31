@@ -124,7 +124,8 @@ Coverage doesn't tell which function called which. Only recordings do, so `index
 - It works for Go, and for Python with pytest or unittest. For Java, Kotlin, C# and other adapters `index` refuses: there the index only has what recordings show.
 - Each test has a process of its own, so a large suite takes longer than usual the first time. `-pkg` and `-run` choose some tests, `-short` is that of `go test`. Tests of one Go package never run at once, and `-p 1` also keeps packages apart, such as for a database that they share.
 - Go: `init` functions and `TestMain` run for every test, so they count for none. Files with cgo or `//line` comments aren't looked at.
-- Nobody sees what other programs do that a test starts, nor when something changes outside of the repository. `index -all` runs all tests again.
+- Nobody sees what other programs do that a test starts, so a function that such a program could run is "unknown", not "reached by none". It is the same for tests that can't run here, such as those behind a build tag, in another module or, in Python, in a file that can't be loaded. Nor does anybody see when something changes outside of the repository. `index -all` runs all tests again.
+- A test that is recorded again keeps the `-skip` and `-redact` of its recording. Only `-redact ''` records the hidden values.
 
 The index is in your user cache folder and holds names, source and real values. `index remove` deletes it. [tool/INDEX.md](tool/INDEX.md) describes the file and what other code can ask it.
 
@@ -137,7 +138,7 @@ The index is in your user cache folder and holds names, source and real values. 
 It is what was seen, not a specification, so it says in how many calls, recordings and tests, and which tests reach the function without a recording, with the command that makes one.
 
 - Many calls become a few **ways through the function**: calls went the same way if the same pieces of its code began, however often, and if they ended alike, with a result, an error or a panic. The example of each is the call with the shortest values, if there is one of which none was cut or hidden.
-- **The same arguments, another result** is shown with whether the receiver was recorded the same, and without a reason: nobody knows it. Where the recording tells objects apart, it also says if one object was the receiver with each of these results, or if none was for two of them. That only holds within one recording. Results that were cut or redacted can be the same, so they don't count. Arguments that weren't recorded in full are named.
+- **The same arguments, another result** is shown with whether the receiver was recorded the same, and without a reason: nobody knows it. Where the recording tells objects apart, it also says if one object was the receiver with each of these results, or if none was for two of them. That only holds within one recording. Results that were cut or redacted can be the same, so they don't count. Arguments that weren't recorded in full are named, and in Go also those whose type is an interface or has a pointer: `1` as an `int` and as an `int64`, or two errors with one text, are written alike and aren't the same.
 - Recordings from before a change are kept apart, also when only something that the function called has changed, or a type, a variable or a library. If only the test has changed, its calls stay, and the test is listed as one to record again.
 - **Never ran** are lines that no test runs, by the index, which is only said when all tests are known and up to date. For others it says "unknown" and why.
 - Calls over the limit of a recording are counted. What they did, nobody has seen.
@@ -176,7 +177,8 @@ The page has the stops with what each teaches, what to know before it and why it
 
 **The path file can be in the repository**, so that a team shares it. It names tests and has no source and no recording. The stories are in files of their own, which the stops name in `notes`, and can be there, too: they have the words, numbers of lines and the values that the evidence names, so look at those first. Everybody else runs `codetrace index` once for Python, then `path record`, which records the tests on their machine and checks the stories against that. A story about a value that is another one in each run, such as a random ID, is rejected then. The recordings and the pages stay in your cache, as they hold source and real values.
 
-- Whether a stop is out of date goes by the functions that ran, the test itself, and all that is outside of functions, such as types and helpers of the tests. After `index add` nobody knows what the test was, and the page says so. What a test reads from files, other programs or the network isn't looked at.
+- Whether a stop is out of date goes by the functions that ran, the test itself, all that is outside of functions, such as types and helpers of the tests, and the files and variables that the test read. Those are only known if `codetrace index` ran the test before it was recorded, and else the page says so. After `index add` nobody knows what the test was, either. What a test gets from other programs or the network isn't looked at.
+- A stop with another `skip` or `redact` than its recording counts as not recorded, and `path record` records it again. More may be redacted in the recording than the stop says.
 - A story that holds can still be out of date in its words: only its values and lines are checked.
 - For languages that `index` can't measure, name the tests yourself. What the path leaves out is then unknown.
 
@@ -196,7 +198,7 @@ The page has the differences beside the diff, with a sign at each changed line f
 
 It works for Go and Python. For Java, Kotlin, C# and other adapters nobody knows which tests run a line, so there you name one with `-run`, and which other tests run the changed lines stays unknown.
 
-Your repository, its branches and your own index stay as they are. But tests are programs that can do all that you can. If you name a head that isn't checked out, or if commits are by somebody else, it first tells what it would run and asks. Read it, then answer, or give `-yes` in a script. Who wrote a commit is only what the commit says. A file that this machine didn't make says so. It holds source and real values: add `changes.json` and `changes.html` to `.gitignore`.
+Your repository, its branches and your own index stay as they are. But tests are programs that can do all that you can. If you name a head that isn't checked out, or if commits are by somebody else, it first tells what it would run and asks. Read it, then answer, or give `-yes` in a script. Who wrote a commit is only what the commit says. A file that this machine didn't make says so. What was redacted in the file before, or in recordings of the index, is redacted again, unless you say `-redact ''`. It holds source and real values: add `changes.json` and `changes.html` to `.gitignore`.
 
 ## Reviews
 A finding is a story of its own, and codetrace only takes it when a recording shows what it claims:

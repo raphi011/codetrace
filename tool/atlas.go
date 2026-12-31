@@ -85,6 +85,7 @@ type atlasFn struct {
 	State   string      `json:"state"`
 	Why     int         `json:"why"`     // in Whys, or -1
 	Tests   int         `json:"tests"`   // that reach it, and are up to date
+	Others  int         `json:"others"`  // recordings that have it, and don't tell of which test they are
 	Hits    []atlasHit  `json:"hits"`    // the best of them, and then those of before a change
 	More    int         `json:"more"`    // hits that aren't in the list
 	Maybe   int         `json:"maybe"`   // tests of which nobody can say
@@ -253,7 +254,7 @@ func (ix *Index) cover(n int, not map[string]bool) (out []atlasNext) {
 func (ix *Index) atlas(at string) *atlas {
 	a := &atlas{Title: "Map of " + oneLine(cmp.Or(ix.Module, filepath.Base(ix.Dir))), Module: oneLine(ix.Module), Root: ix.Dir, Lang: ix.Lang, Tool: ix.Tool, Date: ix.Date,
 		Pkgs: []atlasPkg{}, Fns: []atlasFn{}, Whys: []string{}, Edges: []atlasEdge{}, Flows: []atlasFlow{}, Starts: []int{}, Doors: []int{}, Hot: []atlasHot{}, Tests: []atlasTest{}, Recs: []atlasRecording{}, Pages: []atlasPage{},
-		Files: map[string]string{}, Dark: append([]string{}, ix.dark()...), Notes: append([]string{}, ix.Notes...), Unlisted: ix.Unlisted, Known: atlasKnown{States: map[string]int{}}, ix: ix, opt: at}
+		Files: map[string]string{}, Dark: append([]string{}, ix.dark()...), Notes: append([]string{}, ix.notes()...), Unlisted: ix.Unlisted, Known: atlasKnown{States: map[string]int{}}, ix: ix, opt: at}
 	calmList(oneLine, a.Dark)
 	calmList(calm, a.Notes)
 	a.functions()
@@ -288,6 +289,7 @@ func (ix *Index) atlas(at string) *atlas {
 		if pkg != "" {
 			do += " -pkg " + inShell(pkg)
 		}
+		do += ix.optionsFor(t.ID)
 		a.Tests = append(a.Tests, atlasTest{ID: oneLine(t.ID), Result: t.Result, State: t.State, Do: oneLine(do)})
 		if t.State != fresh {
 			a.Known.Stale++
@@ -403,10 +405,8 @@ func (ix *Index) within(pkg string) string {
 func (a *atlas) function(i int) (atlasFn, string) {
 	ix, f, r := a.ix, a.ix.Fns[i], a.ix.reach(i)
 	out := atlasFn{Name: oneLine(ix.fname(i)), Own: oneLine(f.Name), File: oneLine(f.File), Line: f.Line, End: f.End, Lit: f.Lit, In: -1, Old: f.Old, State: r.State, Hits: []atlasHit{}, Maybe: len(r.Maybe), Seen: []atlasSeen{}}
+	out.Tests, out.Others = r.tests(ix)
 	for _, h := range r.Hits {
-		if !h.Old {
-			out.Tests++
-		}
 		if len(out.Hits) < mostHits {
 			out.Hits = append(out.Hits, atlasHit{h.Test, h.Ran, h.Of, h.Fns, h.Old, h.Recording, h.Call})
 		} else {

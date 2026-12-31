@@ -1,25 +1,26 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // The index of a project: which tests reach which functions and lines, and which calls recordings have seen.
 // INDEX.md describes the file and what can be asked. Three things are never mixed: what the coverage of a test
 // says, what a recording saw, and what nobody knows.
 
-const indexVersion = 1
+const indexVersion = 2
 
 // Index is what openIndex gives. Functions, tests and recordings are known by their place in it, which holds until the next openIndex.
 type Index struct {
@@ -38,8 +39,13 @@ type Index struct {
 	Inputs     [][]string            `json:"inputs"` // what tests read, see input
 	Recordings []Recording           `json:"recordings"`
 	Notes      []string              `json:"notes,omitempty"` // what else a reader should know, in sentences
+	Gaps       []Gap                 `json:"gaps,omitempty"`  // tests that aren't in Tests, and why
 	Unlisted   bool                  `json:"-"`               // there may be tests that aren't in Tests, as the files with tests changed
 
+	asking sync.Mutex
+	known  *turned           // see index_reach.go
+	at     map[string]int    // where a test is, if it still is there
+	keyed  []string          // keys, as place found them
 	text   map[string]string // the source as it is now
 	survey *survey
 	values map[string]string  // of inputs, as they are now
@@ -56,6 +62,13 @@ func (ix *Index) repository() string {
 	return topRepository(ix.Dir)
 }
 func (ix *Index) home() string { return cmp.Or(ix.of, ix.Dir) }
+
+// Gap are tests of the project that the index doesn't have. As long as there are any, it isn't certain that no test reaches a function.
+type Gap struct {
+	What string   `json:"what"`
+	Why  string   `json:"why"`
+	Pkgs []string `json:"pkgs,omitempty"` // they can only reach functions of these packages. With none they can reach all
+}
 
 // IndexOptions are how the tests run, and stay for the next refresh.
 type IndexOptions struct {
@@ -96,6 +109,9 @@ type TestGroup struct {
 	Listing string `json:"listing,omitempty"`
 	Inputs  int    `json:"inputs"`
 	Why     string `json:"why,omitempty"` // why its tests couldn't run
+
+	Starts []string `json:"starts,omitempty"` // programs that it starts, whatever test runs, see IndexTest
+	Blind  bool     `json:"blind,omitempty"`  // it isn't known what it reads before its tests
 }
 type IndexTest struct {
 	ID     string `json:"id"`
@@ -116,7 +132,10 @@ type IndexTest struct {
 	Sum    string `json:"sum,omitempty"`   // of what it depends on, when it ran
 	With   string `json:"with,omitempty"`  // the Sum of its group then
 	Inputs int    `json:"inputs"`
-	State  string `json:"-"` // fresh, stale or new
+	Twins  bool   `json:"twins,omitempty"` // two functions with this name, which only run together
+	State  string `json:"-"`               // fresh, stale or new
+
+	Starts []string `json:"starts,omitempty"` // programs that it started and that can run code of the project, which nobody sees. itself is a copy of the test program
 
 	own string // its own code, if that isn't in Fns
 }
@@ -134,6 +153,7 @@ type Hit struct {
 	Ran, Of   int  // pieces of the function, 0 of 0 if only a recording tells
 	Fns       int  // how many functions the test reaches
 	Old       bool // that was before the code or the test changed
+	Gone      bool // with Old: by now it is known that the test doesn't reach it any more. Only a recording has it
 	Recording int  // one that has a call of the function by this test, or -1
 	Call      int  // the first such call in it
 }
@@ -192,12 +212,19 @@ type Recording struct {
 	With    string            `json:"with,omitempty"`    // of what all tests of its group depend on, see surveyGroup. Empty if it isn't known
 	Fns     []RecordedFn      `json:"fns"`
 	Edges   []recordedEdge    `json:"edges"`
-	Flows   []recordedFlow    `json:"flows"` // null if it was taken in before they were written down
-	Changed []string          `json:"-"`     // those files that aren't as recorded any more
-	Lost    int               `json:"-"`     // functions that aren't there any more. Their edges are left out
-	Since   Since             `json:"-"`     // what else has changed
-	Below   [][]int           `json:"below"` // for each of Fns, those that ran below its calls. Null if it was taken in before that was written down
-	Age     Age               `json:"-"`     // whether it has to be recorded again
+	Flows   []recordedFlow    `json:"flows"`            // null if it was taken in before they were written down
+	Skip    string            `json:"skip,omitempty"`   // the options that it was made with, and
+	Redact  []string          `json:"redact,omitempty"` // each of them hid some values
+	Unsaid  bool              `json:"unsaid,omitempty"` // it doesn't tell with which
+	Hidden  bool              `json:"hidden,omitempty"` // with Unsaid: some values were redacted
+	Reads   map[string]string `json:"reads"`            // what its test read, see input, and the hash of it then. Null if that isn't known
+	Cover   map[string]string `json:"cover"`            // all functions that its test reached then by the coverage, by their key, with their hash. Null if that isn't known
+	Left    map[string]string `json:"left,omitempty"`   // hashes of the files that Skip left out
+	Changed []string          `json:"-"`                // those files that aren't as recorded any more
+	Lost    int               `json:"-"`                // functions that aren't there any more. Their edges are left out
+	Since   Since             `json:"-"`                // what else has changed
+	Below   [][]int           `json:"below"`            // for each of Fns, those that ran below its calls. Null if it was taken in before that was written down
+	Age     Age               `json:"-"`                // whether it has to be recorded again
 
 	at    []int   // Fns in those of the index, or -1
 	moved []bool  // of Fns, see index_age.go
@@ -209,6 +236,11 @@ type Since struct {
 	Known bool // or nobody can tell
 	Test  bool // the test's own code
 	With  bool // a type, a variable or a helper of the tests, or the version of the language or a library
+
+	Unread bool     // nobody knows what the test read
+	Reads  []string // what it read and what is something else now
+	Left   []string // what it ran, or could have, and isn't in the recording
+	Other  []string // functions that only one of both reached: the test then, or the test now
 }
 type RecordedFn struct {
 	IndexFn
@@ -288,18 +320,42 @@ func loadIndex(dir string) (*Index, error) {
 	ix := &Index{}
 	var v struct{ Index int }
 	if err := json.Unmarshal(b, &v); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(home, "index.json"), err)
+		return nil, damaged(home, err)
 	}
-	if v.Index != indexVersion {
+	if v.Index != indexVersion && v.Index != 1 {
 		return nil, fmt.Errorf("the index was made by another version of codetrace. Make it anew: codetrace index -all")
 	}
 	if err := json.Unmarshal(b, ix); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(home, "index.json"), err)
+		return nil, damaged(home, err)
 	}
 	if ix.Dir != dir {
 		return nil, fmt.Errorf("%s is the index of %s", home, ix.Dir)
 	}
+	if v.Index == 1 {
+		ix = ix.renewed(home)
+	}
 	return ix, nil
+}
+
+func damaged(home string, err error) error {
+	s := fmt.Sprintf("the index of this project is damaged, so nothing of it can be told: %s: %v. codetrace index -all makes it anew", filepath.Join(home, "index.json"), err)
+	if l, _ := filepath.Glob(filepath.Join(home, "recordings", "*.json")); l != nil {
+		s += fmt.Sprintf(". The %s in %s stay, and codetrace index add takes them in again", count(len(l), "recording", "recordings"), filepath.Join(home, "recordings"))
+	}
+	return errors.New(s)
+}
+
+// renewed is an index of version 1 without what that didn't measure as this one does. Its tests have to run again. Its recordings stay,
+// but it isn't known what their tests were then, nor how they were made.
+func (ix *Index) renewed(home string) *Index {
+	n := &Index{Version: indexVersion, Dir: ix.Dir, Lang: ix.Lang, Adapter: ix.Adapter, Options: ix.Options, Groups: map[string]*TestGroup{}, Recordings: ix.Recordings}
+	n.Options.Tools = ""
+	for i := range n.Recordings {
+		r := &n.Recordings[i]
+		b, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(r.File)))
+		r.Own, r.With, r.Unsaid, r.Hidden = "", "", true, err != nil || bytes.Contains(b, []byte(redacted))
+	}
+	return n
 }
 
 func (ix *Index) save() error {
@@ -390,13 +446,6 @@ func (p part) n(all int) int {
 	return all
 }
 
-// touches tells whether a function, and with piece above -1 that piece of it, is in the list.
-func touches(l []part, fn, piece int) bool {
-	return slices.ContainsFunc(l, func(p part) bool {
-		return p[0] == fn && (piece < 0 || len(p) == 1 || slices.Contains(p[1:], piece))
-	})
-}
-
 // better orders the tests of a function for who wants to understand it: those that are up to date and passed, then those that
 // run most of it, then those that reach the fewest functions altogether, as they have the least to do with anything else.
 func (ix *Index) better(a, b Hit) int {
@@ -413,108 +462,6 @@ func (ix *Index) better(a, b Hit) int {
 }
 
 const betterSays = "up to date and passed, then most of the function run, then the fewest other functions"
-
-// reach is what is known of a function.
-func (ix *Index) reach(fn int) Reach { return ix.reachOf(fn, nil) }
-
-// reachOf asks about a function, or about some of its pieces.
-func (ix *Index) reachOf(fn int, pieces []int) (r Reach) {
-	r.Fn = fn
-	f := ix.Fns[fn]
-	in := func(l []part) bool {
-		if pieces == nil {
-			return touches(l, fn, -1)
-		}
-		return slices.ContainsFunc(pieces, func(p int) bool { return touches(l, fn, p) })
-	}
-	recorded := map[string]Hit{}
-	for i, x := range ix.Recordings {
-		k := slices.Index(x.at, fn)
-		if k < 0 || x.Fns[k].Calls+x.Fns[k].Counted == 0 {
-			continue
-		}
-		h := Hit{Test: ix.test(x.Test), Recording: i, Call: x.Fns[k].First, Old: x.Age.Old || f.Old}
-		for _, g := range x.Fns {
-			if g.Calls+g.Counted > 0 {
-				h.Fns++
-			}
-		}
-		if h.Test < 0 {
-			if pieces == nil {
-				r.Hits = append(r.Hits, h)
-			}
-		} else if was, ok := recorded[x.Test]; !ok || was.Old && !h.Old {
-			recorded[x.Test] = h
-		}
-	}
-	var missing, skipped []string
-	for i, t := range ix.Tests {
-		h, ok := recorded[t.ID]
-		if !ok {
-			h.Recording, h.Call = -1, -1
-		}
-		h.Test = i
-		sure := t.Told && in(t.Ran)
-		switch {
-		case sure:
-			h.Old, h.Of, h.Fns, h.Ran = t.State != fresh, len(f.Pieces), len(t.Ran), 0
-			for _, p := range t.Ran {
-				if p[0] == fn {
-					h.Ran = p.n(h.Of)
-				}
-			}
-			r.Hits = append(r.Hits, h)
-		case t.Told && pieces == nil && slices.Contains(t.Was, fn):
-			h.Old, h.Fns = true, len(t.Ran)+len(t.Was)
-			r.Hits = append(r.Hits, h)
-		case ok && pieces == nil:
-			r.Hits = append(r.Hits, h)
-		case t.Told && in(t.Maybe) || t.Told && ix.Groups[t.Group] != nil && in(ix.Groups[t.Group].Unsure):
-			r.Maybe = append(r.Maybe, i)
-		}
-		if !t.Told || t.State != fresh {
-			missing = append(missing, t.ID)
-		} else if t.Result == "skipped" {
-			skipped = append(skipped, t.ID)
-		}
-	}
-	slices.SortStableFunc(r.Hits, ix.better)
-	start, open := false, []string(nil)
-	for _, n := range slices.Sorted(maps.Keys(ix.Groups)) {
-		g := ix.Groups[n]
-		if start = start || in(g.Start); g.Open {
-			open = append(open, n)
-		}
-	}
-	switch {
-	case slices.ContainsFunc(r.Hits, func(h Hit) bool { return !h.Old }):
-		r.State = reached
-	case r.Hits != nil:
-		r.State, r.Why = unknown, count(len(r.Hits), "test", "tests")+" reached it before something changed"
-	case ix.Files[f.File].Why != "":
-		r.State, r.Why = unknown, ix.Files[f.File].Why
-	case ix.Tool == "":
-		r.State, r.Why = unknown, "only recordings tell what a test of "+ix.Lang.Name+" reaches, and none that is here has it"
-	case r.Maybe != nil:
-		r.State, r.Why = unknown, "the coverage can't tell whether "+count(len(r.Maybe), "test runs", "tests run")+" it"
-	case len(f.Pieces) == 0:
-		r.State, r.Why = unknown, "the coverage doesn't tell of it"
-	case ix.Unlisted:
-		r.State, r.Why = unknown, "files with tests have changed, so there may be new ones"
-	case len(missing) > 0:
-		r.State, r.Why = unknown, "no test that is known reaches it, but of "+count(len(missing), "test", "tests")+" it isn't known: "+listed(missing)
-	case start:
-		r.State = atStart
-	case open != nil:
-		r.State, r.Why = unknown, "no test reaches it, but it isn't known what runs after the tests of "+listed(open)
-	default:
-		r.State = unreached
-		if skipped != nil {
-			r.Why = "skipped were " + listed(skipped)
-		}
-	}
-	return r
-}
 
 // line is what is known of a line of the code as it is now. That a test reaches it means that it began the piece of code that the line is
 // in. Only a recording tells whether an error left that before the line.
@@ -622,6 +569,9 @@ func (ix *Index) pieces(fn int) []Reach {
 func (ix *Index) test(id string) int {
 	if id == "" {
 		return -1
+	}
+	if i, ok := ix.at[id]; ok && i < len(ix.Tests) && ix.Tests[i].ID == id {
+		return i
 	}
 	return slices.IndexFunc(ix.Tests, func(t IndexTest) bool { return t.ID == id })
 }

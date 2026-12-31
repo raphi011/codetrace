@@ -1,7 +1,7 @@
 <script lang="ts">
   import { DropdownMenu } from 'bits-ui';
   import { ArrowRight, Check, ChevronDown, SquareArrowOutUpRight } from '@lucide/svelte';
-  import { atlas, count, STATES, type AEdge } from '../lib/atlas.svelte';
+  import { atlas, byTests, count, STATES, type AEdge } from '../lib/atlas.svelte';
   import { command, editors, link, type Editor } from '../lib/editors.svelte';
   import type { Kind } from '../lib/lexer';
   import { plain } from '../lib/markdown';
@@ -37,7 +37,7 @@
 </div>
 
 <section class="mt-4">
-  <p class="flex items-start gap-2 leading-relaxed"><span class="state-{f.state} mt-1.5 size-2.5 shrink-0 rounded-full" aria-hidden="true"></span><span class="min-w-0 wrap-anywhere"><strong class="font-semibold">{f.state === 'reached' ? `Reached by ${count(f.tests, 'test')}` : f.state === 'unreached' ? 'No test reaches it' : f.state === 'start' ? 'Only runs before or after the tests' : 'Unknown'}</strong>{#if why}: {plain(why)}{:else if f.state !== 'reached'}. {is.says}.{/if}</span></p>
+  <p class="flex items-start gap-2 leading-relaxed"><span class="state-{f.state} mt-1.5 size-2.5 shrink-0 rounded-full" aria-hidden="true"></span><span class="min-w-0 wrap-anywhere"><strong class="font-semibold">{f.state === 'reached' ? `Reached by ${byTests(f)}` : f.state === 'unreached' ? 'No test reaches it' : f.state === 'start' ? 'Only runs before or after the tests' : 'Unknown'}</strong>{#if why}: {plain(why)}{:else if f.state !== 'reached'}. {is.says}.{/if}</span></p>
   {#if f.state === 'reached' && D.unlisted}<p class="mt-1 pl-4.5 text-[13px] text-mut">Files with tests have changed, so there may be more.</p>{/if}
   {#snippet hit(h: (typeof f.hits)[number])}
     <li class="flex flex-wrap items-baseline gap-x-2 border-t py-1.5 leading-snug">

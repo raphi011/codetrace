@@ -61,6 +61,7 @@ type ChangeOptions struct {
 	Skip    string        `json:"skip,omitempty"`
 	Short   bool          `json:"short,omitempty"`
 	Redact  string        `json:"redact,omitempty"`
+	Hides   []string      `json:"hides,omitempty"` // Redact, if it is several put together
 	With    string        `json:"with,omitempty"`
 	Env     string        `json:"env,omitempty"`
 	Timeout time.Duration `json:"timeout,omitempty"`
@@ -423,7 +424,7 @@ func (w *workshop) index() error {
 				w.Notes = append(w.Notes, fmt.Sprintf("In the %s, the tests of %s can't run%s", sideNames[i], g, w.hush(": "+cut(oneLine(x.Why), 400))))
 			}
 		}
-		for _, s := range ix.Notes {
+		for _, s := range ix.notes() {
 			w.Notes = append(w.Notes, fmt.Sprintf("The %s: %s", sideNames[i], s))
 		}
 	}

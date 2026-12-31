@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -65,6 +66,27 @@ func flags(name, does string, args []string, more func(*flag.FlagSet)) (dir stri
 	}
 }
 
+// chosen are the options that the user gave.
+func chosen(fl *flag.FlagSet) map[string]bool {
+	set := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
+}
+
+// owning keeps others from changing an index until the end. While it waited, the index can have been removed, and with it the folder that
+// was locked.
+func owning(home string) (unlock func(), err error) {
+	for range 100 {
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			return nil, err
+		}
+		if unlock, err = lock(filepath.Join(home, "index.json")); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return unlock, err
+		}
+	}
+	return nil, err
+}
+
 // changing opens the index to change it, and keeps others from doing so until the end. Without one it is made.
 func changing(dir, lang string, anew bool) (ix *Index, a adapter, unlock func()) {
 	dir, err := realDir(dir)
@@ -73,8 +95,7 @@ func changing(dir, lang string, anew bool) (ix *Index, a adapter, unlock func())
 	must(err)
 	home, err := indexHome(dir)
 	must(err)
-	must(os.MkdirAll(home, 0o700))
-	unlock, err = lock(filepath.Join(home, "index.json"))
+	unlock, err = owning(home)
 	must(err)
 	ix, err = loadIndex(dir)
 	if errors.Is(err, errNoIndex) || err != nil && anew {
@@ -115,8 +136,7 @@ func indexRefresh(args []string) {
 	seconds(o.timeout)
 	ix, a, unlock := changing(dir, *lang, o.all)
 	defer unlock()
-	set := map[string]bool{}
-	fl.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	set := chosen(fl)
 	if set["skip"] {
 		ix.Options.Skip = skip
 	}
@@ -205,7 +225,7 @@ func (ix *Index) summary() {
 		fmt.Printf(", %d of code that has changed since", lost)
 	}
 	fmt.Printf(", with calls between %s\n", count(len(slices.DeleteFunc(ix.edges(), func(e Edge) bool { return e.From < 0 })), "pair of functions", "pairs of functions"))
-	for _, n := range ix.Notes {
+	for _, n := range ix.notes() {
 		fmt.Println(calm(n))
 	}
 	home, _ := indexHome(ix.Dir)
@@ -240,41 +260,44 @@ func indexStatus(args []string) {
 
 func indexRecord(args []string) {
 	k := take{}
-	dir, rest, _ := flags("index record", "record a test into the index, as codetrace record does", args, func(fl *flag.FlagSet) {
+	dir, rest, fl := flags("index record", "record a test into the index, as codetrace record does", args, func(fl *flag.FlagSet) {
 		fl.StringVar(&k.lang, "lang", "", "language: "+builtin()+", or NAME for the program codetrace-lang-NAME (default: by the build file)")
 		fl.StringVar(&k.pkg, "pkg", "", "package or project with the test, as for record")
 		fl.StringVar(&k.run, "run", "", "test name, as for record. Of one test alone, or the index can't say which it was")
 		fl.StringVar(&k.title, "title", "", "title of the recording")
-		fl.StringVar(&k.skip, "skip", "", "regexp of files to leave out")
-		fl.StringVar(&k.redact, "redact", "", "regexp of the names of fields, variables and functions whose values or results to redact")
+		fl.StringVar(&k.skip, "skip", "", "regexp of files to leave out (default: as in the recording of this test that is there)")
+		fl.StringVar(&k.redact, "redact", "", "regexp of the names of fields, variables and functions whose values or results to redact. What was redacted in the recording that is there stays so, unless this is given as ''")
 		fl.DurationVar(&k.timeout, "timeout", defaultLimit, "stop the test after this long, as for record")
 	})
 	if k.run == "" || len(rest) > 0 {
 		die("index record needs -run, and takes no other argument")
 	}
-	k.dir = dir
+	k.dir, k.said = dir, chosen(fl)
 	ix, a, unlock := changing(dir, k.lang, false)
 	defer unlock()
 	must(ix.compare(a))
-	ix.record(k)
+	_, err := ix.record(k)
+	must(err)
 }
 
 // record makes a whole recording and takes it in.
-func (ix *Index) record(k take) int {
+func (ix *Index) record(k take) (int, error) {
 	if i := ix.test(ix.testOf(k.run, k.pkg)); i >= 0 && k.title == "" { // not the regexp for it
 		k.title = ix.Tests[i].Name
 	}
-	t := capture(k)
-	t.fromCache()
-	i, err := ix.keepRecording(t, ix.testOf(k.run, k.pkg), true)
-	must(err)
+	i, t, err := ix.takeIn(k)
+	if err != nil {
+		return -1, err
+	}
 	p, err := ix.recording(i)
-	must(err)
+	if err != nil {
+		return -1, err
+	}
 	fmt.Printf("%d calls, %s -> %s\n", t.Check.Enters, t.Check.brief(), p)
 	if ix.Recordings[i].Test == "" {
 		fmt.Printf("%s doesn't name exactly one test that the index knows, so the recording counts for none\n", oneLine(k.run))
 	}
-	return i
+	return i, nil
 }
 
 func indexAdd(args []string) {
@@ -309,6 +332,9 @@ func indexAdd(args []string) {
 		if m := goCommand.FindStringSubmatch(t.Command); m != nil {
 			test = ix.testOf(m[1], m[2])
 		}
+		if o := ix.before(test); o >= 0 && t.digest().lessHidden(ix.Recordings[o]) {
+			die("%s: %v", files[i], errLessHidden)
+		}
 		k, err := ix.keepRecording(t, test, false)
 		must(err)
 		p, err := ix.recording(k)
@@ -329,6 +355,9 @@ func indexRemove(args []string) {
 	if !exists(home, "index.json") {
 		die("%v", errNoIndex)
 	}
+	unlock, err := owning(home) // whoever makes or changes it comes to the end first
+	must(err)
+	defer unlock()
 	must(os.RemoveAll(home))
 	fmt.Println("deleted", home)
 }
@@ -337,10 +366,10 @@ func find(args []string) {
 	var most *int
 	var rec *bool
 	k := take{timeout: defaultLimit}
-	dir, names, _ := flags("find FUNCTION", "the tests that reach a function, best first: "+betterSays+". The function is named as in Service.Create, or by its place, as in orders/orders.go:40", args, func(fl *flag.FlagSet) {
+	dir, names, fl := flags("find FUNCTION", "the tests that reach a function, best first: "+betterSays+". The function is named as in Service.Create, or by its place, as in orders/orders.go:40", args, func(fl *flag.FlagSet) {
 		most = fl.Int("n", 10, "how many tests to list")
 		rec = fl.Bool("record", false, "record the first of them into the index")
-		fl.StringVar(&k.redact, "redact", "", "for -record: regexp of names whose values to redact")
+		fl.StringVar(&k.redact, "redact", "", "for -record: regexp of names whose values to redact. What was redacted in a recording of the test before stays so, unless this is given as ''")
 	})
 	if len(names) != 1 {
 		die("find needs one function, such as codetrace find Service.Create")
@@ -376,25 +405,28 @@ func find(args []string) {
 	if at < 0 {
 		die("%s is gone", test.ID)
 	}
-	k.dir, k.skip = ix.Dir, ix.Options.Skip
+	k.dir, k.skip, k.said = ix.Dir, ix.Options.Skip, chosen(fl)
 	k.run, k.pkg = ix.runs(at)
 	k.title = test.Name
-	ix.record(k)
+	_, err = ix.record(k)
+	must(err)
 }
 
 // found prints what is known of a function.
 func (ix *Index) found(fn, most int) {
 	f, r := ix.Fns[fn], ix.reach(fn)
 	fmt.Print(oneLine(fmt.Sprintf("%s (%s:%d): ", ix.fname(fn), f.File, f.Line)))
-	now := 0
-	for _, h := range r.Hits {
-		if !h.Old {
-			now++
-		}
-	}
-	switch r.State {
+	switch n, others := r.tests(ix); r.State {
 	case reached:
-		fmt.Printf("reached by %s", count(now, "test", "tests"))
+		if fmt.Print("reached by "); n > 0 {
+			fmt.Print(count(n, "test", "tests"))
+		}
+		if n > 0 && others > 0 {
+			fmt.Print(", and seen in ")
+		}
+		if others > 0 {
+			fmt.Print(count(others, "recording that doesn't tell of which test it is", "recordings that don't tell of which tests they are"))
+		}
 	case atStart:
 		fmt.Print("only runs before or after the tests, not in one")
 	case unreached:
@@ -427,7 +459,9 @@ func (ix *Index) found(fn, most int) {
 			s = append(s, "seen in a recording")
 		}
 		s = append(s, count(h.Fns, "function", "functions")+" in all")
-		if h.Old {
+		if h.Gone {
+			s = append(s, "only in a recording. By its coverage it doesn't reach it now")
+		} else if h.Old {
 			s = append(s, "before a change")
 		}
 		fmt.Println(" ", oneLine(name+": "+strings.Join(s, ", ")))
@@ -456,6 +490,7 @@ func (ix *Index) found(fn, most int) {
 		if pkg != "" {
 			s += " -pkg " + inShell(pkg)
 		}
+		s += ix.optionsFor(ix.Tests[r.Hits[i].Test].ID)
 		fmt.Println("to see what it does there:", s)
 	}
 }

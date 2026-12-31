@@ -217,7 +217,7 @@ func pathRecord(args []string) {
 		}
 		if b == nil && was != nil && len(was.Notes.Story) > 0 { // it has only the recording, which a new one replaces
 			if s.Notes == "" {
-				if all || x.State == stopStale {
+				if all || x.State == stopStale || x.other {
 					fail(`its story is only in the recording. Give the stop a file for it, as in "notes": "stories/%d.json", or it's lost with a new recording`, i+1)
 					continue
 				}
@@ -230,10 +230,16 @@ func pathRecord(args []string) {
 				fmt.Printf("    its story is now in %s, too. That has values of the recording: look at them before you commit it\n", s.Notes)
 			}
 		}
-		if all || was == nil || ix.Recordings[x.recording].Age.Old {
+		if all || was == nil || x.other || ix.Recordings[x.recording].Age.Old {
+			k.said = map[string]bool{"skip": true} // the stop has it, or wants none
 			k.dir, k.pkg, k.run, k.skip, k.redact, k.title = dir, s.Pkg, s.Run, s.Skip, s.Redact, x.Title
 			fmt.Print("    ")
-			x.recording = ix.record(k)
+			if n, err := ix.record(k); err != nil {
+				fail("%s", oneLine(err.Error()))
+				continue
+			} else {
+				x.recording = n
+			}
 		} else {
 			fmt.Println("    is recorded, and the code hasn't changed since")
 		}

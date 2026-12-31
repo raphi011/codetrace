@@ -60,7 +60,7 @@ func changesCommand(args []string) {
 		fl.IntVar(&o.Times, "times", 3, "how often to record each on each side. What isn't the same each time is no difference")
 		fl.StringVar(&o.Skip, "skip", "", "regexp of files to leave out")
 		fl.BoolVar(&o.Short, "short", false, "look for tests as go test -short runs them")
-		fl.StringVar(&o.Redact, "redact", "", "regexp of the names of fields, variables and functions whose values or results to redact. Literals in the source stay readable")
+		fl.StringVar(&o.Redact, "redact", "", "regexp of the names of fields, variables and functions whose values or results to redact. Literals in the source stay readable. What the file had redacted before, or recordings in the index have, stays so, unless this is given as ''")
 		fl.StringVar(&o.With, "with", "", "ignored files or directories of the module to copy as well, separated by commas, such as generated code. Both sides get them as they are now")
 		fl.StringVar(&o.Env, "env", "", "environment variables to pass on, separated by commas. Those that programs and builds need always are")
 		fl.DurationVar(&o.Timeout, "timeout", defaultLimit, "stop a run of a test after this long")
@@ -96,7 +96,7 @@ func changesCommand(args []string) {
 	}
 	switch cmd {
 	case "":
-		makeChanges(*path, dir, lang, base, head, o, yes)
+		makeChanges(*path, dir, lang, base, head, o, yes, chosen(fl)["redact"])
 	case "show":
 		openChanges(*path).print(*path, lines)
 	case "view":
@@ -131,7 +131,7 @@ func note(err error) {
 	}
 }
 
-func makeChanges(path, dir, lang, base, head string, o ChangeOptions, yes bool) {
+func makeChanges(path, dir, lang, base, head string, o ChangeOptions, yes, said bool) {
 	root, err := realDir(dir)
 	must(err)
 	seconds(o.Timeout)
@@ -149,6 +149,11 @@ func makeChanges(path, dir, lang, base, head string, o ChangeOptions, yes bool) 
 	at, err := filepath.EvalSymlinks(filepath.Dir(absolute(path)))
 	must(err)
 	at = filepath.Join(at, filepath.Base(path))
+	if !said || o.Redact != "" {
+		for _, s := range o.keepHidden(root, at) {
+			fmt.Println(oneLine(s))
+		}
+	}
 	own := []string{at, at + ".tmp", strings.TrimSuffix(at, ".json") + ".html"}
 	b, h, err := bothEnds(root, base, head, own)
 	must(err)
@@ -189,6 +194,45 @@ func makeChanges(path, dir, lang, base, head string, o ChangeOptions, yes bool) 
 	note(keepRan(changesMark(js)))
 	fmt.Println()
 	c.print(path, false)
+}
+
+// keepHidden takes over what was redacted before, in the file that a new one replaces and in the recordings of the index: a test that is
+// recorded again shows no more than it did, unless the user says so. It says what that changes.
+func (o *ChangeOptions) keepHidden(root, path string) (say []string) {
+	var l []string
+	add := func(more ...string) {
+		for _, s := range more {
+			if s != "" && !slices.Contains(l, s) {
+				l = append(l, s)
+			}
+		}
+	}
+	var old struct {
+		Root    string
+		Options ChangeOptions
+	}
+	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &old) == nil && old.Root == root {
+		if add(old.Options.Hides...); l == nil {
+			add(old.Options.Redact)
+		}
+	}
+	lost := 0
+	if ix, err := loadIndex(root); err == nil {
+		for _, r := range ix.Recordings {
+			if add(r.Redact...); r.Unsaid && r.Hidden {
+				lost++
+			}
+		}
+	}
+	add(o.Redact)
+	if s := strings.Join(l, "|"); s != o.Redact {
+		o.Redact, o.Hides = s, l
+		say = append(say, "with -redact "+inShell(s)+", as this file or recordings in the index had that. -redact '' records the values, too")
+	}
+	if lost > 0 {
+		say = append(say, fmt.Sprintf("%s in the index had values redacted, and it isn't known which names -redact had. Give them again if they matter here", count(lost, "older recording", "older recordings")))
+	}
+	return say
 }
 
 func headOf(root string) string {

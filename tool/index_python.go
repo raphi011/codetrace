@@ -122,9 +122,18 @@ func (python) survey(ix *Index) (*survey, error) {
 			shared = append(shared, v)
 		}
 	}
+	if ix.Options.Skip != "" { // nobody looks at which test runs what there
+		left, err := ix.leftBy(ix.Options.Skip)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range left {
+			shared = append(shared, f+" "+hashFile(filepath.Join(ix.Dir, filepath.FromSlash(f))))
+		}
+	}
 	h := hash([]byte(strings.Join(shared, "\n")))
 	s.Groups[pythonGroup] = surveyGroup{Shared: h, All: hash([]byte(h + strings.Join(all, "\n"))), Listing: hash([]byte(h + strings.Join(listing, "\n")))}
-	s.Notes = append(s.Notes, ix.Notes...) // what the listing said, which a survey can't know
+	s.Gaps = ix.Gaps // the listing said it, and a survey can't know it
 	return s, nil
 }
 
@@ -173,7 +182,7 @@ func (p *pythonProgram) close() {
 
 // step runs a step, and reads what it counted.
 func (p *pythonProgram) step(name, run string) (m measured, out string, err error) {
-	for _, n := range []string{"hits.json", "reads.json", "count.said"} {
+	for _, n := range []string{"hits.json", "reads.json", "starts.json", "count.said"} {
 		if err := os.RemoveAll(filepath.Join(p.o.work, n)); err != nil {
 			return m, "", err
 		}
@@ -198,6 +207,10 @@ func (p *pythonProgram) step(name, run string) (m measured, out string, err erro
 	if readJSON(p.o.work, "reads.json", &m.reads) != nil || !exists(p.o.work, "hits.json") {
 		return m, out, err
 	}
+	if no := readJSON(p.o.work, "starts.json", &m.starts); no != nil {
+		return m, out, no
+	}
+	m.starts = slices.DeleteFunc(m.starts, func(n string) bool { return runsNothing[n] })
 	if _, no := fmt.Fprintln(p.in, filepath.Join(p.o.work, "hits.json")); no != nil {
 		return m, out, no
 	}
@@ -236,16 +249,24 @@ func (p *pythonProgram) start() (measured, []IndexTest, error) {
 			File, Name string
 			Line       int
 		}
-		Notes     []string
-		Framework string
+		Gaps  []Gap
+		Lacks string
 	}
 	if err := readJSON(p.o.work, "tests.json", &said); err != nil {
 		return m, nil, err
 	}
+	if said.Lacks != "" {
+		return m, nil, fmt.Errorf("%w: %s", errLacking, said.Lacks)
+	}
 	for _, x := range m.maybe { // the tests are counted from after this on, so it takes nothing from them
 		m.touch = append(m.touch, x[0])
 	}
-	m.maybe, m.notes = nil, said.Notes
+	m.maybe, m.gaps = nil, said.Gaps
+	for i := range m.gaps {
+		g := &m.gaps[i]
+		calmAll(oneLine, &g.What, &g.Why)
+		g.Why = cut(g.Why, 300)
+	}
 	var tests []IndexTest
 	for _, t := range said.Tests {
 		id := t.File + "::" + t.Name

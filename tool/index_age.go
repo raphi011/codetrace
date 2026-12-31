@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -37,6 +39,89 @@ func (r Recording) lapsed(k int) lapse {
 	return r.was[k]
 }
 
+// since looks at what a recording doesn't have itself: what its test read, what it ran by the coverage, and what was left out.
+// at has the functions by their key.
+func (ix *Index) since(r *Recording, at map[string]int) {
+	x := &r.Since
+	for _, n := range slices.Sorted(maps.Keys(r.Reads)) {
+		if ix.input(n) != r.Reads[n] {
+			kind, name, _ := strings.Cut(n, " ")
+			switch kind {
+			case "s": // of a language where With doesn't have it
+				x.With = true
+				continue
+			case "e":
+				name = "the variable " + name
+			}
+			x.Reads = append(x.Reads, name)
+		}
+	}
+	x.Reads = slices.Compact(x.Reads)
+	has := map[string]bool{}
+	for _, f := range r.Fns {
+		has[f.Key] = true
+	}
+	name := func(key string) string {
+		if n, ok := at[key]; ok {
+			return ix.fname(n)
+		}
+		_, s, _ := strings.Cut(key, "|")
+		return s
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.Cover)) {
+		if n, ok := at[k]; !has[k] && (!ok || ix.Fns[n].Hash != r.Cover[k]) {
+			x.Left = append(x.Left, name(k))
+		}
+	}
+	if r.Cover == nil {
+		for _, f := range slices.Sorted(maps.Keys(r.Left)) {
+			if hashFile(filepath.Join(ix.Dir, filepath.FromSlash(f))) != r.Left[f] {
+				x.Left = append(x.Left, f)
+			}
+		}
+	}
+
+	// What the test reaches by a coverage of the code as it is now.
+	i := ix.test(r.Test)
+	if i < 0 || !ix.Tests[i].Told || ix.Tests[i].State != fresh || ix.Groups[ix.Tests[i].Group] == nil {
+		return
+	}
+	t, keys := ix.Tests[i], ix.keyed
+	now, unsure := map[string]bool{}, map[string]bool{}
+	for _, p := range t.Ran {
+		now[keys[p[0]]] = true
+	}
+	for _, p := range slices.Concat(t.Maybe, ix.Groups[t.Group].Unsure) {
+		unsure[keys[p[0]]] = true
+	}
+	for _, f := range t.Touch {
+		unsure[keys[f]] = true
+	}
+	was := map[string]bool{}
+	if r.Cover != nil {
+		for k := range r.Cover {
+			was[k] = true
+		}
+		for k := range now {
+			if !was[k] && !unsure[k] {
+				x.Other = append(x.Other, name(k))
+			}
+		}
+	} else {
+		for _, f := range r.Fns {
+			if n, ok := at[f.Key]; ok && f.Calls+f.Counted > 0 && len(ix.Fns[n].Pieces) > 0 {
+				was[f.Key] = true
+			}
+		}
+	}
+	for k := range was {
+		if _, ok := at[k]; ok && !now[k] && !unsure[k] {
+			x.Other = append(x.Other, name(k))
+		}
+	}
+	slices.Sort(x.Other)
+}
+
 // ages works out all of this, once the functions of the recordings have their place.
 func (ix *Index) ages() {
 	now := make([]string, len(ix.Fns)) // the hashes of the functions
@@ -69,6 +154,9 @@ func (ix *Index) ages() {
 				r.was[k] = lapse{"unsure", "the function was as it is now, but nobody can tell that of what it called: the index doesn't say what that was"}
 			case any:
 				r.was[k] = ix.below(*r, k)
+			}
+			if r.was[k].key == "" && r.Since.Left != nil {
+				r.was[k] = lapse{"left " + strings.Join(r.Since.Left, "\n"), "the function was as it is now, but the recording left out something that has changed, and nobody can tell whether the function depends on it: " + oneLine(listed(r.Since.Left))}
 			}
 			if r.was[k].key == "" && r.Since.With {
 				r.was[k] = lapse{"with", "the function was as it is now, but a type, a variable, a helper of the tests, the language or a library has changed, which it can depend on"}
@@ -128,11 +216,23 @@ func (ix *Index) age(r Recording) (a Age) {
 	if more == nil && r.Since.With {
 		more = append(more, "something that it depends on has changed outside of the functions that ran: a type, a variable, a helper of the tests, or a version")
 	}
+	if l := r.Since.Left; l != nil {
+		more = append(more, listed(l)+map[bool]string{true: ", which the recording left out, has changed", false: ", which the recording left out, have changed"}[len(l) == 1])
+	}
+	if l := r.Since.Reads; l != nil {
+		more = append(more, "what its test read has changed: "+listed(l))
+	}
+	if l := r.Since.Other; l != nil && more == nil {
+		more = append(more, "its test reaches other functions now: the difference is "+listed(l))
+	}
 	if more != nil {
 		a.Old, a.Says = true, []string{"since it was recorded, " + oneLine(strings.Join(more, ", and "))}
 	}
-	if !r.Since.Known {
-		a.Says = append(a.Says, "whether the test or code outside of functions has changed since isn't known")
+	switch {
+	case !r.Since.Known:
+		a.Says = append(a.Says, "whether the test, what it read or code outside of functions has changed since isn't known")
+	case r.Since.Unread:
+		a.Says = append(a.Says, "whether files or variables that its test read have changed since isn't known")
 	}
 	return a
 }

@@ -8,10 +8,12 @@ import type { Lang } from './types';
 
 export interface Pkg { path: string; name: string; doc?: string; fns: number[] }
 export interface Hit { test: number; ran: number; of: number; fns: number; old?: boolean; recording: number; call: number }
+/** How many tests are known to reach a function. A recording needn't tell of which test it is. */
+export const byTests = (f: { tests: number; others: number }) => f.tests ? count(f.tests, 'test') : f.others ? 'an unknown test' : 'no test';
 export type State = 'reached' | 'start' | 'unreached' | 'unknown';
 export interface AFn {
   key: string; name: string; own: string; pkg: number; file: string; line: number; end: number; lit?: boolean; in: number; old?: boolean; state: State; why: number;
-  tests: number; hits: Hit[]; more: number; maybe: number; calls: number; callers: number; /** `old` says why it isn't what the function does now. */ seen: { recording: number; call: number; calls: number; old?: string }[]; fewer: number;
+  tests: number; /** Recordings that don't tell of which test they are. */ others: number; hits: Hit[]; more: number; maybe: number; calls: number; callers: number; /** `old` says why it isn't what the function does now. */ seen: { recording: number; call: number; calls: number; old?: string }[]; fewer: number;
 }
 /** Where a call was seen. With `counted`, `call` is the one in which it was counted. Without a line, code that isn't recorded can be in between. */
 export interface Proof { recording: number; call: number; line?: number; via?: string; go?: boolean; counted?: boolean; n: number; old?: boolean }

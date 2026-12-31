@@ -267,6 +267,9 @@ func (x Odd) says(one bool) string {
 	if x.Loose != nil {
 		s = append(s, strings.Join(x.Loose, ", ")+" only looks the same, as it wasn't recorded in full")
 	}
+	if x.Alike != nil {
+		s = append(s, strings.Join(x.Alike, ", ")+" may only look the same: values of such a type, an interface or one with a pointer, can be written alike and differ")
+	}
 	switch x.Recv {
 	case "same":
 		s = append(s, "the receiver was recorded the same in some of them")

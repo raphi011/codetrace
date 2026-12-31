@@ -530,7 +530,7 @@ func TestIndexSince(t *testing.T) {
 	indexRecord([]string{"-dir", dir, "-run", "TestFills", "-pkg", "."})
 	say := func() string {
 		r := must1(openIndex(dir)).Recordings[0]
-		return fmt.Sprint(r.Since, r.Changed)
+		return fmt.Sprint(struct{ Known, Test, With bool }{r.Since.Known, r.Since.Test, r.Since.With}, r.Changed)
 	}
 	if s := say(); s != "{true false false} []" {
 		t.Error("at once:", s)

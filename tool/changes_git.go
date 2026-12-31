@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The two ends of what is compared, each as a copy. A commit is read from git's store and never checked out, so the repository, its
@@ -196,6 +197,16 @@ func commitSnapshot(root, commit, with string) (s *snapshot, subs map[string]str
 		return nil, nil, err
 	}
 	defer to.Close()
+	// All of a commit gets its time, so that a test which asks for that of a file only has to run again for another commit.
+	said, err := gitOut(top, "log", "-1", "--no-show-signature", "--format=%ct", commit, "--")
+	if err != nil {
+		return nil, nil, err
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(said), 10, 64)
+	if err != nil {
+		return nil, nil, fmt.Errorf("git doesn't tell the time of %s", commit[:10])
+	}
+	made := time.Unix(sec, 0)
 	links := map[string]string{}
 	for len(list) > 0 {
 		n, size := 0, int64(0)
@@ -237,7 +248,7 @@ func commitSnapshot(root, commit, with string) (s *snapshot, subs map[string]str
 				return nil, nil, err
 			}
 			_, err = io.WriteString(w, data)
-			if err = errors.Join(err, w.Close()); err != nil {
+			if err = errors.Join(err, w.Close(), to.Chtimes(name, made, made)); err != nil {
 				return nil, nil, err
 			}
 			s.files[b.name] = hash([]byte(data))

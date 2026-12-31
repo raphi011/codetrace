@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Folder } from '@lucide/svelte';
-  import { arrange, atlas, count, MOST_LINES, type Line, type Unit } from '../lib/atlas.svelte';
+  import { arrange, atlas, byTests, count, MOST_LINES, type Line, type Unit } from '../lib/atlas.svelte';
   import { plain } from '../lib/markdown';
   import AtlasBar from './AtlasBar.svelte';
 
@@ -13,7 +13,7 @@
   const base = $derived(A.unit?.kind === 'folder' ? A.unit.name : A.base);
   /** What is above a box's name: its folder, below the one that is shown. */
   const above = (u: Unit) => { if (u.kind === 'function' || u.kind === 'file') return ''; const s = plain(u.name).slice(0, -u.short.length); return s.startsWith(base) ? s.slice(base.length).replace(/^[/.]/, '') : s; };
-  const holds = (u: Unit) => (u.kind === 'folder' ? count(u.pkgs, 'package') : u.kind === 'function' ? (A.D.fns[u.fns[0]].tests ? count(A.D.fns[u.fns[0]].tests, 'test') : A.D.fns[u.fns[0]].state === 'unreached' ? 'no test' : A.D.fns[u.fns[0]].state === 'unknown' ? 'unknown' : 'no test') : count(u.fns.length, 'function'));
+  const holds = (u: Unit) => (u.kind === 'folder' ? count(u.pkgs, 'package') : u.kind === 'function' ? (A.D.fns[u.fns[0]].state === 'reached' ? byTests(A.D.fns[u.fns[0]]) : A.D.fns[u.fns[0]].state === 'unreached' ? 'no test' : A.D.fns[u.fns[0]].state === 'unknown' ? 'unknown' : 'no test') : count(u.fns.length, 'function'));
   const doc = (u: Unit) => { const d = u.kind === 'package' ? A.D.pkgs[+u.id.slice(1)].doc : ''; return d ? '\n' + plain(d) : ''; };
   /** Whether a line straight down would run behind a box between the two, and so look like one from there. */
   const blocked = (x1: number, y1: number, x2: number, y2: number) => L.boxes.some((b) => b.y > y1 && b.y + H < y2 && [0, 0.5, 1].some((t) => { const x = x1 + (x2 - x1) * ((b.y + t * H - y1) / (y2 - y1)); return x > b.x - 4 && x < b.x + W + 4; }));

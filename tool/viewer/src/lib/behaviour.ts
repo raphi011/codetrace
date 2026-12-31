@@ -10,7 +10,7 @@ export interface Place { from: number; to: number; part?: boolean; text?: string
 export type End = 'returned' | 'error' | 'panicked' | 'open' | 'dropped';
 export interface Shot { recv?: Named; given: Named[]; gave: string[]; yields?: string[]; threw?: string; line?: number; changed?: Named[]; end: End; calls: number; at: At }
 export interface Way { end: End; calls: number; tests: string[] | null; example: Shot; others: Shot[]; only: Place[]; skipped: Place[]; unsure: Place[]; inner: Place[]; left?: number; twin?: boolean }
-export interface Odd { given: Named[]; loose?: string[]; recv?: '' | 'same' | 'other' | 'unknown'; object?: { name: string; recording: number }; apart?: boolean; shots: Shot[]; more?: number; inside?: boolean }
+export interface Odd { given: Named[]; loose?: string[]; /** Of a type of which two values can be written alike and differ. */ alike?: string[]; recv?: '' | 'same' | 'other' | 'unknown'; object?: { name: string; recording: number }; apart?: boolean; shots: Shot[]; more?: number; inside?: boolean }
 export interface Observed {
   why?: string; from: number; source?: string[]; calls: number; counted: number; more: boolean; recordings: number; tests: string[]; unnamed: number;
   ways: Way[]; odd: Odd[]; oddMore?: number; errors: { end: End; text: string; calls: number; at: At }[]; errorsMore?: number;
@@ -88,6 +88,7 @@ export function reach(b: Behaviour): string {
 export function also(o: Odd): string {
   const s: string[] = [];
   if (o.loose?.length) s.push(`${o.loose.join(', ')} only ${o.loose.length === 1 ? 'looks' : 'look'} the same, not all of it was recorded`);
+  if (o.alike?.length) s.push(`${o.alike.join(', ')} may only look the same: values of such a type, an interface or one with a pointer, can be written alike and differ`);
   if (o.recv === 'same') s.push('the receiver was recorded the same in some of them');
   if (o.recv === 'other') s.push('the receiver wasn’t recorded the same');
   if (o.recv === 'unknown') s.push('whether the receiver was the same isn’t known');

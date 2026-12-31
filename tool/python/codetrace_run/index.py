@@ -140,12 +140,16 @@ def convert(j):
 
 # ---- the tests
 
+def last(text):
+    return (text.strip().splitlines() or ["nobody knows why"])[-1].removeprefix("E ").strip()
+
+
 class Watched(job.Job):
     """Counts lines in functions only, so an import during the test isn't taken for a call, and notes what is read."""
 
     def __init__(self, path):
         super().__init__(path)
-        self.reads = set()
+        self.reads, self.starts = set(), set()
         self.skip = lambda code: not code.co_flags & FUNCTION and "<locals>" not in code.co_qualname
 
     def watch(self):
@@ -169,7 +173,26 @@ class Watched(job.Job):
             f = f.f_back
         return ""
 
+    def started(self, event, args):
+        """What it starts can run code of the project, and nobody counts there."""
+        name = args[0] if args else ""
+        if event == "subprocess.Popen" and name is None:
+            name = args[1] if isinstance(args[1], (str, bytes)) else next(iter(args[1]), "")
+        if event == "os.spawn":
+            name = args[1]
+        if event == "os.system":
+            name = "a shell"
+        if event in ("os.fork", "os.forkpty"):
+            name = "a copy of itself"
+        name = os.fsdecode(name) if isinstance(name, (str, bytes, os.PathLike)) else "a program"
+        if os.path.realpath(name) == os.path.realpath(sys.executable):
+            name = "python"
+        self.starts.add(os.path.basename(name) or name)
+
     def audit(self, event, args):
+        if event in ("subprocess.Popen", "os.posix_spawn", "os.exec", "os.spawn", "os.system", "os.fork", "os.forkpty"):
+            self.started(event, args)
+            return
         if event not in ("open", "os.listdir", "os.scandir") or not args:
             return
         path = args[0]
@@ -194,6 +217,9 @@ class Watched(job.Job):
                 rel = self.files.get(f) or self.files.get(os.path.realpath(f))
                 if rel:
                     self.reads.add("s " + rel)
+        if any("multiprocessing.popen_" + x in sys.modules for x in ("spawn_posix", "spawn_win32", "forkserver", "fork")):
+            self.starts.add("a copy of itself")  # Python says nothing of some of them
+        self.write("starts.json", sorted(self.starts))
         self.write("reads.json", sorted(self.reads))
 
     def end(self):
@@ -209,19 +235,27 @@ class Lister(Watched):
     def main(self):
         self.param = self.path = self.want = ""
         self.framework = "pytest" if importlib.util.find_spec("pytest") else "unittest"
-        self.tests, self.notes = [], []
+        self.tests, self.gaps = [], []
+        if self.framework == "unittest" and self.pytest_too:
+            self.write("tests.json", {"lacks": f"the tests of this project are for pytest, which {sys.executable} doesn't have"})
+            return
         self.setup()
         self.begin()
         try:
             getattr(self, "list_" + self.framework)()
         finally:
             self.end()
-        self.write("tests.json", {"tests": self.tests, "notes": self.notes, "framework": self.framework})
+        self.write("tests.json", {"tests": self.tests, "gaps": self.gaps})
+
+    def gap(self, what, why):
+        """Tests that the index doesn't have, so that nobody says that no test reaches something."""
+        if {"what": what, "why": why} not in self.gaps:
+            self.gaps.append({"what": what, "why": why})
 
     def add(self, path, name, line):
         rel = self.files.get(path) or self.files.get(os.path.realpath(path))
         if rel is None:
-            self.notes.append(f"The tests in {path} aren't in the index, as it isn't one of the files that codetrace looks at.")
+            self.gap(os.path.relpath(path, self.dir), "it isn't one of the files that codetrace looks at")
         elif not any(t["file"] == rel and t["name"] == name for t in self.tests):  # one for all its parameters
             self.tests.append({"file": rel, "name": name, "line": line})
 
@@ -237,7 +271,7 @@ class Lister(Watched):
                 if isinstance(t, unittest.TestSuite):
                     flat(t, f, name)
                 elif isinstance(t, unittest.loader._FailedTest):
-                    self.notes.append(f"{self.files[f]} can't be loaded, so its tests aren't known: {str(getattr(t, '_exception', '')).strip().splitlines()[-1:]}")
+                    self.gap(self.files[f], "it can't be loaded: " + last(str(getattr(t, "_exception", ""))))
                 else:
                     method = getattr(type(t), t._testMethodName, None)
                     code = getattr(method, "__code__", None)
@@ -258,13 +292,17 @@ class Lister(Watched):
                 for i in session.items:
                     name = i.nodeid.partition("::")[2].partition("[")[0]
                     if not isinstance(i, pytest.Function) or not name:
-                        lister.notes.append(f"{i.nodeid} isn't a function, so it isn't in the index.")
+                        lister.gap(i.nodeid, "it isn't a function, such as a doctest, and only those are run")
                         continue
                     lister.add(str(i.path), name, i.location[1] + 1)
 
+            def pytest_deselected(self, items):
+                for i in items:
+                    lister.gap(i.nodeid.partition("[")[0], "the options of pytest leave it out")
+
             def pytest_collectreport(self, report):
                 if report.failed:
-                    lister.notes.append(f"{report.nodeid} can't be loaded, so its tests aren't known: {report.longreprtext.strip().splitlines()[-1:]}")
+                    lister.gap(report.nodeid, "it can't be loaded: " + last(report.longreprtext))
 
         sys.argv[:] = ["pytest"]
         code = pytest.main([*self.options(), "--collect-only", "-q", "--continue-on-collection-errors"], plugins=[Plugin()])

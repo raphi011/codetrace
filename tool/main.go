@@ -138,6 +138,7 @@ type Trace struct {
 	Notes   Notes               `json:"notes"`
 	Test    string              `json:"test,omitempty"` // passed or failed, if the adapter tells
 	Why     string              `json:"why,omitempty"`  // what a failed test said
+	Made    *MadeWith           `json:"made,omitempty"` // nil if it's from before that was written down
 
 	quiet  map[int]int   // how often segments ran in calls that aren't recorded, or -1 where that isn't known
 	odd    []string      // what contradicts itself in it
@@ -145,6 +146,13 @@ type Trace struct {
 	jumps  map[int][]int // the j of each call, also those that left nothing out
 	after  *Trace        // the run with the fix, while a finding is checked
 	family [][]int       // see kidsOf
+}
+
+// MadeWith are the options that decide what a recording leaves out.
+type MadeWith struct {
+	Skip   string   `json:"skip,omitempty"`
+	Focus  string   `json:"focus,omitempty"`
+	Redact []string `json:"redact,omitempty"` // each of them hid some values
 }
 type Check struct {
 	Tool       string   `json:"tool,omitempty"` // the independent witness, if there was one
@@ -227,6 +235,8 @@ func record(args []string) {
 // take is what to record.
 type take struct {
 	dir, root, lang, pkg, run, title, skip, focus, redact string
+	said                                                  map[string]bool // options that the user gave, see again
+	hides                                                 []string        // redact, if it is several put together
 	timeout                                               time.Duration
 
 	git     *Git          // the commit, if dir isn't where it is
@@ -329,6 +339,10 @@ func (k take) trace() (*Trace, error) {
 		t.Objects.Full = x.full
 	}
 	t.Version, t.Root, t.Date, t.Title, t.Git = version, abs, time.Now().Format("2006-01-02 15:04"), k.title, k.git
+	t.Made = &MadeWith{Skip: k.skip, Focus: k.focus, Redact: k.hides}
+	if k.hides == nil && k.redact != "" {
+		t.Made.Redact = []string{k.redact}
+	}
 	if k.root != "" {
 		t.Root = k.root
 	}

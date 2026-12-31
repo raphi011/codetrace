@@ -98,6 +98,7 @@ type StopReport struct {
 	Date    string   `json:"date"`
 
 	recording int  // or -1
+	other     bool // it was made with other options than the stop has
 	behind    bool // the file with its notes has another story by now
 	calledFor map[int]bool
 	shown     map[int]bool
@@ -381,7 +382,7 @@ func (p *Path) report() (*PathReport, error) {
 	own, seen, had := ix.own(), map[int]bool{}, map[string]bool{}
 	for _, s := range p.Stops {
 		x := p.stop(ix, s)
-		if x.recording >= 0 {
+		if x.recording >= 0 && !x.other {
 			rec := ix.Recordings[x.recording]
 			x.calledFor = map[int]bool{}
 			for k, f := range rec.Fns {
@@ -465,6 +466,11 @@ func (p *Path) stop(ix *Index, s Stop) (x StopReport) {
 		return
 	}
 	r := ix.Recordings[x.recording]
+	if !r.fits(s) {
+		x.other = true
+		say(stopNone, "the recording that is here was made with other options than the stop has: -skip or -redact")
+		return
+	}
 	x.Calls, x.Date = r.Calls, r.Date
 	f := ix.facts(x.recording)
 	switch {

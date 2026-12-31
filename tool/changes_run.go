@@ -334,7 +334,7 @@ func (w *workshop) once(side int, t *ChangedTest, over []Change) (*Trace, error)
 		return nil, err
 	}
 	e := w.sides[side]
-	r, err := take{dir: w.dir(), root: w.Root, lang: w.a.name(), pkg: t.pkg[side], run: t.run[side], title: t.ID, skip: w.Options.Skip, redact: w.Options.Redact,
+	r, err := take{dir: w.dir(), root: w.Root, lang: w.a.name(), pkg: t.pkg[side], run: t.run[side], title: t.ID, skip: w.Options.Skip, redact: w.Options.Redact, hides: w.Options.Hides,
 		timeout: w.Options.Timeout, git: e.git(), home: e.s.root}.trace()
 	if err != nil {
 		return nil, err

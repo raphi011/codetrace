@@ -1,0 +1,109 @@
+// Package testlog stands in for Go's own one with this name in the test programs that codetrace index builds. It has the same functions.
+// Go's only notes what is read once TestMain runs the tests. This one also keeps what was read before, such as by a variable of a
+// package, and writes it to a file when the tests begin.
+package testlog
+
+import (
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+type Interface interface {
+	Getenv(key string)
+	Stat(file string)
+	Open(file string)
+	Chdir(dir string)
+}
+
+var logger atomic.Pointer[Interface]
+
+// early is the logger until there is another one.
+type early struct {
+	mu   sync.Mutex
+	text []byte
+}
+
+var (
+	before = &early{}
+	first  Interface = before
+	to     = take("CODETRACE_EARLY") // the file
+	wait   = take("CODETRACE_WAIT")  // nanoseconds until the tests begin
+)
+
+// take reads a variable and removes it, so that neither the tests nor what they start see it.
+func take(name string) string {
+	v, _ := syscall.Getenv(name)
+	syscall.Unsetenv(name)
+	return v
+}
+
+func (e *early) add(op, name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.text = append(append(append(append(e.text, op...), ' '), name...), '\n')
+}
+func (e *early) Getenv(name string) { e.add("getenv", name) }
+func (e *early) Stat(name string)   { e.add("stat", name) }
+func (e *early) Open(name string)   { e.add("open", name) }
+func (e *early) Chdir(name string)  { e.add("chdir", name) }
+
+func SetLogger(impl Interface) {
+	if to != "" {
+		n := 0
+		for i := 0; i < len(wait); i++ {
+			n = n*10 + int(wait[i]-'0')
+		}
+		busy := runtime.NumGoroutine() > 1
+		time.Sleep(time.Duration(n))
+		before.mu.Lock()
+		text := before.text
+		if busy || runtime.NumGoroutine() > 1 {
+			text = append(text, "busy\n"...)
+		}
+		if f, err := syscall.Open(to, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_TRUNC, 0o600); err == nil {
+			for len(text) > 0 {
+				n, err := syscall.Write(f, text)
+				if err != nil || n <= 0 {
+					break
+				}
+				text = text[n:]
+			}
+			syscall.Close(f)
+		}
+		before.mu.Unlock()
+	}
+	if !logger.CompareAndSwap(nil, &impl) {
+		panic("testlog: SetLogger must be called only once")
+	}
+}
+
+func Logger() Interface {
+	if l := logger.Load(); l != nil {
+		return *l
+	}
+	if to == "" {
+		return nil
+	}
+	return first
+}
+
+func Getenv(name string) {
+	if log := Logger(); log != nil {
+		log.Getenv(name)
+	}
+}
+
+func Open(name string) {
+	if log := Logger(); log != nil {
+		log.Open(name)
+	}
+}
+
+func Stat(name string) {
+	if log := Logger(); log != nil {
+		log.Stat(name)
+	}
+}

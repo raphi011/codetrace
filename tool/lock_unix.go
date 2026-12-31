@@ -18,5 +18,16 @@ func lock(path string) (unlock func(), err error) {
 		d.Close()
 		return nil, err
 	}
+	a, err := d.Stat()
+	if err == nil {
+		var b os.FileInfo
+		if b, err = os.Stat(filepath.Dir(path)); err == nil && !os.SameFile(a, b) { // it was deleted meanwhile, and there is another one
+			err = os.ErrNotExist
+		}
+	}
+	if err != nil {
+		d.Close()
+		return nil, err
+	}
 	return func() { d.Close() }, nil
 }

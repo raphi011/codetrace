@@ -85,9 +85,10 @@ type Observed struct {
 	order []string
 	tests map[string]bool
 	date  string
-	inner map[int]bool // lines of functions inside of it that their calls ran, from its first line
-	gaps  map[int]bool // lines without code of their own, and whether they belong to some that ran
-	quiet int          // calls of those that were only counted
+	inner map[int]bool    // lines of functions inside of it that their calls ran, from its first line
+	gaps  map[int]bool    // lines without code of their own, and whether they belong to some that ran
+	quiet int             // calls of those that were only counted
+	alike map[string]bool // parameters of a type of which two values can look the same, see lookalikes
 }
 
 // The ends of a call.
@@ -155,6 +156,7 @@ type At struct {
 type Odd struct {
 	Given  []Named  `json:"given"`
 	Loose  []string `json:"loose,omitempty"`  // arguments that only look the same, as they weren't recorded in full
+	Alike  []string `json:"alike,omitempty"`  // others that only look the same, as their type is an interface or has a pointer
 	Recv   string   `json:"recv,omitempty"`   // same if some of the calls with each result had the same receiver, as far as it was recorded, else other or unknown
 	Object *SameOne `json:"object,omitempty"` // proven to be the receiver of some of the calls with each of these results
 	Apart  bool     `json:"apart,omitempty"`  // proven that no object was the receiver for two of these results
@@ -350,9 +352,7 @@ func (ix *Index) recordCommand(test int) string {
 	if pkg != "" {
 		s += " -pkg " + inShell(pkg)
 	}
-	if ix.Options.Skip != "" {
-		s += " -skip " + inShell(ix.Options.Skip)
-	}
+	s += ix.optionsFor(ix.Tests[test].ID)
 	if here, err := realDir("."); err != nil || here != ix.Dir {
 		s += " -dir " + inShell(ix.Dir)
 	}
@@ -363,6 +363,10 @@ func (ix *Index) recordCommand(test int) string {
 func (o *Observed) take(t *Trace, fn, rec int, test string) {
 	f := t.Fns[fn]
 	whose := t.receivers(fn)
+	if o.alike == nil {
+		o.alike = map[string]bool{}
+	}
+	maps.Copy(o.alike, t.lookalikes(fn))
 	for i, n := range t.Nodes {
 		if n.Fn != fn {
 			continue
@@ -705,13 +709,18 @@ func (o *Observed) end(inside bool) {
 		if !ok {
 			continue
 		}
+		for _, n := range x.Given {
+			if o.alike[n.Name] && !slices.Contains(x.Loose, n.Name) {
+				x.Alike = append(x.Alike, n.Name)
+			}
+		}
 		if x.Inside = inside; len(o.Odd) == maxOdd {
 			o.OddMore++
 			continue
 		}
 		o.Odd = append(o.Odd, x)
 	}
-	slices.SortStableFunc(o.Odd, func(a, b Odd) int { return len(a.Loose) - len(b.Loose) })
+	slices.SortStableFunc(o.Odd, func(a, b Odd) int { return len(a.Loose) + len(a.Alike) - len(b.Loose) - len(b.Alike) })
 }
 
 // odd looks for different results among calls with the same arguments. Two that weren't recorded in full can be the same or not, so they don't count.
