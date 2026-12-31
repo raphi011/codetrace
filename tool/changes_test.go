@@ -948,3 +948,63 @@ func TestYard(t *testing.T) {
 		t.Error("both sides have the same objects, so this tests nothing")
 	}
 }
+
+// Objects that nobody can tell apart, and equal neighbours that are written once, are values like others for all that isn't a history:
+// what a function did, words about it, and what a branch changes.
+func TestUntoldObjects(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	src := `class Part:
+    def __init__(self):
+        self.n = 1
+
+
+class Box:
+    def __init__(self, k):
+        self.k = k
+        self.parts = [Part() for _ in range(4)]
+
+    def __del__(self):
+        pass
+
+
+def fill(k):
+    return Box(k)
+
+
+def count(box):
+    return sum(p.n for p in box.parts) + box.k
+`
+	dir := branch(t, map[string]string{"pyproject.toml": "[project]\nname = \"yard\"\n", "yard.py": src, "test_yard.py": `import unittest
+
+import yard
+
+
+class YardTest(unittest.TestCase):
+    def test_count(self):
+        self.assertEqual(yard.count(yard.fill(3)), 7)
+        self.assertEqual(yard.count(yard.fill(3)), 7)
+`}, map[string]string{"yard.py": strings.Replace(src, "    return Box(k)\n", "    spare = [k]\n    spare.append(5)\n    box = Box(k)\n    return box\n", 1)})
+	c, said := walked(t, dir, "-times", "2")
+	for _, name := range []string{"yard.fill", "yard.count"} {
+		if f := c.fn(name); name == "yard.fill" && (f.State != sameSeen || len(f.Diffs) > 0) || name == "yard.count" && f.State != "not listed" {
+			t.Errorf("%s is %s: %v\n%s", name, f.State, f.Diffs, said)
+		}
+	}
+	tr := c.after[0]
+	if s := jsonText(tr.Nodes); strings.Contains(s, "#") || !strings.Contains(s, "×4") {
+		t.Error("a value has the number of an object, or the neighbours aren't there:", s)
+	}
+	at := slices.IndexFunc(tr.Nodes, func(n Node) bool { return tr.Fns[n.Fn].Name == "count" })
+	for _, path := range []string{"box.k", "box.parts[3].n"} {
+		if v, ok := within(tr.Fns[tr.Nodes[at].Fn].Params, tr.Nodes[at].In, path); !ok || v == "" {
+			t.Errorf("evidence can't name %s in %v", path, tr.Nodes[at].In)
+		}
+	}
+	ix := lone(tr)
+	b := ix.behaviour(must1(ix.find("yard.count"))[0], true, func(int) (*Trace, error) { return tr, nil }, func(int) string { return "" })
+	if s := printed(t, func() { b.print(telling{ways: 9, others: 9}) }); strings.Contains(s, "#?") || strings.Contains(s, "#0{") || !strings.Contains(s, "-> 7") {
+		t.Error(s)
+	}
+}

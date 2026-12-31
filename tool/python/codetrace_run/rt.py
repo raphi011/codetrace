@@ -58,8 +58,8 @@ noted = False  # the log has that objects have no number any more
 class Call:
     """root is the q of the recorded call that it is counted in, if it isn't recorded itself. began are the segments that started, and last is where the last one did.
     line is where it was called, and threw what left a call that this one made without a library in between, and that line, until something tells what became of it.
-    shut is where a generator was closed that has something to do then, until it does."""
-    __slots__ = ("fn", "fid", "q", "quiet", "pending", "closing", "tok", "root", "task", "caught", "before", "test", "began", "last", "line", "threw", "shut")
+    shut is where a generator was closed that has something to do then, until it does. ending is whether it is in a __del__."""
+    __slots__ = ("fn", "fid", "q", "quiet", "pending", "closing", "tok", "root", "task", "caught", "before", "test", "began", "last", "line", "threw", "shut", "ending")
 
 
 class Test:
@@ -78,6 +78,7 @@ class Thread(threading.local):
         self.busy = False
         self.was, self.tasks = 0, {}
         self.stack = []
+        self.ending = False  # what starts now is in a __del__
         self.let = self.hop = None  # the current greenlet, and the tok for what it calls first
         self.others = weakref.WeakKeyDictionary()  # what is suspended in others: stack, g and hop
         with lock:
@@ -268,14 +269,18 @@ else:
             return dump.MISSING
 
 
-def params(fn, frame):
+def ending():
+    return here.ending or bool(here.stack) and here.stack[-1].ending
+
+
+def params(fn, frame, starts=False):
     f = fns[fn]
     if not f["params"]:
         return ""
     has = []
     for i, n in enumerate(f["params"]):
         x = local(frame, f["slots"][i])
-        has.append("…" if x is dump.MISSING else dump.REDACTED if dump.secret(n) else shown(x, i == 0 and f.get("recv")))
+        has.append("…" if x is dump.MISSING else dump.REDACTED if dump.secret(n) else shown(x, i == 0 and f.get("recv"), not (starts and i == 0 and f["name"].rpartition(".")[2] == "__init__")))  # it has nothing yet, and gets it there
     with lock:
         return words("in", has)
 
@@ -458,6 +463,7 @@ def start(t, fn, frame, off):
     c = Call()
     c.fn, c.fid, c.pending, c.closing, c.tok, c.root, c.caught, c.task = fn, id(frame), False, False, 0, 0, False, task_of()
     c.before, c.test, c.began, c.last, c.line, c.threw, c.shut = (q + 1, t.g), None, set(), 0, 0, None, None
+    c.ending = up is not None and up.ending or frame.f_code.co_name == "__del__"
     old = parked.pop(c.fid, None)
     if old is not None:  # a generator that was thrown away
         gone(t, old)
@@ -489,7 +495,11 @@ def start(t, fn, frame, off):
             again((c.root, fn, -1, cs[-1] if cs else ""))
     else:
         read = q
-        has = params(fn, frame)
+        t.ending = c.ending
+        try:
+            has = params(fn, frame, True)
+        finally:
+            t.ending = False
         with lock:
             more = has + (f',"tok":{tok}' if tok else "") + words("cs", cs) + (f',"via":{enc(via)}' if via else "")
             c.q = emit(t, "e", fn, more, read)
@@ -970,7 +980,7 @@ def setup(log, items, more, most, objects):
     flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0)
     out, program, late = (open_(p, flags, 0o600) for p in (log, items, more))
     here, calls = Thread(), most
-    dump.most = objects or dump.most
+    dump.most, dump.ending = objects or dump.most, ending
     builtins.__codetrace_b__, builtins.__codetrace_t__, builtins.__codetrace_v__, builtins.__codetrace_w__, builtins.__codetrace_x__ = b, u, v, w, x
     mon.use_tool_id(TOOL, "codetrace")
     for e, f, *at in ((E.PY_START, start, 0), (E.PY_RETURN, ret, 1), (E.PY_YIELD, suspend), (E.PY_RESUME, resume), (E.PY_THROW, throw), (E.PY_UNWIND, unwind), (E.RAISE, raised), (E.EXCEPTION_HANDLED, handled)):

@@ -204,6 +204,17 @@ func links() {
 func swap(p **node, to *node) int { *p = to; return 9 }
 func seeNodes(a, b *node)         {}
 
+func turns() {
+	a := &node{val: 1, next: &node{val: 2, next: &node{val: 3}}}
+	b := a.next
+	seeNodes(a, b)
+	var prev *node
+	for c := a; c != nil; {
+		prev, c, c.next = c, c.next, prev // c is another one after it, or none
+	}
+	seeNodes(a, b)
+}
+
 // ---- cut and redacted
 
 func cut() {
@@ -229,3 +240,64 @@ func rounds() {
 	}
 	check(o)
 }
+
+// ---- a value that nobody saw change
+
+func stale() {
+	o := &Order{Status: "new", Total: 1}
+	check(o)
+	ledger.Fill(&o.Total, 50)
+	o.Total += 1 // it was 50
+	check(o)
+}
+
+// ---- keys that look alike, and those that change
+
+func keys() {
+	p, q := &Item{"same", 1}, &Item{"same", 1}
+	byItem := map[*Item]int{p: 1, q: 2}
+	any := map[any]int{int64(1): 1, 1: 2, "x": 3}
+	seeKeys(byItem, any)
+	seeKeys(byItem, any)
+	p.N = 7 // the map is as it was
+	byItem[q] = 3
+	any["x"] = 4
+	seeKeys(byItem, any)
+}
+
+func seeKeys(m map[*Item]int, n map[any]int) {}
+
+// ---- a variable that a function shares
+
+func shared() {
+	o := Order{Status: "new"}
+	pay := func() { o.Status = "paid in a closure" }
+	pay()
+	byValue(o)
+}
+
+// ---- what looks like another
+
+type signal chan int
+
+type Plug struct {
+	Done  signal
+	Wire  chan int
+	Do    func()
+	Count *int
+	Name  string
+}
+
+func alikes() {
+	p := &Plug{Name: "a", Count: new(int)}
+	seePlug(p)
+	fit(p)
+	seePlug(p)
+	fit(p) // all are others now, and look the same
+	seePlug(p)
+}
+
+func fit(p *Plug) {
+	ledger.Do(func() { p.Done, p.Wire, p.Do, p.Count = make(signal), make(chan int), func() {}, new(int) })
+}
+func seePlug(p *Plug) {}

@@ -197,7 +197,7 @@ func (t *Trace) kids(i int) (k []int) {
 }
 
 var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-var typeName = regexp.MustCompile(`(?:[\pL\pN_$]+\.)*[\pL\pN_$]+\{`)
+var typeName = regexp.MustCompile(`(?:[\pL\pN_$]+(?:<[^"{}]*>)?\.)*[\pL\pN_$]+(?:<[^"{}]*>|\[[^"{}]*\])?\{`) // also Box<int[]> and Box[int]
 var opaque = regexp.MustCompile(`[\pL\pN_$]+: \{…\}(, )?`)
 
 // tidy drops type names and pointers. The viewer has it too, and how a value is taken apart, as it
@@ -285,19 +285,35 @@ func pair(s string) (k, v string, ok bool) {
 var closes = regexp.MustCompile(`^\s*(?:\}|(end)\b)`) // a line that ends a block
 var step = regexp.MustCompile(`^(?:\.([\pL\pN_$]+)|\[("(?:[^"\\]|\\.)*"|\d+)\])`)
 
-// field follows .Name, [0] and ["key"] into a tidied value.
+// field follows .Name, [0] and ["key"] into a tidied value. A field that a base class hides has a name such as Base.id. Of two with one
+// name nobody can tell which is meant, so there is none.
 func field(v, path string) (string, bool) {
 	for path != "" {
 		m := step.FindStringSubmatch(path)
 		if m == nil {
 			return "", false
 		}
-		path = path[len(m[0]):]
-		v = strings.TrimPrefix(v, "map")
+		if n, ok := (&reader{s: v}).name(); ok { // map, or what tidy left of a type
+			v = v[n:]
+		}
 		if len(v) < 2 {
 			return "", false
 		}
 		parts := split(v[1 : len(v)-1])
+		if path[0] == '.' {
+			hits, rest, x := 0, path[1:], ""
+			for _, p := range parts {
+				k, is, ok := pair(p)
+				if after, has := strings.CutPrefix(rest, k); ok && has && (after == "" || after[0] == '.' || after[0] == '[') {
+					hits, x, path = hits+1, is, after
+				}
+			}
+			if v = x; hits != 1 || v == "" {
+				return "", false
+			}
+			continue
+		}
+		path = path[len(m[0]):]
 		if i, err := strconv.Atoi(m[2]); err == nil && v[0] == '[' {
 			v = ""
 			for _, p := range parts {
@@ -316,7 +332,7 @@ func field(v, path string) (string, bool) {
 			}
 			continue
 		}
-		want, ok := m[1]+m[2], false
+		want, ok := m[2], false
 		for _, p := range parts {
 			if k, x, is := pair(p); is && k == want {
 				v, ok = x, true

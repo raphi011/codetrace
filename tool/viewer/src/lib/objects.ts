@@ -6,7 +6,7 @@ import { tidy } from './values';
 // The history of an object in words, see ../../../history.go. What nobody saw is said, never filled in.
 
 /** Order #12 */
-export const named = (o: Thing) => `${o.type.slice(o.type.lastIndexOf('.') + 1)} #${o.id}`;
+export const named = (o: Thing) => `${o.type.slice(o.type.split('<')[0].lastIndexOf('.') + 1)} #${o.id}`; // the names in Box<shop.Item> have dots, too
 export const objectOf = (M: Model, id: number | undefined) => M.T.objects?.list.find((o) => o.id === id);
 export const objectTitle = (M: Model, id: number | undefined) => { const o = objectOf(M, id); return o ? named(o) : 'Objects'; };
 export const tells = (e: Happened) => e.kind === 'set' || e.kind === 'changed';
@@ -28,7 +28,12 @@ export const missing = (all: { list: Thing[]; more?: number; over?: number; full
   ...(all.full ? [`The recorder stopped numbering objects after ${all.full}. Those that came later have no history, and nothing counts them: one that isn't listed can have been there, and changed.`] : []),
 ];
 /** What the history of one doesn't have. */
-export const less = (o: Thing) => (o.more ? `${times(o.more, 'place')} where it was only a part of something else ${o.more === 1 ? 'was' : 'were'} left out. Its changes are all here.` : '');
+export const less = (o: Thing) => [
+  ...(o.more ? [`${times(o.more, 'place')} where it was only a part of something else ${o.more === 1 ? 'was' : 'were'} left out. No change is left out for that.`] : []),
+  ...(o.left ? [`${times(o.left, 'more change was', 'more changes were')} left out, because a history keeps only so many.`] : []),
+].join(' ');
+/** What the number of its changes doesn't say. */
+export const doubt = (o: Thing) => (o.blind?.length ? `Changes can be missing: ${o.blind.join(', ')}` : '');
 /** Where a place is, as words after "Changed between". */
 export function where(M: Model, p: Place): string {
   const call = which(M, p.call);
@@ -54,7 +59,7 @@ export function moments(M: Model, o: Thing): Moment[] {
     const head = e.kind === 'first' ? `First seen at ${where(M, e)}` : e.kind === 'last' ? `Last seen at ${where(M, e)}` : e.kind === 'passed' ? `Passed to ${call}` : e.kind === 'returned' ? `Returned by ${call}`
       : e.kind === 'inside' ? (e.how === 'out' ? `Inside of what ${call} returned` : `Inside of what ${call} was given`) : e.kind === 'set' ? `Set by ${where(M, e)}` : 'Changed by unknown code';
     if (e.mixed) notes.push(`Another ${task} saw it at the same time, so which value came first is unknown.`);
-    if (e.blind) notes.push('The value is cut or redacted, so whether it changed is unknown.');
+    if (e.blind) notes.push('The value is cut, redacted or looks like others, so whether it changed is unknown.');
     else if (e.kind === 'set' && !e.from) notes.push("What it was before wasn't seen.");
     out.push({ at: e, head, as: e.name || '', fields: tells(e) ? [e] : [], notes });
   }

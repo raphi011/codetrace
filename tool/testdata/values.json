@@ -20,5 +20,8 @@
   {"v":"nil","tidy":"nil","parts":{}},
   {"v":"[]","tidy":"[]","parts":{}},
   {"v":"\"😀😀😀😀\"","tidy":"\"😀😀😀😀\"","cut":"\"😀😀…","parts":{}},
-  {"v":"12345","tidy":"12345","cut":"123…","parts":{}}
+  {"v":"12345","tidy":"12345","cut":"123…","parts":{}},
+  {"v":"traps.Child{Base.id: 1, id: 2, name: \"a\"}","tidy":"{Base.id: 1, id: 2, name: \"a\"}","parts":{".Base.id":"1",".id":"2"}},
+  {"v":"Shop.Box<int[]>{n: 1, in: Shop.Pair<A, B>.Item{k: [2, 3]}}","tidy":"{n: 1, in: {k: [2, 3]}}","parts":{".n":"1",".in.k[1]":"3"}},
+  {"v":"&a.Box[map[string]int]{n: 1}","tidy":"{n: 1}","parts":{".n":"1"}}
 ]

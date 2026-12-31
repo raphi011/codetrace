@@ -71,6 +71,9 @@ def secret(name):
     return hide is not None and (hide.search(name) is not None or any(hide.search(p) for p in name.split(".")))
 
 
+NAMES = re.compile(r'[{}"#]|, |: ')
+
+
 class Shape:
     """How to read the fields of a class, found out once."""
 
@@ -91,6 +94,9 @@ class Shape:
         self.name = type.__dict__["__qualname__"].__get__(c).replace("<locals>.", "")
         self.mixed = any(home(k) not in ours and flags(k) & (1 << 9) for k in mro_of(c))
         self.enum = issubclass(type(c), enum.EnumType)
+        if not self.name.isidentifier():  # type() takes any name, also one with what a value is made of
+            self.name = NAMES.sub(lambda m: "()'_"["{}\"#".index(m[0])] if len(m[0]) == 1 else " ", self.name)
+        self.ends = any("__del__" in dict_of(k) for k in mro_of(c))
         self.full = (ours.get(self.module) or self.module.rpartition(".")[2]) + "." + self.name if self.module not in ("builtins", "") else self.name
 
 
@@ -110,6 +116,8 @@ def attributes(v, s=None):
     s = s or shape(type(v))
     out = {}
     for n, k in s.slots:
+        if n in out:  # the class has one of its own with the name of one of its base's, and the code sees that
+            continue
         try:
             out[n] = dict_of(k())[n].__get__(v)
         except (AttributeError, KeyError):
@@ -140,8 +148,11 @@ most = 1 << 20  # at once
 full = 0  # how many had a number when there were too many
 
 
-def object_number(v):
-    """What tells an object of the project from all others, or 0. Its __eq__ and __hash__ aren't asked, and it isn't kept alive.
+ending = None  # tells whether a __del__ is running on this thread
+
+
+def object_number(v, s):
+    """What tells an object of the project from all others, or 0 if nobody can tell later which one it is. Its __eq__ and __hash__ aren't asked, and it isn't kept alive.
     After the first one without a number no other gets one, also when there is room again: it can have been seen before, and
     would look like a new one."""
     global full
@@ -149,7 +160,8 @@ def object_number(v):
     x = numbers.get(i)
     if x is not None and x[1]() is v:
         return x[0]
-    if full:
+    # The collector clears weak references before it calls __del__, so what that sees would look like new objects.
+    if full or s.ends or ending is not None and ending():
         return 0
     try:
         r = weakref.ref(v, lambda r: numbers.pop(i) if numbers.get(i, (0, None))[1] is r else None)
@@ -163,7 +175,31 @@ def object_number(v):
     return n
 
 
-NUMBER = re.compile(r"#\d+\{")
+NUMBER = re.compile(r'("(?:[^"\\]|\\.)*")|#([0-9/]+)(?=\{)')  # what is in strings is the program's
+TOGETHER = 20000  # how long the values may be when all are written out
+
+
+def unnumbered(s):
+    return NUMBER.sub(lambda m: m[1] or "", s) if "#" in s else s
+
+
+def together(same):
+    """One text for values that only differ in the numbers: A#1/2/3{…}, or A#0{…} if that would be too much."""
+    first = same[0]
+    if all(s == first for s in same):
+        return first
+    whole = len(same) * len(first) <= TOGETHER
+    tags = iter(zip(*([m[2] for m in NUMBER.finditer(s) if m[2]] for s in (same if whole else same[:1]))))
+
+    def tag(m):
+        if m[1]:
+            return m[1]
+        t = next(tags)
+        if not whole or "/" in t[0]:  # the list of a list isn't written
+            return "#0"
+        return "#" + (t[0] if all(x == t[0] for x in t) else "/".join(t))
+
+    return NUMBER.sub(tag, first)
 
 
 class Dump:
@@ -235,8 +271,7 @@ class Dump:
             t = self.fields(has.items(), d, more)
             if clash(has):
                 return s.full + typed(s, t)
-            n = self.tell and object_number(v)
-            return f"{s.full}#{n}{t}" if n else s.full + t
+            return f"{s.full}#{object_number(v, s)}{t}" if self.tell else s.full + t
         t = self.known(v, c, d)
         return t if t is not None else self.library(v, s, d)
 
@@ -334,27 +369,28 @@ class Dump:
                 out.append(f"… {n - len(out)} more")
                 break
             k = self.show(k, d + 1)
-            out.append(k + ": " + (REDACTED if hide and secret(plain(k)) else self.show(x, d + 1)))
+            out.append(k + ": " + (REDACTED if hide and secret(plain(unnumbered(k))) else self.show(x, d + 1)))
         return "map{" + ", ".join(out) + "}"
 
     def list(self, items, n, d, sort=False):
-        """Neighbours that look the same are one with a count."""
+        """Neighbours that look the same are one with a count, and with the numbers of all."""
         out, seen = [], 0
-        last, times, prev = None, 0, MISSING
+        last, same, prev = None, [], MISSING
         for x in items:
             if len(out) >= ITEMS or self.size > self.length:
                 break
             seen += 1
-            s = last if x is prev and type(x) in PLAIN else self.show(x, d + 1)
+            s = same[-1] if x is prev and type(x) in PLAIN else self.show(x, d + 1)
             prev = x
-            if s == last and not sort:
-                times += 1
+            p = unnumbered(s)
+            if p == last and not sort:
+                same.append(s)
                 continue
-            repeat(out, last, times)
-            last, times = s, 1
-        repeat(out, last, times)
+            repeat(out, same)
+            last, same = p, [s]
+        repeat(out, same)
         if sort:
-            out.sort(key=lambda s: (NUMBER.sub("{", s), s))
+            out.sort(key=lambda s: (unnumbered(s), s))
         if seen < n:
             out.append(f"… {n - seen} more")
         return "[" + ", ".join(out) + "]"
@@ -377,11 +413,11 @@ def octets(v):
     return "b" + json.encoder.encode_basestring_ascii(bytes(v[:200]).decode("latin-1")).replace("\\u00", "\\x") + ("…" if len(v) > 200 else "")
 
 
-def repeat(out, s, n):
-    if n > 3:
-        out.append(f"{s} ×{n}")
+def repeat(out, same):
+    if len(same) > 3:
+        out.append(f"{together(same)} ×{len(same)}")
     else:
-        out += [s] * n
+        out += same
 
 
 def plain(k):

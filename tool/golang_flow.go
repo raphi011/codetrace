@@ -35,7 +35,9 @@ type goFlow struct {
 	class    map[string]int
 	named    []*types.Named // of the module
 	all      []*packages.Package
-	recorded map[*ast.File]string      // with their names. Others aren't recorded
+	recorded map[*ast.File]string // with their names. Others aren't recorded
+	names    *again
+	later    ast.Expr                  // what runs after an assignment before its values are logged
 	tested   map[string]bool           // names that the tests use, whose code isn't recorded
 	whole    bool                      // all of the module was read, so nobody else can change what it has
 	declared map[types.Object]ast.Node // the function that a variable is of
@@ -53,8 +55,8 @@ type goFlow struct {
 const anyClass = 0 // of what a generic function writes: it can be of each class
 
 // flowOf is nil for a module whose code can't be followed.
-func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string, dir, root string) *Flow {
-	g := &goFlow{Flow: &Flow{Types: []FlowType{{}}, Vars: []FlowVar{}, Sites: []FlowSite{}, Calls: []FlowCall{}, Rets: []FlowRet{}, Fns: make([]FlowFn, len(t.Fns))}, t: t, all: pkgs, recorded: recorded, at: map[string]int{}, segs: map[int][]int{},
+func flowOf(t *Program, pkgs []*packages.Package, recorded map[*ast.File]string, names *again, dir, root string) *Flow {
+	g := &goFlow{Flow: &Flow{Types: []FlowType{{}}, Vars: []FlowVar{}, Sites: []FlowSite{}, Calls: []FlowCall{}, Rets: []FlowRet{}, Fns: make([]FlowFn, len(t.Fns))}, t: t, all: pkgs, recorded: recorded, names: names, at: map[string]int{}, segs: map[int][]int{},
 		funcs: map[*types.Func]int{}, vars: map[types.Object]int{}, class: map[string]int{"": anyClass}, tested: map[string]bool{}, whole: dir == root,
 		declared: map[types.Object]ast.Node{}, boxed: map[types.Object]bool{}, odd: map[types.Object]string{}, loose: map[types.Object]bool{}, read: map[ast.Expr]*Ex{}}
 	for i, f := range t.Fns {
@@ -855,7 +857,7 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 		g.assign(v)
 	case *ast.IncDecStmt:
 		one := g.one(v)
-		g.write(v, v.X, &Ex{K: exOp, At: g.span(v), T: g.typ(g.info.TypeOf(v.X)), X: []*Ex{g.ex(v.X), one}}, false)
+		g.write(v, v.X, &Ex{K: exOp, At: g.span(v), T: g.typ(g.info.TypeOf(v.X)), X: []*Ex{g.ex(v.X), one}}, true)
 	case *ast.DeclStmt:
 		d, ok := v.Decl.(*ast.GenDecl)
 		if !ok || d.Tok != token.VAR {
@@ -886,7 +888,9 @@ func (g *goFlow) stmt(s ast.Stmt, named []types.Object) {
 	case *ast.IfStmt:
 		g.lines(v.Pos(), v.Cond.End())
 		if v.Init != nil {
+			g.later = v.Cond
 			g.simple(v.Init)
+			g.later = nil
 		}
 		g.ex(v.Cond)
 		g.block(v.Body.List, named)
@@ -1048,7 +1052,12 @@ func (g *goFlow) write(s ast.Node, e ast.Expr, x *Ex, logged bool) {
 	}
 	w := FlowSite{At: g.span(s), V: -1, From: x}
 	t := g.info.TypeOf(e)
-	if _, inc := s.(*ast.IncDecStmt); logged || inc {
+	all, from := []ast.Expr{e}, []ast.Expr{g.later}
+	if a, ok := s.(*ast.AssignStmt); ok {
+		all, from = a.Lhs, append(from, a.Rhs...)
+	}
+	logged = logged && g.names.same(g.info, all, e, from...)
+	if logged {
 		if _, fn := t.Underlying().(*types.Signature); !fn {
 			if w.Name = pureName(e); w.Name != "" {
 				w.Line = w.At[0]

@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -27,6 +28,7 @@ final class Dump {
     private static final int DEPTH = 6, LENGTH = 4000, ITEMS = 50, TEXT = 1000, RECEIVER = 800, SCAN = 100000;
 
     private int length = LENGTH;
+    private int extra; // what the numbers of objects take in b. A value is as long as it would be without
     private boolean receiver; // it is in every call, so what is short comes first and the rest may be cut
 
     private final StringBuilder b = new StringBuilder();
@@ -42,6 +44,10 @@ final class Dump {
         try { d.dump(v, 0); } catch (RuntimeException | LinkageError | StackOverflowError e) { d.b.append('…'); }
         return d.b.toString();
     }
+
+    private boolean full() { return b.length() - extra > length; }
+    /** put adds what part gave. */
+    private void put(String s) { b.append(s); extra += s.length() - Things.plain(s).length(); }
 
     static void quote(StringBuilder b, String s) {
         b.append('"');
@@ -69,7 +75,7 @@ final class Dump {
             while (e < s.length() && s.charAt(e) == 0) e++;
             if (z > 0) { string(s.substring(0, z)); b.append(' '); }
             b.append("NUL ×").append(e - z);
-            if (e < s.length()) { b.append(' '); if (b.length() > length) b.append('…'); else string(s.substring(e)); }
+            if (e < s.length()) { b.append(' '); if (full()) b.append('…'); else string(s.substring(e)); }
             return;
         }
         int most = receiver ? 100 : Math.min(TEXT, length);
@@ -79,7 +85,7 @@ final class Dump {
 
     private void dump(Object v, int d) {
         if (v == null) { b.append("null"); return; }
-        if (d > DEPTH || b.length() > length) { b.append('…'); return; }
+        if (d > DEPTH || full()) { b.append('…'); return; }
         Class<?> c = v.getClass();
         if (c.getName().startsWith("kotlin.jvm.internal.Ref$")) { dump(Rt.field(v, "element"), d); return; } // a variable that a lambda changes
         if (v instanceof String) { string((String) v); return; }
@@ -130,34 +136,45 @@ final class Dump {
         }, n, d);
     }
 
-    /** list prints what an iterator gives. Neighbours that look the same are one with a count. */
+    /** list prints what an iterator gives. Neighbours that look the same are one with a count, and with the numbers of all. */
     private void list(Iterator<?> it, int n, int d) {
-        int at = b.length();
+        int at = b.length(), had = extra;
         try {
             b.append('[');
             String last = null;
             Object prev = null;
-            int same = 0, shown = 0, i = 0;
+            List<String> same = new ArrayList<>();
+            int from = 0, was = 0, shown = 0, i = 0;
             for (; it.hasNext(); i++) {
-                boolean full = shown == ITEMS || b.length() > length || i == SCAN;
+                boolean full = shown == ITEMS || full() || i == SCAN;
                 Object x = it.next();
-                if (full && (i == SCAN || x != prev && !(simple(x) && x.equals(prev)))) break;
-                String s = i > 0 && (x == prev || simple(x) && x.equals(prev)) ? last : part(x, d + 1);
+                boolean again = i > 0 && (x == prev || simple(x) && x.equals(prev));
+                if (full && (i == SCAN || !again)) break;
+                String s = again ? same.get(same.size() - 1) : part(x, d + 1), p = again ? last : Things.plain(s);
                 prev = x;
-                if (s.equals(last)) { same++; continue; }
-                times(last, same);
+                if (p.equals(last)) { same.add(s); continue; }
+                times(same, from, was);
                 if (i > 0) b.append(", ");
-                b.append(s);
-                last = s; same = 1; shown++;
+                from = b.length();
+                was = extra;
+                put(s);
+                same.clear();
+                same.add(s);
+                last = p; shown++;
             }
-            times(last, same);
+            times(same, from, was);
             if (i < n) b.append(i > 0 ? ", … " : "… ").append(n - i).append(" more");
             b.append(']');
-        } catch (RuntimeException e) { b.setLength(at); b.append("[…]"); } // another thread changes it
+        } catch (RuntimeException e) { b.setLength(at); extra = had; b.append("[…]"); } // another thread changes it
     }
-    private void times(String s, int n) {
-        if (n > 3) b.append(" ×").append(n);
-        else for (int i = 1; i < n; i++) b.append(", ").append(s);
+    /** times writes the neighbours after the first one, which stands at from. was is extra before it. */
+    private void times(List<String> same, int from, int was) {
+        if (same.size() > 3) {
+            b.setLength(from);
+            extra = was;
+            put(Things.together(same));
+            b.append(" ×").append(same.size());
+        } else for (int i = 1; i < same.size(); i++) { b.append(", "); put(same.get(i)); }
     }
     private static boolean simple(Object x) { return x instanceof Number && jdk(x.getClass()) || x instanceof Boolean || x instanceof Character; }
 
@@ -258,20 +275,20 @@ final class Dump {
     }
 
     private void map(Collection<? extends Map.Entry<?, ?>> of, int size, boolean sort, int d) {
-            int at = b.length();
+            int at = b.length(), had = extra;
             try {
                 List<String[]> es = new ArrayList<>();
                 for (Map.Entry<?, ?> e : of) {
                     if (es.size() == ITEMS) break;
                     String k = part(e.getKey(), d + 1);
-                    es.add(new String[]{k, Rt.hide(k) ? REDACTED : part(e.getValue(), d + 1)});
+                    es.add(new String[]{k, Rt.hide(Things.plain(k)) ? REDACTED : part(e.getValue(), d + 1)});
                 }
                 if (sort) es.sort((x, y) -> { int k = Things.plain(x[0]).compareTo(Things.plain(y[0])); return k != 0 ? k : x[0].compareTo(y[0]); });
                 b.append("map{");
-                for (int i = 0; i < es.size(); i++) { if (i > 0) b.append(", "); b.append(es.get(i)[0]).append(": ").append(es.get(i)[1]); }
+                for (int i = 0; i < es.size(); i++) { if (i > 0) b.append(", "); put(es.get(i)[0]); b.append(": "); put(es.get(i)[1]); }
                 if (size > ITEMS) b.append(", … ").append(size - ITEMS).append(" more");
                 b.append('}');
-            } catch (RuntimeException e) { b.setLength(at); b.append("map{…}"); } // another thread changes it
+            } catch (RuntimeException e) { b.setLength(at); extra = had; b.append("map{…}"); } // another thread changes it
     }
 
     private boolean other(Object v, String n, int d) {
@@ -279,8 +296,10 @@ final class Dump {
             if (n.startsWith("java.util.Collections$")) { Object x = Rt.field(v, "e"); if (x == null) return false; dump(x, d); return true; }
             Map.Entry<?, ?> e = (Map.Entry<?, ?>) v;
             String k = part(e.getKey(), d + 1);
-            b.append("java.Entry{key: ").append(k).append(", value: ");
-            if (Rt.hide(k)) b.append(REDACTED); else dump(e.getValue(), d + 1);
+            b.append("java.Entry{key: ");
+            put(k);
+            b.append(", value: ");
+            if (Rt.hide(Things.plain(k))) b.append(REDACTED); else dump(e.getValue(), d + 1);
             b.append('}');
             return true;
         }
@@ -330,16 +349,19 @@ final class Dump {
     }
 
     private String part(Object v, int d) {
-        int at = b.length();
+        int at = b.length(), had = extra;
         dump(v, d);
         String s = b.substring(at);
         b.setLength(at);
+        extra = had;
         return s;
     }
 
     static String short_(String n) {
         String[] p = n.split("\\.");
         String s = p[p.length - 1].replace('$', '.').replaceAll("\\.(\\d)", ".anonymous$1");
+        if (s.indexOf(' ') >= 0 || s.indexOf('{') >= 0 || s.indexOf('}') >= 0 || s.indexOf('"') >= 0) // Kotlin lets a name have what a value is made of
+            s = s.replace(", ", " ").replace('{', '(').replace('}', ')').replace('"', '\'');
         return (p.length > 1 ? p[p.length - 2] : "main") + "." + s;
     }
 
@@ -356,22 +378,43 @@ final class Dump {
         });
     }
 
+    private static final Map<Class<?>, Map<Field, String>> HIDDEN = new ConcurrentHashMap<>();
+
+    /** hidden are the fields of base classes with the name of one further down, and what they are called: Base.id. */
+    private static Map<Field, String> hidden(Class<?> c, List<Field> all) {
+        return HIDDEN.computeIfAbsent(c, k -> {
+            Map<Field, String> m = new HashMap<>();
+            Set<String> seen = new HashSet<>();
+            for (int i = all.size() - 1; i >= 0; i--) {
+                Field f = all.get(i);
+                String n = f.getDeclaringClass().getName();
+                if (!seen.add(name(f))) m.put(f, short_(n.substring(Math.max(n.lastIndexOf('.'), n.lastIndexOf('$')) + 1)).substring(5) + "." + name(f)); // without main.
+            }
+            return m;
+        });
+    }
+    private static String name(Field f) {
+        String n = f.getName();
+        if (n.endsWith("$delegate")) n = n.substring(0, n.length() - 9);
+        return n.startsWith("val$") ? n.substring(4) : n;
+    }
+
     private void fields(Object v, Class<?> c, int d) {
         b.append(short_(c.getName()));
-        int no = Rt.ours.contains(c.getName()) && !Things.box(c) ? Things.number(v) : 0;
-        if (no > 0) { int at = b.length(); b.append('#').append(no); length += b.length() - at; } // which takes no room from the value
+        if (Rt.ours.contains(c.getName()) && !Things.box(c)) { int at = b.length(); b.append('#').append(Things.number(v)); extra += b.length() - at; }
         b.append('{');
         List<Class<?>> up = new ArrayList<>();
         for (Class<?> x = c; x != null && (x == c || Rt.ours.contains(x.getName())); x = x.getSuperclass()) up.add(0, x);
         boolean first = true;
         List<Field> all = new ArrayList<>();
         for (Class<?> x : up) all.addAll(List.of(declared(x)));
+        Map<Field, String> hidden = hidden(c, all);
         if (receiver) all.sort((p, q) -> Boolean.compare(large(v, p), large(v, q)));
         for (Field f : all) {
             if (!first) b.append(", ");
             first = false;
-            if (b.length() > length) { b.append('…'); b.append('}'); return; }
-            field(v, f, d);
+            if (full()) { b.append('…'); b.append('}'); return; }
+            field(v, f, hidden.get(f), d);
         }
         b.append('}');
     }
@@ -381,12 +424,11 @@ final class Dump {
         try { Object x = f.get(v); return !(x == null || simple(x) || x instanceof Enum || x instanceof String && ((String) x).length() < 80); } catch (IllegalAccessException | RuntimeException e) { return true; }
     }
 
-    private void field(Object v, Field f, int d) {
-        String n = f.getName();
-        boolean lazy = n.endsWith("$delegate");
-        if (lazy) n = n.substring(0, n.length() - 9);
-        if (n.startsWith("val$")) n = n.substring(4);
-        b.append(n).append(": ");
+    /** as is what to call it, or null for its name. */
+    private void field(Object v, Field f, String as, int d) {
+        String n = name(f);
+        boolean lazy = f.getName().endsWith("$delegate");
+        b.append(as == null ? n : as).append(": ");
         if (Rt.hide(n)) { b.append(REDACTED); return; }
         Object x = null;
         try { x = f.get(v); } catch (IllegalAccessException | RuntimeException e) { b.append('…'); return; }
@@ -422,8 +464,8 @@ final class Dump {
                 try { y = f.get(v); } catch (IllegalAccessException | RuntimeException e) { continue; }
                 if (y == null || text && ((String) y).isEmpty() || !text && !Rt.ours.contains(y.getClass().getName())) continue;
                 if (text) strings++;
-                if (b.length() > length) break;
-                field(v, f, d);
+                if (full()) break;
+                field(v, f, null, d);
                 b.append(", ");
             }
         } else if (v instanceof Thread) { b.append("name: "); string(((Thread) v).getName()); b.append(", "); }

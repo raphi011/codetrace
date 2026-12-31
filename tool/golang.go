@@ -266,7 +266,7 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 	t := &Program{Files: map[string]string{}, Refs: map[string][][4]int{}}
 	m := &goModule{Program: t, claims: map[string]string{}}
 	ov, root := map[string]string{}, ""
-	defs, recorded := map[types.Object]int{}, map[*ast.File]string{}
+	defs, recorded, names := map[types.Object]int{}, map[*ast.File]string{}, readsAgain(pkgs)
 	spans := bytes.NewBufferString("\nvar long = map[string]int{")
 	for _, p := range pkgs {
 		if p.Module == nil {
@@ -306,7 +306,7 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 				fmt.Fprintf(spans, "%q: %d, ", rel+":"+strconv.Itoa(l), z)
 			}
 			q := filepath.Join(tmp, strings.ReplaceAll(rel, "/", "__"))
-			if err := os.WriteFile(q, rewrite(t, p, f, rel, zz, src, hide), 0o600); err != nil {
+			if err := os.WriteFile(q, rewrite(t, p, f, rel, zz, src, hide, names), 0o600); err != nil {
 				return nil, err
 			}
 			ov[full], recorded[f] = q, rel
@@ -323,7 +323,7 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 		return nil, err
 	}
 	spans.WriteString("}\n")
-	t.Flow = flowOf(t, pkgs, recorded, abs, root)
+	t.Flow = flowOf(t, pkgs, recorded, names, abs, root)
 	m.path = path.Join(t.Module, filepath.ToSlash(sub))
 	rt := filepath.Join(tmp, "zz_rt.go")
 	if err := os.WriteFile(rt, slices.Concat(runtimeSrc, []byte(secrets(t, hide)), spans.Bytes()), 0o600); err != nil {
@@ -609,7 +609,7 @@ func beginning(p *packages.Package) string {
 	return b
 }
 
-func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src []byte, hide *regexp.Regexp) []byte {
+func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src []byte, hide *regexp.Regexp, names *again) []byte {
 	fset := p.Fset
 	kept := givenOut(p.TypesInfo, f, hide)
 	held := holdersOf(p, f)
@@ -639,7 +639,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 		return ""
 	}
 	// vals logs what was assigned, and from is where it came from.
-	vals := func(ln int, from []ast.Expr, es ...ast.Expr) string {
+	vals := func(ln int, from []ast.Expr, later ast.Expr, es ...ast.Expr) string {
 		var a []string
 		hush := slices.ContainsFunc(from, func(e ast.Expr) bool { return hushes(p.TypesInfo, e, hide) })
 		caught := hide != nil && len(from) == 1 && isBuiltin(p.TypesInfo, from[0], "recover")
@@ -652,7 +652,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 					continue
 				}
 			}
-			if n := pure(e); n != "" {
+			if n := pure(e); n != "" && names.same(p.TypesInfo, es, e, append(from[:len(from):len(from)], later)...) {
 				v := n
 				if hush || kept[rootVar(p.TypesInfo, e)] {
 					v = "\x00_.Hidden{}"
@@ -675,12 +675,12 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 		}
 		return fmt.Sprintf("\x00_.V(\x00f, %d, %s); ", ln, strings.Join(a, ", "))
 	}
-	stmtVals := func(s ast.Stmt) string {
+	stmtVals := func(s ast.Stmt, later ast.Expr) string {
 		switch v := s.(type) {
 		case *ast.AssignStmt:
-			return vals(line(v.Pos()), v.Rhs, v.Lhs...)
+			return vals(line(v.Pos()), v.Rhs, later, v.Lhs...)
 		case *ast.IncDecStmt:
-			return vals(line(v.Pos()), nil, v.X)
+			return vals(line(v.Pos()), nil, later, v.X)
 		case *ast.DeclStmt:
 			if g, ok := v.Decl.(*ast.GenDecl); ok && g.Tok == token.VAR {
 				var es, from []ast.Expr
@@ -692,7 +692,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 						}
 					}
 				}
-				return vals(line(v.Pos()), from, es...)
+				return vals(line(v.Pos()), from, later, es...)
 			}
 		}
 		return ""
@@ -747,7 +747,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 				add(s.End(), "; defer \x00_.D(\x00f)")
 			}
 			set = s
-			v := stmtVals(s)
+			v := stmtVals(s, nil)
 			if set = nil; v != "" {
 				add(s.End(), "; "+strings.TrimSuffix(v, "; "))
 			}
@@ -832,7 +832,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 			case *ast.IfStmt:
 				pre := pres[v.Body]
 				if v.Init != nil {
-					pre += stmtVals(v.Init)
+					pre += stmtVals(v.Init, v.Cond)
 				}
 				pres[v.Body] = pre
 				switch e := v.Else.(type) {
@@ -852,7 +852,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 				}
 			case *ast.ForStmt:
 				if v.Init != nil {
-					pres[v.Body] = stmtVals(v.Init)
+					pres[v.Body] = stmtVals(v.Init, v.Cond)
 				}
 				s := block(v.Body, pres[v.Body])
 				pres[v.Body] = "done"
@@ -860,7 +860,7 @@ func rewrite(t *Program, p *packages.Package, f *ast.File, rel, zz string, src [
 			case *ast.RangeStmt:
 				pre := ""
 				if v.Tok != token.ILLEGAL {
-					pre = vals(line(v.Pos()), []ast.Expr{v.X}, v.Key, v.Value)
+					pre = vals(line(v.Pos()), []ast.Expr{v.X}, nil, v.Key, v.Value)
 				}
 				begin := "B"
 				if x := p.TypesInfo.TypeOf(v.X); x != nil {

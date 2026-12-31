@@ -59,4 +59,50 @@ public class Things {
         for (Thread t : ts) t.join();
         return o.total;
     }
+
+    // ---- equal neighbours are written once, and are still different objects
+
+    static class Part { String name = "a part like any other"; int n = 1; }
+    static class Box { List<Part> parts = new ArrayList<>(); String state = "new"; }
+    static void open(Box b) {}
+
+    public static void equal() {
+        Box b = new Box();
+        for (int i = 0; i < 100; i++) b.parts.add(new Part());
+        open(b);
+        b.parts.get(30).n = 2;
+        open(b);
+        b.state = "shut";
+        open(b);
+    }
+
+    // ---- two fields with one name
+
+    static class Base { private int id = 1; int base() { return id; } }
+    static class Child extends Base { private int id = 2; String name = "a"; int own() { return id; } }
+    static void look(Child c) {}
+
+    public static void shadow() {
+        Child c = new Child();
+        look(c);
+        c.name = "b";
+        look(c);
+    }
+
+    // ---- an object that is seen once more when it is gone
+
+    static class Last {
+        static volatile boolean done;
+        final Part part = new Part();
+        int n = 1;
+        void close() { n = 2; }
+        @Override protected void finalize() { close(); done = true; }
+    }
+    static void last(Last l) {}
+
+    public static void ends() throws InterruptedException {
+        last(new Last());
+        for (int i = 0; i < 100 && !Last.done; i++) { System.gc(); Thread.sleep(20); }
+        if (!Last.done) throw new IllegalStateException("never finalized");
+    }
 }

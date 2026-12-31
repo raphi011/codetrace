@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 // The history of an object: where the recording saw it, and which of its fields were different there. An adapter gives
@@ -26,8 +25,9 @@ type Object struct {
 	ID      int      `json:"id"`
 	Type    string   `json:"type"`
 	Seen    int      `json:"seen"`            // how often
-	Blind   []string `json:"blind,omitempty"` // fields that can't be compared, as they are cut or redacted
+	Blind   []string `json:"blind,omitempty"` // fields that can't be compared, as they are cut, redacted or look like others
 	More    int      `json:"more,omitempty"`  // entries of the kind inside that were left out
+	Left    int      `json:"left,omitempty"`  // changes that were left out, as there are too many
 	Entries []Entry  `json:"entries"`
 }
 
@@ -49,14 +49,19 @@ type Entry struct {
 	New   string    `json:"new,omitempty"`   // for first, last and others without a field: all its fields. Objects in there are only named
 	From  *ObjectAt `json:"from,omitempty"`  // where the old value was seen last
 	Mixed bool      `json:"mixed,omitempty"` // two threads looked at the same time, so which value came first is unknown
-	Blind bool      `json:"blind,omitempty"` // it was set, but the values are cut or redacted, so nobody can say whether they differ
+	Blind bool      `json:"blind,omitempty"` // it was set, but the values are cut, redacted or look like others, so nobody can say whether they differ
 }
 
 const (
 	maxInside  = 30    // entries of an object
+	maxChanges = 1000  // of an object
 	maxObjects = 20000 // of a recording
 	maxState   = 2000  // characters
 	maxPart    = 1000
+
+	// what the names of fields that can't be compared say of those that weren't shown
+	moreFields = "fields that weren't shown"
+	moreKeys   = "keys that weren't shown"
 )
 
 // ---- reading values
@@ -66,6 +71,7 @@ type seenIn struct {
 	text   string      // the value without numbers
 	short  string      // the same, but objects are only named
 	fields []fieldPart // of the value itself, if it is a struct that isn't an object
+	vague  []string    // see found
 	objs   []found
 }
 type found struct {
@@ -74,190 +80,360 @@ type found struct {
 	path   string // where in the value it is. Empty: it is the value
 	short  string
 	fields []fieldPart
-	cut    bool // some fields or keys aren't shown
+	vague  []string // fields that nobody can tell from others, such as two with the same name. They aren't in fields
+	cut    bool     // some fields or keys aren't shown
 	deep   int
 }
 
 // fieldPart is a field, or one in a struct that isn't an object of its own.
 type fieldPart struct {
-	path, text string
-	leaf       bool
+	path, up, text string // up is the path of the struct that it is in, empty for the object
+	leaf           bool
 }
 
-var tagged = regexp.MustCompile(`#(\d+)$`)
+// tagged is the number at the end of a type's name. Equal neighbours in a list are written once, with the numbers of all.
+var tagged = regexp.MustCompile(`#(\d+(?:/\d+)*)$`)
+
+// tags finds the numbers in a value: where each # is, and the { after it. The text in strings is the user's.
+func tags(v string) (at [][2]int) {
+	for i := 0; i < len(v); i++ {
+		if v[i] == '"' {
+			i += quoteEnd(v[i:]) - 1
+		} else if v[i] == '#' {
+			k := i + 1
+			for k < len(v) && (v[k] >= '0' && v[k] <= '9' || v[k] == '/') {
+				k++
+			}
+			if k < len(v) && v[k] == '{' && tagged.MatchString(v[i:k]) {
+				at = append(at, [2]int{i, k})
+				i = k
+			}
+		}
+	}
+	return
+}
+
+// retag gives the numbers in a value another text.
+func retag(v string, f func(tag string) string) string {
+	at := tags(v)
+	if at == nil {
+		return v
+	}
+	var b strings.Builder
+	from := 0
+	for _, x := range at {
+		b.WriteString(v[from:x[0]] + f(v[x[0]:x[1]]))
+		from = x[1]
+	}
+	return b.String() + v[from:]
+}
+
+func untagged(v string) string { return retag(v, func(string) string { return "" }) }
+
+// each are the n neighbours that are written as one, if that has the numbers of all of them.
+func each(v string, n int) (vs []string) {
+	at := tags(v)
+	if n < 2 || !slices.ContainsFunc(at, func(x [2]int) bool { return strings.Count(v[x[0]:x[1]], "/") == n-1 }) {
+		return nil
+	}
+	for i := range n {
+		vs = append(vs, retag(v, func(tag string) string {
+			if ids := strings.Split(tag[1:], "/"); len(ids) == n {
+				return "#" + ids[i]
+			}
+			return tag
+		}))
+	}
+	return
+}
 
 // objectsIn reads a value with numbers.
 func objectsIn(v string) *seenIn {
 	r := &reader{s: v}
 	x := r.value("", 0)
-	r.take(len(v) - r.i) // of what is no value that is known
-	return &seenIn{string(r.b), x.short, x.fields, r.objs}
+	return &seenIn{untagged(v), x.short + unread(v[r.i:]), x.fields, x.vague, r.objs}
 }
 
-// reader goes through a value, and b gets what it reads, without the numbers.
 type reader struct {
 	s    string
 	i    int
-	b    []byte
 	objs []found
 }
 type valueAt struct {
 	short  string
 	fields []fieldPart
+	vague  []string
 }
 
 func (r *reader) take(n int) string {
-	x := r.s[r.i : r.i+n]
-	r.b = append(r.b, x...)
 	r.i += n
-	return x
+	return r.s[r.i-n : r.i]
 }
 func (r *reader) at(s string) bool { return strings.HasPrefix(r.s[r.i:], s) }
 
 // rest is how much there is until the next element, or the end of what this one is in.
 func (r *reader) rest() int { return valueEnd(r.s[r.i:]) }
 
-// name is how long the name of a type is that starts here, if a { follows it.
+// unread is text that isn't taken apart. With an object in it nobody knows whose the fields there are.
+func unread(v string) string {
+	if tags(v) != nil {
+		return "…"
+	}
+	return v
+}
+
+// name is how long the name of a type is that starts here, if a { follows it. It can be such as Box<int[]> or
+// struct { A int }, and one that a test names can have blanks.
 func (r *reader) name() (n int, ok bool) {
-	for i, c := range r.s[r.i:] {
-		switch {
-		case c == '{':
-			return i, true
-		case c == ',' && r.s[r.i+i:] != "," && r.s[r.i+i+1] == ' ':
-			return 0, false
-		case !unicode.IsLetter(c) && !unicode.IsDigit(c) && !strings.ContainsRune("&*_.$#<>,?", c):
-			return 0, false
+	d := 0
+	for i := r.i; i < len(r.s); i++ {
+		switch c := r.s[i]; c {
+		case '"':
+			if d == 0 {
+				return 0, false
+			}
+			i += quoteEnd(r.s[i:]) - 1
+		case '{':
+			if d == 0 && (i == r.i || r.s[i-1] != ' ') {
+				return i - r.i, true
+			}
+			d++
+		case '[', '(':
+			d++
+		case ']', ')', '}':
+			if d--; d < 0 {
+				return 0, false
+			}
+		case ',', ':':
+			if d == 0 && i+1 < len(r.s) && r.s[i+1] == ' ' {
+				return 0, false
+			}
 		}
 	}
 	return 0, false
 }
 
 func (r *reader) value(path string, deep int) valueAt {
-	x, ok := valueAt{}, false
+	from, x, ok := r.i, valueAt{}, false
 	if r.at("[") {
 		x, ok = r.list(path, deep)
 	} else if n, named := r.name(); named {
 		x, ok = r.fields(n, path, deep)
 	}
-	more := r.take(r.rest()) // all of it, or such as ×5 after it
 	if !ok {
-		return valueAt{short: more}
-	} else if more != "" {
-		return valueAt{short: x.short + more}
+		r.i = from
+		return valueAt{short: unread(r.take(r.rest()))}
+	} else if more := r.take(r.rest()); more != "" { // such as ×5
+		return valueAt{short: x.short + unread(more)}
 	}
 	return x
 }
 
 func (r *reader) list(path string, deep int) (valueAt, bool) {
-	was, had := *r, len(r.objs)
-	short := r.take(1)
+	had := len(r.objs)
+	var short strings.Builder
+	short.WriteString(r.take(1))
 	for k := 0; !r.at("]"); k++ {
-		at := r.i
-		short += r.value(path+"["+strconv.Itoa(k)+"]", deep+1).short
-		if _, n := run(r.s[at:r.i]); n > 1 { // 7 ×5
-			k += n - 1
-		}
-		if r.at(", ") {
-			short += r.take(2)
-		} else if !r.at("]") {
-			*r = was
-			r.objs = r.objs[:had]
-			return valueAt{}, false
-		}
-	}
-	return valueAt{short: short + r.take(1)}, true
-}
-
-// fields reads a struct or a map, whose name has n bytes. If it is none after all, nothing is read.
-func (r *reader) fields(n int, path string, deep int) (valueAt, bool) {
-	was, had := *r, len(r.objs)
-	name := r.s[r.i : r.i+n]
-	o := found{path: path, deep: deep}
-	if m := tagged.FindStringSubmatchIndex(name); m != nil {
-		o.id, _ = strconv.Atoi(name[m[2]:m[3]])
-		name = name[:m[0]]
-	}
-	if o.typ = strings.TrimLeft(name, "&*"); o.id > 0 {
-		r.objs = append(r.objs, o)
-	}
-	r.b = append(append(r.b, name...), '{')
-	r.i += n + 1
-	short := strings.Builder{}
-	short.WriteString(o.typ + "{")
-	for !r.at("}") {
-		if r.at("…") {
-			short.WriteString(r.take(r.rest()))
-			o.cut = true
-		} else if key := r.key(o.typ == "map"); key == "" {
-			*r = was
-			r.objs = r.objs[:had]
-			return valueAt{}, false
+		at := func(k int) string { return path + "[" + strconv.Itoa(k) + "]" }
+		end := r.i + r.rest()
+		one, n := run(r.s[r.i:end])
+		if all := each(one, n); all != nil {
+			for i, s := range all {
+				if i > 0 {
+					short.WriteString(", ")
+				}
+				x := &reader{s: s}
+				short.WriteString(x.value(at(k+i), deep+1).short)
+				r.objs = append(r.objs, x.objs...)
+			}
+			r.i = end
 		} else {
-			short.WriteString(key + r.take(2))
-			in := "." + key
-			if o.typ == "map" {
-				key = "[" + key + "]"
-				in = key
-			}
-			x := r.value(path+in, deep+1)
-			short.WriteString(x.short)
-			o.fields = append(o.fields, fieldPart{key, x.short, x.fields == nil})
-			for _, f := range x.fields {
-				o.fields = append(o.fields, fieldPart{key + "." + f.path, f.text, f.leaf})
-			}
+			short.WriteString(r.value(at(k), deep+1).short)
 		}
+		k += n - 1
 		if r.at(", ") {
 			short.WriteString(r.take(2))
-		} else if !r.at("}") {
-			*r = was
+		} else if !r.at("]") {
 			r.objs = r.objs[:had]
 			return valueAt{}, false
 		}
 	}
 	short.WriteString(r.take(1))
-	if o.short = short.String(); o.id > 0 {
+	return valueAt{short: short.String()}, true
+}
+
+// fields reads a struct or a map, whose name has n bytes.
+func (r *reader) fields(n int, path string, deep int) (valueAt, bool) {
+	had := len(r.objs)
+	name := r.take(n)
+	o := found{path: path, deep: deep}
+	some := false // it is an object, but nobody knows which one
+	if m := tagged.FindStringSubmatchIndex(name); m != nil {
+		o.id, _ = strconv.Atoi(name[m[2]:m[3]]) // 0 for those of several
+		some = o.id == 0
+		name = name[:m[0]]
+	}
+	if o.typ = strings.TrimLeft(name, "&*"); o.id > 0 {
+		r.objs = append(r.objs, o)
+	}
+	head := o.typ
+	if some {
+		head += " #?"
+	} else if o.id == 0 && strings.HasPrefix(name, "&") {
+		head = "&" + head
+	}
+	at := r.i
+	if !r.body(&o, head) {
+		r.objs = r.objs[:had]
+		if o.id == 0 {
+			return valueAt{}, false
+		}
+		// It was there, and that is all that is known.
+		r.i = at + 1
+		for r.i < len(r.s) && !r.at("}") {
+			if r.i += valueEnd(r.s[r.i:]); r.at(", ") {
+				r.i += 2
+			} else if r.at("]") || r.at(")") {
+				r.i++
+			}
+		}
+		r.i = min(r.i+1, len(r.s))
+		o.fields, o.vague, o.cut, o.short = nil, nil, true, o.typ+"{…}"
+		r.objs = append(r.objs, o)
+	}
+	if o.id > 0 {
 		r.objs[had] = o
 		return valueAt{short: objectName(o.typ, o.id)}, true
 	}
-	if o.typ == "map" || o.cut {
-		o.fields = nil
+	if o.typ == "map" || o.cut || o.typ == "" && len(o.fields) == 1 { // the last is a value with its type, such as {set: [1, 2]}
+		o.fields, o.vague = nil, nil
 	}
-	return valueAt{o.short, o.fields}, true
+	return valueAt{o.short, o.fields, o.vague}, true
 }
 
-// key reads what is before a ": ", which it leaves. Objects in the key of a map are only read over.
-func (r *reader) key(any bool) string {
-	from, depth := len(r.b), 0
-	for r.i < len(r.s) {
-		switch c := r.s[r.i]; {
-		case depth == 0 && r.at(": "):
-			return string(r.b[from:])
-		case !any && strings.IndexByte("{}[]()\", ", c) >= 0:
-			return ""
-		case c == '"':
-			r.take(quoteEnd(r.s[r.i:]))
-			continue
-		case c == '{':
-			if m := tagged.FindIndex(r.b[from:]); m != nil {
-				r.b = r.b[:from+m[0]]
+// body reads what is in the braces.
+func (r *reader) body(o *found, head string) bool {
+	var short strings.Builder
+	short.WriteString(head + r.take(1))
+	for !r.at("}") {
+		if r.at("…") {
+			short.WriteString(r.take(r.rest()))
+			o.cut = true
+		} else {
+			key := r.key()
+			if key == "" {
+				return false
 			}
+			in, sure := "."+key, true
+			if o.typ == "map" { // an object is the same key, whatever is in it
+				k := &reader{s: key}
+				key = k.value(o.path+"[a key]", o.deep+1).short
+				r.objs = append(r.objs, k.objs...)
+				short.WriteString(key)
+				if sure = distinct(key); !sure {
+					if n := strings.IndexByte(key, '{'); n >= 0 {
+						key = key[:n] + "{…}"
+					}
+					key = cut(key, 60)
+				}
+				key = "[" + key + "]"
+				in = key
+			} else if strings.ContainsAny(key, "{}[]\"") {
+				return false
+			} else {
+				short.WriteString(key)
+			}
+			short.WriteString(r.take(2))
+			x := r.value(o.path+in, o.deep+1)
+			short.WriteString(x.short)
+			if !sure {
+				o.vague = append(o.vague, key)
+			} else {
+				o.fields = append(o.fields, fieldPart{key, "", x.short, x.fields == nil})
+				for _, f := range x.fields {
+					f.path, f.up = key+"."+f.path, strings.TrimSuffix(key+"."+f.up, ".")
+					o.fields = append(o.fields, f)
+				}
+				for _, f := range x.vague {
+					o.vague = append(o.vague, key+"."+f)
+				}
+			}
+		}
+		if r.at(", ") {
+			short.WriteString(r.take(2))
+		} else if !r.at("}") {
+			return false
+		}
+	}
+	short.WriteString(r.take(1))
+	o.short = short.String()
+	o.apart()
+	return true
+}
+
+// apart leaves out the fields with a name that is there twice: which one is which nobody knows.
+func (o *found) apart() {
+	n := make(map[string]int, len(o.fields))
+	for _, f := range o.fields {
+		n[f.path]++
+	}
+	if len(n) == len(o.fields) {
+		return
+	}
+	twice := map[string]bool{}
+	for name, k := range n {
+		if k > 1 {
+			twice[name] = true
+			o.vague = append(o.vague, name)
+		}
+	}
+	slices.Sort(o.vague)
+	o.fields = slices.DeleteFunc(o.fields, func(f fieldPart) bool { return amid(twice, f.path) })
+}
+
+// amid tells whether a field is one of those, or in one.
+func amid(names map[string]bool, path string) bool {
+	if len(names) == 0 {
+		return false
+	}
+	for i := range len(path) {
+		if path[i] == '.' && names[path[:i]] {
+			return true
+		}
+	}
+	return names[path]
+}
+
+// key reads what is before a ": ", which it leaves. It is empty if there is none.
+func (r *reader) key() string {
+	depth := 0
+	for i := r.i; i < len(r.s); i++ {
+		switch r.s[i] {
+		case '"':
+			i += quoteEnd(r.s[i:]) - 1
+		case '{', '[', '(':
 			depth++
-		case c == '[' || c == '(':
-			depth++
-		case c == '}' || c == ']' || c == ')':
+		case '}', ']', ')':
 			if depth--; depth < 0 {
 				return ""
 			}
-		case depth == 0 && r.at(", "):
-			return ""
+		case ':':
+			if depth == 0 && strings.HasPrefix(r.s[i:], ": ") {
+				return r.take(i - r.i)
+			}
+		case ',':
+			if depth == 0 && strings.HasPrefix(r.s[i:], ", ") {
+				return ""
+			}
 		}
-		r.take(1)
 	}
 	return ""
 }
 
+// objectName is such as Order #12. The names in Box<shop.Item> have dots, too.
 func objectName(typ string, id int) string {
-	return typ[strings.LastIndexByte(typ, '.')+1:] + " #" + strconv.Itoa(id)
+	n, _, _ := strings.Cut(typ, "<")
+	return typ[strings.LastIndexByte(n, '.')+1:] + " #" + strconv.Itoa(id)
 }
 
 // ---- what events say
@@ -291,26 +467,21 @@ func setsFields(e event) error {
 func (e *event) shift(by int, most *int) {
 	no := func(s string) string {
 		n, _ := strconv.Atoi(s)
+		if n == 0 { // which one isn't known
+			return s
+		}
 		*most = max(*most, n+by)
 		return strconv.Itoa(n + by)
 	}
 	for _, vs := range [][]string{e.In, e.Out} {
 		for i, v := range vs {
-			var b []byte
-			from := 0
-			for k := 0; k < len(v); k++ {
-				if v[k] == '"' {
-					k += quoteEnd(v[k:]) - 1
-				} else if v[k] == '{' {
-					if m := tagged.FindStringSubmatchIndex(v[from:k]); m != nil {
-						b = append(append(b, v[from:from+m[2]]...), no(v[from+m[2]:from+m[3]])...)
-						from = k
-					}
+			vs[i] = retag(v, func(tag string) string {
+				ids := strings.Split(tag[1:], "/")
+				for k := range ids {
+					ids[k] = no(ids[k])
 				}
-			}
-			if b != nil {
-				vs[i] = string(append(b, v[from:]...))
-			}
+				return "#" + strings.Join(ids, "/")
+			})
 		}
 	}
 	for i, s := range e.Set {
@@ -376,7 +547,7 @@ type spot struct {
 func (s spot) beside(o spot) bool { return s.g != o.g && s.from < o.Q }
 
 type knownAs struct {
-	text        string
+	text, up    string
 	leaf        bool
 	since, last spot // where this value was seen first, and last
 	round       int  // of the track, when it was
@@ -386,13 +557,19 @@ type track struct {
 	fields map[string]*knownAs
 	alt    map[string][]*knownAs // values that were seen beside those
 	blind  map[string]bool
-	full   *spot  // when all keys of a map were seen
-	was    *found // the last time that it was seen whole, where that was, and how often it was before
+	vague  map[string]bool     // fields that nobody can tell from others, once they were seen
+	whole  map[string]*allSeen // when all fields of the object were seen, or of a struct in it
+	was    *found              // the last time that it was seen whole, where that was, and how often it was before
 	at     spot
 	round  int
 	direct bool // it was passed, returned or held itself
 	told   bool // an entry has all its fields
 	inside int
+	moves  int
+}
+type allSeen struct {
+	spot
+	round int
 }
 
 // follow works out the history of all objects. The calls have their final numbers.
@@ -410,7 +587,8 @@ func (t *Trace) follow() {
 	of := func(id int) *track {
 		x := tracks[id]
 		if x == nil {
-			x = &track{Object: Object{ID: id}, fields: map[string]*knownAs{}, alt: map[string][]*knownAs{}, blind: map[string]bool{}}
+			x = &track{Object: Object{ID: id}, fields: map[string]*knownAs{}, alt: map[string][]*knownAs{}, blind: map[string]bool{},
+				vague: map[string]bool{}, whole: map[string]*allSeen{}}
 			tracks[id], order = x, append(order, x)
 		}
 		return x
@@ -468,9 +646,9 @@ func (t *Trace) event(ss []sighting, of func(int) *track) {
 		if s.set != "" {
 			no, field, _ := strings.Cut(s.set, ".")
 			id, _ := strconv.Atoi(no)
-			x, parts := of(id), append([]fieldPart{{"", s.in.short, s.in.fields == nil}}, s.in.fields...)
+			x, parts := of(id), append([]fieldPart{{"", "", s.in.short, s.in.fields == nil}}, s.in.fields...)
 			if hidden {
-				parts = []fieldPart{{"", redacted, true}}
+				parts = []fieldPart{{"", "", redacted, true}}
 			}
 			at := spot{s.ObjectAt, s.g, s.from}
 			if x.Seen == 0 {
@@ -478,12 +656,22 @@ func (t *Trace) event(ss []sighting, of func(int) *track) {
 			}
 			see(id)
 			x.settle()
+			if !hidden {
+				for _, name := range s.in.vague {
+					x.mix(field + "." + name)
+				}
+			}
 			for _, p := range parts {
 				name := field
 				if p.path != "" {
 					name += "." + p.path
 				}
-				x.tell(at, fieldPart{name, p.text, p.leaf}, true)
+				if up := strings.TrimSuffix(field+"."+p.up, "."); !amid(x.vague, name) {
+					if p.path == "" {
+						up = field[:max(0, strings.LastIndexByte(field, '.'))]
+					}
+					x.tell(at, fieldPart{name, up, p.text, p.leaf}, nil, true)
+				}
 			}
 			x.was = nil
 		}
@@ -548,10 +736,41 @@ func (t *Trace) event(ss []sighting, of func(int) *track) {
 
 // settle notes for the fields when they were seen last, which look leaves out as long as nothing is new.
 func (x *track) settle() {
+	if x.was == nil {
+		return
+	}
 	for _, k := range x.fields {
-		if k.round == x.round && x.was != nil {
+		if k.round == x.round {
 			k.last = x.at
 		}
+	}
+	for _, k := range x.whole {
+		if k.round == x.round {
+			k.spot = x.at
+		}
+	}
+}
+
+// drop forgets a field and all in it.
+func (x *track) drop(path string) {
+	delete(x.fields, path)
+	x.dropIn(path)
+}
+func (x *track) dropIn(path string) {
+	delete(x.whole, path)
+	for name := range x.fields {
+		if strings.HasPrefix(name, path+".") {
+			delete(x.fields, name)
+			delete(x.whole, name)
+		}
+	}
+}
+
+// mix notes that a field can't be told from others, from now on: later one of them can be gone, and which one nobody knows.
+func (x *track) mix(name string) {
+	if x.blind[name] = true; !x.vague[name] {
+		x.vague[name] = true
+		x.drop(name)
 	}
 }
 
@@ -563,46 +782,71 @@ func (x *track) look(at spot, o *found) {
 	}
 	x.settle()
 	x.round++
-	there := map[string]bool{}
+	if o.cut {
+		x.blind[map[bool]string{true: moreKeys, false: moreFields}[o.typ == "map"]] = true
+	}
+	for _, name := range o.vague {
+		x.mix(name)
+	}
+	there, whole := map[string]bool{}, map[string]*allSeen{}
+	if !o.cut {
+		whole[""] = &allSeen{at, x.round}
+	}
 	for _, p := range o.fields {
-		there[p.path] = true
-		x.tell(at, p, false)
-	}
-	if o.typ == "map" && !o.cut {
-		for _, name := range slices.Sorted(maps.Keys(x.fields)) {
-			if k := x.fields[name]; k != nil && !there[name] && k.text != "" {
-				if strings.Contains(name, "].") && !strings.HasSuffix(name, "]") { // a part of what is told anyway
-					delete(x.fields, name)
-					continue
-				}
-				x.tell(at, fieldPart{name, "", true}, false)
-			}
+		if amid(x.vague, p.path) {
+			continue
 		}
-		x.full = &at
+		there[p.path] = true
+		x.tell(at, p, x.whole[p.up], false)
+		if !p.leaf {
+			whole[p.path] = &allSeen{at, x.round}
+		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(x.fields)) { // what a struct is in comes before it
+		k := x.fields[name]
+		if k == nil || there[name] || k.text == "" || whole[k.up] == nil {
+			continue
+		}
+		x.tell(at, fieldPart{name, k.up, "", true}, nil, false)
+	}
+	maps.Copy(x.whole, whole)
 	x.was, x.at = o, at
 }
 
-// tell takes the value of one field, and says if it isn't what it was.
-func (x *track) tell(at spot, p fieldPart, set bool) {
+// add takes a change, as long as there is room.
+func (x *track) add(e Entry) {
+	if x.moves++; x.moves > maxChanges {
+		x.Left++
+		return
+	}
+	x.Entries = append(x.Entries, e)
+}
+
+// tell takes the value of one field, and says if it isn't what it was. whole is when it wasn't there, if that was seen.
+func (x *track) tell(at spot, p fieldPart, whole *allSeen, set bool) {
 	e := Entry{ObjectAt: at.ObjectAt, Kind: "changed", Field: p.path, New: cut(p.text, maxPart)}
 	if set {
 		e.Kind = "set"
 	}
-	now := &knownAs{p.text, p.leaf, at, at, x.round}
+	now := &knownAs{p.text, p.up, p.leaf, at, at, x.round}
 	if set {
 		now.round = -1
+	}
+	if text := p.text; p.leaf && !distinct(text) || !p.leaf && !distinct(kindOf(text)) {
+		x.blind[p.path] = true
 	}
 	k := x.fields[p.path]
 	if k == nil {
 		x.fields[p.path] = now
-		if x.full != nil && p.path[0] == '[' && strings.HasSuffix(p.path, "]") {
-			from := x.full.ObjectAt
-			e.From, e.Mixed = &from, at.beside(*x.full)
-			x.Entries = append(x.Entries, e)
+		if whole != nil && whole.Q == at.Q { // one place can't tell what came first
+			x.blind[p.path] = true
+		} else if whole != nil {
+			from := whole.ObjectAt
+			e.From, e.Mixed = &from, at.beside(whole.spot)
+			x.add(e)
 		} else if set && p.leaf {
-			e.Blind = !allThere(p.text)
-			x.Entries = append(x.Entries, e)
+			e.Blind = !distinct(p.text)
+			x.add(e)
 		}
 		return
 	}
@@ -623,15 +867,23 @@ func (x *track) tell(at spot, p fieldPart, set bool) {
 		if set {
 			from := k.last.ObjectAt
 			e.Old, e.From, e.Blind = cut(k.text, maxPart), &from, true
-			x.Entries = append(x.Entries, e)
+			x.add(e)
 		}
-		if set || !allThere(k.text) {
+		if set || !distinct(k.text) {
 			x.fields[p.path] = now
 		}
 		return
 	}
 	last, alt := k.last, x.alt[p.path]
 	delete(x.alt, p.path)
+	x.fields[p.path] = now
+	if k.leaf != p.leaf || !p.leaf {
+		x.dropIn(p.path)
+	}
+	if last.Q == at.Q {
+		x.blind[p.path] = true
+		return
+	}
 	if at.beside(last) { // that one can have been read later than this one
 		last = k.since
 		x.alt[p.path] = append(alt, k)
@@ -639,46 +891,61 @@ func (x *track) tell(at spot, p fieldPart, set bool) {
 	e.Old, e.New = apartIn(k.text, p.text, maxPart)
 	e.From = &last.ObjectAt
 	e.Mixed = at.beside(k.since) || slices.ContainsFunc(alt, func(o *knownAs) bool { return compared(o.text, p.text) != "differs" })
-	x.Entries = append(x.Entries, e)
-	x.fields[p.path] = now
-	if k.leaf != p.leaf || !p.leaf {
-		for name := range x.fields {
-			if strings.HasPrefix(name, p.path+".") {
-				delete(x.fields, name)
-			}
-		}
-	}
+	x.add(e)
 }
 
 // kindOf is the type of a struct.
 func kindOf(s string) string { n, _, _ := strings.Cut(s, "{"); return n }
 
-// allThere tells whether all of a value is there. That of a function never is, and the text in a string says nothing.
+// allThere tells whether all of a value is there. The text in a string says nothing.
 func allThere(v string) bool {
-	if v == "func" {
-		return false
-	}
+	return !outsideText(v, func(s string, _ bool) bool { return strings.HasPrefix(s, "…") || strings.HasPrefix(s, "‹") })
+}
+
+// distinct tells whether the same text means the same value. Two functions or channels look alike, and so do pointers to
+// what has no number.
+func distinct(v string) bool {
+	return !outsideText(v, func(s string, begins bool) bool {
+		if s[0] == '&' || strings.HasPrefix(s, "#?") || strings.HasPrefix(s, "…") || strings.HasPrefix(s, "‹") {
+			return true
+		}
+		if !begins {
+			return false
+		}
+		if x, ok := strings.CutPrefix(s, "func"); ok && (x == "" || strings.ContainsRune(",]})", rune(x[0])) || strings.HasPrefix(x, " ×")) {
+			return true
+		}
+		return strings.HasPrefix(s, "chan ") || strings.HasPrefix(s, "chan<- ") || strings.HasPrefix(s, "<-chan ") || strings.HasPrefix(s, "unsafe.Pointer")
+	})
+}
+
+// outsideText asks at each place of a value that isn't in a string. begins is true where an element or a field can.
+func outsideText(v string, is func(s string, begins bool) bool) bool {
 	for i := 0; i < len(v); i++ {
 		if v[i] == '"' {
 			i += quoteEnd(v[i:]) - 1
-		} else if strings.HasPrefix(v[i:], "…") || strings.HasPrefix(v[i:], "‹") {
-			return false
+		} else if is(v[i:], i == 0 || v[i-1] == '[' || v[i-1] == '{' || v[i-1] == ' ' && i > 1 && (v[i-2] == ',' || v[i-2] == ':')) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
-// compared says whether two values are the same, or differ, or whether what is cut or redacted leaves that unknown.
+// compared says whether two values are the same, or differ, or whether that is unknown: something is cut or redacted, or
+// looks like others.
 func compared(a, b string) string {
 	x, y := allThere(a), allThere(b)
 	switch {
-	case x && y && a == b:
+	case a == b && distinct(a):
 		return "same"
 	case a == b:
 		return "unknown"
-	case x && y:
-		return "differs"
 	case a == "" || b == "":
+		return "differs"
+	case x && y:
+		if couldBe(a, b) {
+			return "unknown"
+		}
 		return "differs"
 	}
 	if s, t := parts(untyped(a)), parts(untyped(b)); s != nil && t != nil {
@@ -716,6 +983,79 @@ func compared(a, b string) string {
 		}
 	}
 	return "unknown"
+}
+
+// couldBe tells whether two values can be the same though their texts differ: one names an object that the other only knows
+// as one of its type, or a map or a set with objects has them in another order, which can come from what is in them.
+func couldBe(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if !strings.Contains(a+b, " #") {
+		return false
+	}
+	s, t := parts(untyped(a)), parts(untyped(b))
+	if n, m := nameOf(a), nameOf(b); n != "" && n == m {
+		some := func(v string) bool { _, x, _ := strings.Cut(v, " #"); return x[0] == '?' }
+		if some(a) != some(b) {
+			return true
+		}
+	}
+	if s == nil || t == nil || kindOf(a) != kindOf(b) && (a[0] != '[' || b[0] != '[') {
+		return false
+	}
+	if a[0] == '[' {
+		var x, y string
+		for i, j, n, m := 0, 0, 0, 0; ; { // through the runs of both
+			if n == 0 && i < len(s) {
+				x, n = run(s[i])
+				i++
+			}
+			if m == 0 && j < len(t) {
+				y, m = run(t[j])
+				j++
+			}
+			if n == 0 || m == 0 {
+				return n == m
+			}
+			if !couldBe(x, y) {
+				return false
+			}
+			k := min(n, m)
+			n, m = n-k, m-k
+		}
+	}
+	if len(s) != len(t) {
+		return false
+	}
+	if kindOf(a) == "map" {
+		if x, y := slices.Sorted(slices.Values(s)), slices.Sorted(slices.Values(t)); slices.Equal(x, y) {
+			return true
+		}
+	}
+	p, q := pairs(s), pairs(t)
+	for k, v := range p {
+		w, ok := q[k]
+		if !ok {
+			return false
+		}
+		if !couldBe(v, w) {
+			x, y := parts(v), parts(w) // {set: [A #1, A #2]}
+			if len(p) > 1 || kindOf(a) != "" || x == nil || y == nil || v[0] != '[' || w[0] != '[' ||
+				!slices.Equal(slices.Sorted(slices.Values(x)), slices.Sorted(slices.Values(y))) {
+				return false
+			}
+		}
+	}
+	return p != nil && q != nil && len(p) == len(q)
+}
+
+// nameOf is the type of an object that a text names, as in Order #12, or empty.
+func nameOf(v string) string {
+	if n := strings.Index(v, " #"); n > 0 && !strings.ContainsAny(v[:n], "{[\"") {
+		return v[strings.LastIndexByte(v[:n], '.')+1 : n]
+	}
+	return ""
 }
 
 // untyped is a value without the name of its type.
@@ -770,6 +1110,9 @@ func (t *Trace) checkObjects(n map[string]int) error {
 	}
 	seen := map[int]bool{}
 	for i, o := range t.Objects.List {
+		if o.More < 0 || o.Left < 0 {
+			return fmt.Errorf("objects.list[%d]: more is %d and left %d", i, o.More, o.Left)
+		}
 		if o.ID < 1 || seen[o.ID] || len(o.Entries) == 0 {
 			return fmt.Errorf("objects.list[%d]: %d is no number of its own, or it has no entries", i, o.ID)
 		}
@@ -825,6 +1168,17 @@ func (o *Object) changes() (n int) {
 		if e.Kind == "changed" || e.Kind == "set" && !e.Blind && e.From != nil {
 			n++
 		}
+	}
+	return
+}
+
+// doubt says what the number of changes doesn't.
+func (o *Object) doubt() (s string) {
+	if o.Left > 0 {
+		s = fmt.Sprintf(" and %d more that were left out", o.Left)
+	}
+	if o.Blind != nil {
+		s += ", some can be missing"
 	}
 	return
 }
@@ -894,7 +1248,7 @@ func history(args []string) {
 }
 
 func (t *Trace) listObjects(kind string, all bool) {
-	shown, still := 0, 0
+	shown, still, doubt := 0, 0, 0
 	for i := range t.Objects.List {
 		o := &t.Objects.List[i]
 		if kind != "" && o.Type != kind && !strings.HasSuffix(o.Type, "."+kind) {
@@ -902,7 +1256,9 @@ func (t *Trace) listObjects(kind string, all bool) {
 		}
 		n := o.changes()
 		if !all && !slices.ContainsFunc(o.Entries, Entry.tells) {
-			still++
+			if still++; o.Blind != nil {
+				doubt++
+			}
 			continue
 		}
 		shown++
@@ -917,13 +1273,17 @@ func (t *Trace) listObjects(kind string, all bool) {
 		if o.More > 0 {
 			less = fmt.Sprintf(" (%s where it was a part of something else left out)", count(o.More, "place", "places"))
 		}
-		fmt.Printf("%s  %s, seen %s%s, first %s%s\n", o.name(), count(n, "change", "changes"), count(o.Seen, "time", "times"), less, t.where(o.Entries[0].ObjectAt), first)
+		fmt.Printf("%s  %s%s, seen %s%s, first %s%s\n", o.name(), count(n, "change", "changes"), o.doubt(), count(o.Seen, "time", "times"), less, t.where(o.Entries[0].ObjectAt), first)
 	}
 	if shown == 0 {
 		fmt.Println("No such object was seen to change.")
 	}
 	if still > 0 {
-		fmt.Printf("%s without a change that was seen. List them with history -all.\n", count(still, "object", "objects"))
+		less := ""
+		if doubt > 0 {
+			less = fmt.Sprintf(" In %d of them changes can be missing.", doubt)
+		}
+		fmt.Printf("%s without a change that was seen.%s List them with history -all.\n", count(still, "object", "objects"), less)
 	}
 	if n := t.Objects.More; n > 0 {
 		fmt.Printf("%s only seen inside others and never seen to change, so there is no history.\n", count(n, "more was", "more were"))
@@ -938,8 +1298,8 @@ func (t *Trace) listObjects(kind string, all bool) {
 
 // printHistory says what is known of an object, and only that.
 func (t *Trace) printHistory(o *Object, all bool) {
-	fmt.Printf("%s: seen %s, %s\n", o.name(), count(o.Seen, "time", "times"), count(o.changes(), "change", "changes"))
-	fmt.Println("It is only seen where a call begins or ends and where a line sets a variable. A change says which line made it, or between which places nobody knows what did.")
+	fmt.Printf("%s: seen %s, %s%s\n", o.name(), count(o.Seen, "time", "times"), count(o.changes(), "change", "changes"), o.doubt())
+	fmt.Println("It is only seen where a call begins or ends and where a line sets a variable. A change says which line set the new value, or between which places nobody knows what did. The old value is the one that was seen last: something else can have changed it since.")
 	inside := 0
 	there := func(s string) string {
 		if s == "" {
@@ -965,14 +1325,12 @@ func (t *Trace) printHistory(o *Object, all bool) {
 			line := fmt.Sprintf("line %d of #%d %s", e.Line, e.Call, t.name(e.Call))
 			switch {
 			case e.Blind:
-				fmt.Printf("  set       %s: by %s, to %s. It is cut or redacted, so whether it changed is unknown\n", e.Field, line, is)
+				fmt.Printf("  set       %s: %s, by %s. It is cut, redacted or looks like others, so whether it changed is unknown\n", e.Field, is, line)
 			case e.From == nil:
 				fmt.Printf("  set       %s: %s, by %s. What it was before wasn't seen\n", e.Field, is, line)
 			default:
-				fmt.Printf("  set       %s: %s -> %s, by %s\n", e.Field, was, is, line)
-				if e.From.Call != e.Call {
-					fmt.Printf("            it was %s last %s\n", was, t.where(*e.From))
-				}
+				fmt.Printf("  set       %s: %s, by %s\n", e.Field, is, line)
+				fmt.Printf("            last seen as %s %s\n", was, t.where(*e.From))
 			}
 		case "changed":
 			fmt.Printf("  changed   %s: %s -> %s, by unknown code\n", e.Field, was, is)
@@ -989,12 +1347,15 @@ func (t *Trace) printHistory(o *Object, all bool) {
 		}
 	}
 	if o.Blind != nil {
-		fmt.Printf("Cut, redacted or a function, so changes can be missing: %s\n", strings.Join(o.Blind, ", "))
+		fmt.Printf("Changes can be missing, as these are cut, redacted or look like others (functions, channels, pointers to plain values, two of the same name): %s\n", strings.Join(o.Blind, ", "))
 	}
 	if inside > 0 && !all {
 		fmt.Printf("It was passed %s as a part of something else: history -all %d\n", count(inside+o.More, "time", "times"), o.ID)
 	}
 	if o.More > 0 {
-		fmt.Printf("Left out: %s where it was only a part of something else, because a history keeps %d of them. Its changes are all here.\n", count(o.More, "more place", "more places"), maxInside)
+		fmt.Printf("Left out: %s where it was only a part of something else, because a history keeps %d of them. No change is left out for that.\n", count(o.More, "more place", "more places"), maxInside)
+	}
+	if o.Left > 0 {
+		fmt.Printf("Left out: %s after these, because a history keeps %d of them.\n", count(o.Left, "more change", "more changes"), maxChanges)
 	}
 }

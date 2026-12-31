@@ -85,27 +85,30 @@ The tab **Objects** and `codetrace history` list the objects that were seen to c
     codetrace history -type Order
     codetrace history 12
 
-Two orders with equal fields are two objects. The number is the object's own for all of the recording. An address that is used again isn't taken for the old object, no `equals`, `GetHashCode` or `__eq__` is called, and nothing is kept alive.
+Two orders with equal fields are two objects. The number is the object's own for all of the recording. An address that is used again isn't taken for the old object, no `equals`, `GetHashCode` or `__eq__` is called, and nothing is kept alive. In Python the weak reference that this takes counts for `weakref.getweakrefcount`.
 
 An object is only seen where a call begins or ends and where a line sets a variable. So there are two kinds of changes:
 
-- **Set by line 50**: the line is an assignment to that field of that object. Only Go tells this.
+- **Set by line 50**: the line is an assignment to that field of that object, and this is the value it left there. What stands beside it as **last seen as** is what the field had when anyone looked before. Something else can have changed it between, so the line didn't always replace that value. Only Go tells this.
 - **Changed by unknown code between** two places: something in between did it. That can be a line of yours, a library, code that isn't recorded, or another thread. It is never put down to the line that saw it next. A change that was undone before anyone looked again isn't seen at all.
 
 What it can't know, it says:
 
 - Two threads looked at the same time: then which value came first is unknown. In a program with a data race, the value beside a line that set a field can be one that another thread wrote right then.
-- A value is cut, redacted or a function: then that nothing changed isn't known either, and the history names those fields. A cut list or map can hide changes.
+- A value is cut, redacted or looks like others: then that nothing changed isn't known either, and the history names those fields. Functions, channels and Go's pointers to plain values look alike. So do two fields or keys with the same text, such as `1` and `int64(1)` in a `map[any]int`. A cut list or map can hide changes.
+- What isn't an object is compared by what it shows. That a list was replaced by an equal one isn't seen.
+- A key of a map that is an object is that object, whatever is in it. If the key changes, the map is as it was.
 - An object inside another one is only named there: a change of `order.Customer` to another customer is the order's, and a new name of that customer is the customer's.
-- Of the places where it was only a part of what was passed, the first 30 are kept. Its changes are all there.
+- Of the places where it was only a part of what was passed, the first 30 are kept, and of its changes the first 1000. The history says how many more there were.
+- Equal neighbours in a list are written once, with a count. They are still told apart, unless there are so many that writing them out would take more than 20,000 characters: then nobody knows which objects those were.
 - A recording keeps the histories of 20,000 objects. The page and `history` say how many more there were, and nothing of whether they changed.
 - A process numbers about a million objects at once, in C# two million in all. After the first one that is too many, no new one gets a number, so those have no history, and nothing counts them. The page and `history` say when that happened.
 
 | Language | What has a history |
 |---|---|
-| Go | structs of your module behind a pointer, variables with such a struct that a pointer or a closure shares, and maps. It needs Go 1.26. A struct that is passed or stored by value is a copy, so it has none, and neither has a slice |
-| Java, Kotlin | objects of your classes. Collections, arrays, lambdas and Kotlin's value classes have none |
-| Python | objects of your classes. A `dict`, a `list`, named tuples and classes with `__slots__` but no `__weakref__` have none |
+| Go | structs of your module behind a pointer, variables with such a struct that a pointer or a closure shares, and maps. It needs Go 1.26. A struct that is passed or stored by value is a copy, so it has none, and neither has a slice. What a finalizer (`runtime.SetFinalizer`) gets has a new number there, so its history ends before and another begins |
+| Java, Kotlin | objects of your classes. Collections, arrays, lambdas, Kotlin's value classes and classes with a `finalize` have none. A field with the name of one in a base class is told apart: `Base.id` |
+| Python | objects of your classes. A `dict`, a `list`, named tuples, classes with a `__del__` and those with `__slots__` but no `__weakref__` have none. An attribute that wasn't there before is a change, but not those that `__init__` sets first |
 | C# | objects of your classes and record classes. Structs, collections and anonymous types have none |
 
 Others need an adapter that numbers objects. A recording without them, also an older one, says so.

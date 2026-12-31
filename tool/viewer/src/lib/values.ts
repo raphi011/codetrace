@@ -9,7 +9,7 @@ export const know = (words: string[]) => words.forEach((w) => nothing.add(w));
 
 const outside = (s: string, f: (x: string) => string) => s.split(/("(?:[^"\\]|\\.)*")/).map((x, i) => (i % 2 ? x : f(x))).join('');
 /** Drops type names, pointers and what wasn't recorded. */
-export const tidy = (s: string) => outside(/^error\([\s\S]*\)$/.test(s) ? s.slice(6, -1) : s, (x) => x.replace(/&/g, '').replace(/(?:[\p{L}\p{N}_$]+\.)*[\p{L}\p{N}_$]+\{/gu, (m) => (m === 'map{' ? m : '{')).replace(/[\p{L}\p{N}_$]+: \{…\}(, )?/gu, ''));
+export const tidy = (s: string) => outside(/^error\([\s\S]*\)$/.test(s) ? s.slice(6, -1) : s, (x) => x.replace(/&/g, '').replace(/(?:[\p{L}\p{N}_$]+(?:<[^"{}]*>)?\.)*[\p{L}\p{N}_$]+(?:<[^"{}]*>|\[[^"{}]*\])?\{/gu, (m) => (m === 'map{' ? m : '{')).replace(/[\p{L}\p{N}_$]+: \{…\}(, )?/gu, ''));
 /** Counts whole characters, so none is cut in two. */
 export const cut = (s: string, n: number) => { if (s.length <= n) return s; const c = [...s.slice(0, 2 * n + 2)]; return c.length > n ? c.slice(0, n - 1).join('') + '…' : s; };
 export const isError = (v: string) => /^error\(/.test(v);
@@ -77,7 +77,7 @@ export function parse(s: string): Tree {
   s = s.trim();
   const wrapped = /^error\(([\s\S]*)\)$/.exec(s);
   if (wrapped) { const v = parse(wrapped[1]); return v.kind === 'atom' ? { kind: 'atom', t: s } : { ...v, type: `error(${v.type})`, t: s }; }
-  const m = /^(&*(?:[\p{L}\p{N}_$.]+(?:\[[^\]]*\])?(?=\{))?)([{[])([\s\S]*)$/u.exec(s); if (!m) return { kind: 'atom', t: s };
+  const m = /^(&*(?:[\p{L}\p{N}_$.]+(?:<[^"{}]*>[\p{L}\p{N}_$.]*|\[[^"{}]*\])?(?=\{))?)([{[])([\s\S]*)$/u.exec(s); if (!m) return { kind: 'atom', t: s };
   const kind = m[2] === '[' ? 'list' : /^&*map$/.test(m[1]) ? 'map' : 'struct';
   const whole = m[3].endsWith(kind === 'list' ? ']' : '}'), body = whole ? m[3].slice(0, -1) : m[3]; // a cut value has no end
   if (!body.trim() || /^\[\d*\]\w/.test(s)) return { kind: 'atom', t: s };

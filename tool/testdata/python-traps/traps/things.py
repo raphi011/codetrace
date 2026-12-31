@@ -82,3 +82,91 @@ def together():
     for t in ts:
         t.join()
     return o.total
+
+
+# ---- equal neighbours are written once, and are still different objects
+
+class Part:
+    def __init__(self):
+        self.n = 1
+
+
+class Box:
+    def __init__(self):
+        self.parts = [Part() for _ in range(100)]
+        self.state = "new"
+
+
+def open_(b):
+    pass
+
+
+def equal():
+    b = Box()
+    open_(b)
+    b.parts[30].n = 2
+    open_(b)
+    b.state = "shut"
+    open_(b)
+
+
+# ---- attributes that come and go
+
+def comes():
+    o = Order()
+    seen(o)
+    o.paid_at = "noon"
+    seen(o)
+    del o.paid_at
+    seen(o)
+
+
+# ---- two slots with one name, of which the code sees one
+
+class Base:
+    __slots__ = ("id", "__weakref__")
+
+
+class Child(Base):
+    __slots__ = ("id", "name")
+
+    def __init__(self):
+        Base.id.__set__(self, 1)
+        self.id, self.name = 2, "a"
+
+
+def shadow():
+    c = Child()
+    seen(c)
+    c.name = "b"
+    seen(c)
+
+
+# ---- an object that is seen once more when it is gone
+
+class Last:
+    def __init__(self):
+        self.part = Part()
+        self.me = self
+
+    def __del__(self):
+        close(self.part)
+
+
+def close(part):
+    part.n = 2
+
+
+def ends():
+    seen(Last())
+    gc.collect()
+
+
+# ---- a name with blanks
+
+def odd():
+    c = type("an odd {name}", (), {"__module__": __name__})()
+    c.n = 1
+    seen([c])
+    c.n = 2
+    seen([c])

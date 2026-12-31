@@ -16,6 +16,7 @@ namespace Codetrace
         readonly StringBuilder b = new StringBuilder();
         readonly List<object> path = new List<object>();
         int length = Length;
+        int extra; // what the numbers of objects take in b. A value is as long as it would be without
         bool receiver; // it is in every call, so what is short comes first and the rest may be cut
 
         internal static string Print(object v, bool receiver, int most)
@@ -39,6 +40,10 @@ namespace Codetrace
             try { if (a is byte[] x) d.Bytes(x, n); else d.List(a, n, 0); } catch (Exception) { d.b.Append('…'); }
             return d.b.ToString();
         }
+
+        bool Full => b.Length - extra > length;
+        /// <summary>Put adds what Part gave.</summary>
+        StringBuilder Put(string s) { extra += s.Length - Things.Plain(s).Length; return b.Append(s); }
 
         internal static void Quote(StringBuilder b, string s)
         {
@@ -128,7 +133,7 @@ namespace Codetrace
         void Any(object v, int d)
         {
             if (v == null) { b.Append("null"); return; }
-            if (d > Depth || b.Length > length) { b.Append('…'); return; }
+            if (d > Depth || Full) { b.Append('…'); return; }
             var t = v.GetType();
             if (t.IsEnum) { Enumeration(v, t); return; }
             var inv = CultureInfo.InvariantCulture;
@@ -188,6 +193,8 @@ namespace Codetrace
                 }
                 l.InsertRange(0, own);
             }
+            var seen = new HashSet<string>(); // a field of a base with the name of one further down is Base.id
+            for (var i = l.Count - 1; i >= 0; i--) if (!seen.Add(l[i].Key)) l[i] = new KeyValuePair<string, FieldInfo>(l[i].Value.DeclaringType.Name.Split('`')[0] + "." + l[i].Key, l[i].Value);
             var r = l.ToArray();
             lock (known) known[t] = r;
             return r;
@@ -269,8 +276,7 @@ namespace Codetrace
                 name = t.Name.IndexOf("AnonymousType", StringComparison.Ordinal) >= 0 ? "new" : e > 1 ? t.Name.Substring(1, e - 1) : "closure";
             }
             b.Append(name);
-            var no = t.IsValueType || Made(t) ? 0 : Things.Of(v);
-            if (no > 0) { var at = b.Length; b.Append('#').Append(no); length += b.Length - at; } // which takes no room from the value
+            if (!t.IsValueType && !Made(t)) { var at = b.Length; b.Append('#').Append(Things.Of(v)); extra += b.Length - at; }
             b.Append('{');
             var n = 0;
             var fs = FieldsOf(t);
@@ -326,50 +332,63 @@ namespace Codetrace
 
         string Part(object v, int d)
         {
-            var at = b.Length;
+            int at = b.Length, had = extra;
             Any(v, d);
             var s = b.ToString(at, b.Length - at);
             b.Length = at;
+            extra = had;
             return s;
         }
 
-        /// <summary>List prints items. Neighbours that look the same are one with a count.</summary>
+        /// <summary>List prints items. Neighbours that look the same are one with a count, and with the numbers of all.</summary>
         void List(IEnumerable of, int n, int d)
         {
-            var at = b.Length;
+            int at = b.Length, had = extra;
             try
             {
                 b.Append('[');
                 string last = null;
-                int same = 0, shown = 0, i = 0;
+                var same = new List<string>();
+                int from = 0, was = 0, shown = 0, i = 0;
                 foreach (var x in of)
                 {
                     if (i >= n) break;
-                    if (shown == Most || b.Length > length || i == Scan) break;
+                    if (shown == Most || Full || i == Scan) break;
                     var s = Part(x, d + 1);
                     i++;
-                    if (s == last) { same++; continue; }
-                    Times(last, same);
+                    var p = Things.Plain(s);
+                    if (p == last) { same.Add(s); continue; }
+                    Times(same, from, was);
                     if (i > 1) b.Append(", ");
-                    b.Append(s);
-                    last = s;
-                    same = 1;
+                    from = b.Length;
+                    was = extra;
+                    Put(s);
+                    same.Clear();
+                    same.Add(s);
+                    last = p;
                     shown++;
                 }
-                Times(last, same);
+                Times(same, from, was);
                 if (i < n) b.Append(i > 0 ? ", … " : "… ").Append(n - i).Append(" more");
                 b.Append(']');
             }
-            catch (InvalidOperationException) { b.Length = at; b.Append("[…]"); } // another thread changes it
+            catch (InvalidOperationException) { b.Length = at; extra = had; b.Append("[…]"); } // another thread changes it
         }
-        void Times(string s, int n)
+        /// <summary>Times writes the neighbours after the first one, which stands at from. was is extra before it.</summary>
+        void Times(List<string> same, int from, int was)
         {
-            if (n > 3) b.Append(" ×").Append(n); else for (var i = 1; i < n; i++) b.Append(", ").Append(s);
+            if (same.Count > 3)
+            {
+                b.Length = from;
+                extra = was;
+                Put(Things.Together(same)).Append(" ×").Append(same.Count);
+            }
+            else for (var i = 1; i < same.Count; i++) { b.Append(", "); Put(same[i]); }
         }
 
         void Map(IDictionary m, bool sort, int d)
         {
-            var at = b.Length;
+            int at = b.Length, had = extra;
             try
             {
                 var es = new List<KeyValuePair<string, string>>();
@@ -377,15 +396,15 @@ namespace Codetrace
                 {
                     if (es.Count == Most) break;
                     var k = Part(e.Key, d + 1);
-                    es.Add(new KeyValuePair<string, string>(k, Hide(k) ? Redacted : Part(e.Value, d + 1)));
+                    es.Add(new KeyValuePair<string, string>(k, Hide(Things.Plain(k)) ? Redacted : Part(e.Value, d + 1)));
                 }
                 if (sort) es.Sort((x, y) => string.CompareOrdinal(Things.Plain(x.Key), Things.Plain(y.Key)) is var c && c != 0 ? c : string.CompareOrdinal(x.Key, y.Key));
                 b.Append("map{");
-                for (var i = 0; i < es.Count; i++) b.Append(i > 0 ? ", " : "").Append(es[i].Key).Append(": ").Append(es[i].Value);
+                for (var i = 0; i < es.Count; i++) { b.Append(i > 0 ? ", " : ""); Put(es[i].Key).Append(": "); Put(es[i].Value); }
                 if (m.Count > es.Count) b.Append(", … ").Append(m.Count - es.Count).Append(" more");
                 b.Append('}');
             }
-            catch (InvalidOperationException) { b.Length = at; b.Append("map{…}"); }
+            catch (InvalidOperationException) { b.Length = at; extra = had; b.Append("map{…}"); }
         }
 
         /// <summary>Collections that can be gone through without running code of the project's, by name.</summary>
@@ -411,7 +430,10 @@ namespace Codetrace
                 if (n == "KeyValuePair`2")
                 {
                     var k = Part(Field(v, "key"), d + 1);
-                    b.Append("KeyValuePair{key: ").Append(k).Append(", value: ").Append(Hide(k) ? Redacted : Part(Field(v, "value"), d + 1)).Append('}');
+                    b.Append("KeyValuePair{key: ");
+                    Put(k).Append(", value: ");
+                    if (Hide(Things.Plain(k))) b.Append(Redacted); else Any(Field(v, "value"), d + 1);
+                    b.Append('}');
                     return true;
                 }
                 if (n == "ReadOnlyCollection`1" && Field(v, "list") is object l) { Any(l, d); return true; }

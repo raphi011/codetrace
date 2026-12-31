@@ -33,30 +33,36 @@ func init() {
 	}
 }
 
-// numberOf is the number of the object at an address, the same for all of the run. 0 is unknown. After the first one without
+// numberOf is the number of the object at an address, the same for all of the run. Below 0 nobody knows which one it is. After the first one without
 // a number no other gets one, also when there is room again: it can have been seen before, and would look like a new one.
 func numberOf(p unsafe.Pointer, t reflect.Type) int {
-	if p == nil || t.Kind() == reflect.Struct && t.Size() == 0 { // all that take no room can share one address
+	if p == nil {
 		return 0
+	}
+	if t.Kind() == reflect.Struct && t.Size() == 0 { // all that take no room can share one address
+		return -1
 	}
 	k := object{weak.Make((*byte)(p)), t}
 	objectMu.Lock()
 	defer objectMu.Unlock()
 	n, ok := objects[k]
-	if ok || numbered.Load() > 0 {
+	if ok {
 		return n
 	}
-	if len(objects) >= sweepAt {
+	if numbered.Load() > 0 {
+		return -1
+	}
+	if len(objects) >= min(sweepAt, mostObjects) {
 		for o := range objects { // one that is gone never comes back
 			if o.p.Value() == nil {
 				delete(objects, o)
 			}
 		}
 		sweepAt = max(sweepAt, 2*len(objects))
-	}
-	if len(objects) >= mostObjects {
-		numbered.Store(int64(objectNo))
-		return 0
+		if len(objects) >= mostObjects-mostObjects/8 { // with little room it would soon do this again, and again
+			numbered.Store(int64(objectNo))
+			return -1
+		}
 	}
 	objectNo++
 	objects[k] = objectNo

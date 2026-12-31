@@ -73,11 +73,11 @@ export interface Place { q: number; call: number; how: 'in' | 'after' | 'out' | 
 /**
  * One thing in the history of an object. set: the line did it. changed: something did, between `from` and here.
  * Without `old` or `new` a field wasn't there. `mixed`: another thread looked at the same time, so nobody knows which value came first.
- * `blind`: it was set, but what is cut or redacted leaves open whether it changed.
+ * `blind`: it was set, but what is cut, redacted or looks like others leaves open whether it changed.
  */
 export interface Happened extends Place { kind: 'first' | 'passed' | 'returned' | 'inside' | 'set' | 'changed' | 'last'; field?: string; old?: string; new?: string; from?: Place; mixed?: boolean; blind?: boolean }
-/** See ../../../history.go. `blind`: fields that can't be compared. `more`: entries that were left out. */
-export interface Thing { id: number; type: string; seen: number; blind?: string[]; more?: number; entries: Happened[] }
+/** See ../../../history.go. `blind`: fields that can't be compared. `more`: entries that were left out. `left`: changes that were. */
+export interface Thing { id: number; type: string; seen: number; blind?: string[]; more?: number; left?: number; entries: Happened[] }
 /** What an independent tool says of the recording, and what it can't say. */
 export interface Verdict { is: 'good' | 'part' | 'none' | 'vary' | 'bad'; short: string; name: string; tip: string; list: string[]; more: string[] }
 export interface Trace {

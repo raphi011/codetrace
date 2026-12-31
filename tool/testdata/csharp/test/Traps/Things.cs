@@ -80,4 +80,51 @@ public class ThingsTest
         ts.ForEach(t => t.Join());
         Assert.Equal(80, o.Total);
     }
+
+    // ---- equal neighbours are written once, and are still different objects
+
+    class Part { public string Name = "a part like any other"; public int N = 1; }
+    class Box { public List<Part> Parts = new(); public string State = "new"; }
+    static void Open(Box b) { }
+
+    [Fact]
+    public void Equal()
+    {
+        var b = new Box();
+        for (var i = 0; i < 100; i++) b.Parts.Add(new Part());
+        Open(b);
+        b.Parts[30].N = 2;
+        Open(b);
+        b.State = "shut";
+        Open(b);
+    }
+
+    // ---- two fields with one name
+
+    class Base { private int id = 1; public int First() => id; }
+    class Child : Base { private int id = 2; public string Name = "a"; public int Own() => id; }
+    static void Look(Child c) { }
+
+    [Fact]
+    public void Shadow()
+    {
+        var c = new Child();
+        Look(c);
+        c.Name = "b";
+        Look(c);
+    }
+
+    // ---- a name with brackets
+
+    class Case<T> { public T? Of; public int N; }
+    static void Peek(object o) { }
+
+    [Fact]
+    public void Generic()
+    {
+        var c = new Case<int[]> { Of = new[] { 1 } };
+        Peek(c);
+        c.N = 2;
+        Peek(new Dictionary<string, object> { ["a"] = c, ["b"] = new Case<Case<string>>() });
+    }
 }

@@ -34,7 +34,7 @@ func tellsObjects(dir string) bool {
 type holders struct {
 	p     *packages.Package
 	fns   []ast.Node                  // functions and literals
-	refd  map[types.Object]bool       // something has a pointer to it
+	refd  map[types.Object]bool       // something has a pointer to it, or a function literal uses it that didn't declare it
 	setIn map[types.Object][]ast.Node // the functions that assign to it
 }
 
@@ -56,6 +56,12 @@ func holdersOf(p *packages.Package, f *ast.File) *holders {
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch v := n.(type) {
+		case *ast.Ident:
+			if o, ok := p.TypesInfo.Uses[v].(*types.Var); ok && !o.IsField() && !h.global(o) {
+				if in, ok := h.around(v.Pos()).(*ast.FuncLit); ok && (o.Pos() < in.Pos() || in.End() <= o.Pos()) {
+					h.refd[o] = true
+				}
+			}
 		case *ast.UnaryExpr:
 			if v.Op == token.AND {
 				h.refers(v.X)

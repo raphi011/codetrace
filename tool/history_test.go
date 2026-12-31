@@ -125,7 +125,13 @@ func TestHistoryGo(t *testing.T) {
 		same(t, "one of many", o.story(), "first in", set("N", "1", "2", "i.N++"))
 	}
 
-	fewObjects(t, 3, func() *Trace { return tr("Reuse") })
+	objectLimit = 3
+	x = tr("Reuse")
+	objectLimit = 0
+	if n := len(x.objectsOf("Item")); n != 200 || x.Objects.Full != 0 {
+		t.Errorf("%d items have a number, want all: each is gone before the next one, so there is room. It says that there were too many after %d", n, x.Objects.Full)
+	}
+	fewObjects(t, 2, func() *Trace { return tr("Life") })
 
 	x = tr("Hidden")
 	same(t, "changed in a file that is left out", x.objectsOf("Entry")[0].story(), "first at", "passed in", `changed State "open" -> "closed"`, "passed in", "passed in")
@@ -150,8 +156,38 @@ func TestHistoryGo(t *testing.T) {
 		"changed val 1 -> 7", "passed in", "changed val 7 -> 9", "passed in")
 	same(t, "the other one", nodes[1].story(), "first at", set("val", "2", "5", "a.next.val = 5"), "passed in", "passed in")
 
-	x = tr("Cut")
+	nodes = tr("Turns").objectsOf("node")
+	same(t, "a list that is turned around", nodes[0].story(), "first at", "passed in", "changed next node #2 -> nil", "passed in")
+	same(t, "its second one", nodes[1].story(), "first at", "passed in", "changed next node #3 -> node #1", "passed in")
+
+	x = tr("Stale")
 	o := x.objectsOf("Order")[0]
+	same(t, "a value that something else set", o.story(), "first at", "passed in", set("Total", "1", "51", "it was 50"), "passed in")
+	said := printed(t, func() { x.printHistory(o, false) })
+	has(t, said, fmt.Sprintf("Total: 51, by line %d of #0 objects.stale\n            last seen as 1 when #1 objects.check ended, as o\n", at("it was 50")))
+	if strings.Contains(said, "1 -> 51") {
+		t.Errorf("the line didn't replace 1:\n%s", said)
+	}
+
+	x = tr("Keys")
+	list = x.objectsOf("map")
+	same(t, "keys that are objects", list[0].story(), "first at", "passed in", "passed in", fmt.Sprintf("changed [%s] 2 -> 3", x.objectsOf("Item")[1].name()), "passed in")
+	same(t, "keys that look alike", list[1].story(), "first at", "passed in", "passed in", `changed ["x"] 3 -> 4`, "passed in")
+	same(t, "and what can be missing", list[1].Blind, "[1]")
+	same(t, "a key", x.objectsOf("Item")[0].story(), "first at", set("N", "1", "7", "the map is as it was"))
+
+	same(t, "a variable that a closure sets", tr("Shared").objectsOf("Order")[0].story(), "first at", set("Status", `"new"`, `"paid in a closure"`, "paid in a closure"))
+
+	o = tr("Alikes").objectsOf("Plug")[0]
+	for _, e := range o.Entries {
+		if e.tells() && e.Old != "nil" && !e.Blind {
+			t.Errorf("nobody can tell that it changed: %+v", e)
+		}
+	}
+	same(t, "what looks like another", o.Blind, "Count", "Do", "Done", "Wire")
+
+	x = tr("Cut")
+	o = x.objectsOf("Order")[0]
 	same(t, "what is blind", o.Blind, "Notes", "Token")
 	if i := slices.IndexFunc(o.Entries, func(e Entry) bool { return e.Field == "Token" }); i < 0 || !o.Entries[i].Blind || o.Entries[i].New != redacted {
 		t.Errorf("a line set the token, which is redacted: %+v", o.Entries)
@@ -161,8 +197,8 @@ func TestHistoryGo(t *testing.T) {
 		t.Error("a history has what is hidden")
 	}
 
-	said := printed(t, func() { x.printHistory(o, false) })
-	has(t, said, "so whether it changed is unknown", "changes can be missing: Notes, Token")
+	said = printed(t, func() { x.printHistory(o, false) })
+	has(t, said, "so whether it changed is unknown", "Changes can be missing, as these", ": Notes, Token")
 }
 
 // What threads read at the same time has no order, and what is cut says nothing.
@@ -206,6 +242,27 @@ func TestHistory(t *testing.T) {
 			[]string{"first in", "changed [2] 2 -> ", "changed [3] 3 -> ", "changed [4] 4 -> "}},
 		{"a struct in it that has another type", []event{in(1, "T#1{s: A{x: 1}}"), val(1, "T#1{s: B{x: 1}}"), out(1, "T#1{s: null}")},
 			[]string{"first in", "changed s {x: 1} -> {x: 1}", "changed s {x: 1} -> null"}},
+		{"what stands before is never told as its own", []event{in(1, "T#1{a: 1, a: 2, b: 1}"), val(1, "T#1{a: 1, a: 2, b: 1}"), out(1, "T#1{a: 5, b: 2}")}, []string{"first in", "changed b 1 -> 2"}},
+		{"two fields of a name, with structs", []event{in(1, "T#1{a: U{x: 1}, a: U{x: 2}}"), out(1, "T#1{a: U{x: 3}, a: U{x: 2}}")}, []string{"first in"}},
+		{"two of a name in a struct in it", []event{in(1, "T#1{a: U{x: 1, x: 2, y: 1}}"), out(1, "T#1{a: U{x: 3, x: 2, y: 2}}")}, []string{"first in", "changed a.y 1 -> 2"}},
+		{"a key that is cut", []event{in(1, `map#1{"ab"…: 1}`), out(1, `map#1{"ab"…: 2}`)}, []string{"first in"}},
+		{"an object as a key", []event{in(1, "map#1{K#2{a: 1}: 1}"), out(1, "map#1{K#2{a: 9}: 2}")}, []string{"first in", "changed [K #2] 1 -> 2"}},
+		{"in a map that isn't one", []event{in(1, "T#1{m: map{K#2{a: 1}: 1, K#3{a: 2}: 1}}"), val(1, "T#1{m: map{K#3{a: 2}: 1, K#2{a: 3}: 1}}"), out(1, "T#1{m: map{K#3{a: 2}: 1}}")},
+			[]string{"first in", "changed m map{K #2: 1, K #3: 1} -> map{K #3: 1}"}},
+		{"a set in another order", []event{in(1, "T#1{m: {set: [K#2{a: 1}, K#3{a: 2}]}}"), out(1, "T#1{m: {set: [K#3{a: 2}, K#2{a: 3}]}}")}, []string{"first in"}},
+		{"a list in another order", []event{in(1, "T#1{m: [K#2{a: 1}, K#3{a: 2}]}"), out(1, "T#1{m: [K#3{a: 2}, K#2{a: 1}]}")}, []string{"first in", "changed m [K #2, K #3] -> [K #3, K #2]"}},
+		{"a key that nobody can tell", []event{in(1, "map#1{K#0{a: 1}: 1}"), out(1, "map#1{K#0{a: 2}: 1}")}, []string{"first in"}},
+		{"it had a number, and now has none", []event{in(1, "T#1{s: U#2{n: 1}}"), out(1, "T#1{s: U#0{n: 2}}")}, []string{"first in"}},
+		{"one of many that has a number", []event{in(1, "T#1{s: [U#0{n: 1} ×9]}"), val(1, "T#1{s: [U#0{n: 1} ×4, U#2{n: 2}, U#0{n: 1} ×4]}"), out(1, "T#1{s: [U#0{n: 1} ×8]}")},
+			[]string{"first in", "changed s [U #?{n: 1} ×4, U #2, U #?{n: 1} ×4] -> [U #?{n: 1} ×8]"}},
+		{"one of equal neighbours is replaced", []event{in(1, "T#1{s: [U#2/3/4/5{n: 1} ×4]}"), out(1, "T#1{s: [U#2/3/9/5{n: 1} ×4]}")},
+			[]string{"first in", "changed s [U #2, U #3, U #4, U #5] -> [U #2, U #3, U #9, U #5]"}},
+		{"a field comes and goes", []event{in(1, "T#1{a: 1}"), val(1, "T#1{a: 1}"), val(1, "T#1{a: 1, b: 2}"), out(1, "T#1{b: 2}")}, []string{"first in", "changed b  -> 2", "changed a 1 -> "}},
+		{"in a struct in it", []event{in(1, "T#1{u: N{a: 1}}"), val(1, "T#1{u: N{a: 1, b: 2}}"), out(1, "T#1{u: N{b: 2}}")}, []string{"first in", "changed u.b  -> 2", "changed u.a 1 -> "}},
+		{"it may have been behind the cut", []event{in(1, "T#1{a: 1, …}"), val(1, "T#1{a: 1, b: 2}"), out(1, "T#1{b: 2, …}")}, []string{"first in"}},
+		{"a function comes", []event{in(1, "T#1{f: nil}"), out(1, "T#1{f: func}")}, []string{"first in", "changed f nil -> func"}},
+		{"names with blanks and brackets", []event{in(1, "a.pays (an order).Fake#1{n: 1, b: Box<int[]>#2{v: 1}}"), out(1, "a.pays (an order).Fake#1{n: 1, b: Box<int[]>#2{v: 2}}")}, []string{"first in"}},
+		{"what can't be read", []event{in(1, "T#1{{a}: 1}"), out(1, "T#1{{a}: 2}")}, []string{"first in"}},
 		{"what is in it is an object, too", []event{in(1, "T#1{s: U#2{n: 1}}"), out(1, "T#1{s: U#2{n: 2}}")}, []string{"first in"}},
 	} {
 		tr := play(t, c.es...)
@@ -219,8 +276,40 @@ func TestHistory(t *testing.T) {
 	if e := tr.Objects.List[0].Entries[0]; e.New != `T{s: U #2, l: [U #4 ×5, 6], m: map #5}` {
 		t.Errorf("what is an object is only named: %s", e.New)
 	}
+	for _, c := range []struct {
+		what string
+		es   []event
+		want []string
+	}{
+		{"redacted", []event{in(1, "T#1{s: ‹redacted›}"), val(1, "T#1{s: ‹redacted›}"), out(1, "T#1{s: ‹redacted›}")}, []string{"s"}},
+		{"cut", []event{in(1, "T#1{s: [1, … 9 more], n: 1}"), out(1, "T#1{s: [1, … 9 more], n: 1}")}, []string{"s"}},
+		{"fields that are cut away", []event{in(1, "T#1{s: 1, …}"), out(1, "T#1{s: 1, …}")}, []string{moreFields}},
+		{"keys that are cut away", []event{in(1, "map#1{1: 1, … 3 more}"), out(1, "map#1{1: 1, … 3 more}")}, []string{moreKeys}},
+		{"in a struct in it", []event{in(1, "T#1{u: {a: func, b: 1}, v: {c: 1, …}}"), out(1, "null")}, []string{"u.a", "v"}},
+		{"in a list", []event{in(1, "T#1{l: [chan int], m: [func, func], n: [&5], o: \"func …\", p: [<-chan int ×4]}"), out(1, "null")}, []string{"l", "m", "n", "p"}},
+		{"two of a name", []event{in(1, "T#1{a: 1, a: 2}"), out(1, "null")}, []string{"a"}},
+		{"keys", []event{in(1, `map#1{"a"…: 1, K#0{n: 1}: 2, &5: 3, "b": 4}`), out(1, "null")}, []string{`["a"…]`, "[&5]", "[K #?{…}]"}},
+		{"what can't be read", []event{in(1, "T#1{{a}: 1}"), out(1, "null")}, []string{moreFields}},
+		{"nothing", []event{in(1, `T#1{a: "‹x›", b: E.func, c: 1.5, d: K#2{f: func}}`), out(1, "null")}, nil},
+	} {
+		tr := play(t, c.es...)
+		same(t, "what can't be compared: "+c.what, tr.Objects.find(1).Blind, c.want...)
+	}
+	for in, want := range map[[2]string]string{{"shop.Order", ""}: "Order #7", {"App.Box<int?>", ""}: "Box<int?> #7", {"App.Box<App.Item>", ""}: "Box<App.Item> #7"} {
+		if s := objectName(in[0], 7); s != want {
+			t.Errorf("%s is %s, want %s", in[0], s, want)
+		}
+	}
+	// Two sets by one line and a look at the same place say nothing of what came first.
+	tr = play(t, in(1, "T#1{s: 1}"), event{K: "v", ID: 3, N: []string{"o.s", "o"}, In: []string{"2", "T#1{s: 3}"}, Set: []string{"1.s"}}, out(1, "T#1{s: 3}"))
+	for _, e := range tr.Objects.find(1).Entries {
+		if e.From != nil && e.From.Q == e.Q {
+			t.Errorf("a change from and to the same place: %+v", e)
+		}
+	}
+
 	for _, v := range []string{"T{", "T#1{s", "T#1{s: [1, 2", "{}}", "struct { A int }{A: 1}", "chan struct {}", "[[}", "[1} 2]", "map#1{", "error(\"a#1{\")", "#1{", ", ", "T#1{s: 1}, 2", "a: b{"} {
-		if x := objectsIn(v); tagged.ReplaceAllString(v, "") != x.text && strings.ReplaceAll(v, "#1{", "{") != x.text {
+		if x := objectsIn(v); strings.ReplaceAll(v, "#1{", "{") != x.text && strings.Contains(x.text, `"a#1{"`) == false {
 			t.Errorf("%q is read as %q", v, x.text)
 		}
 	}
@@ -254,6 +343,15 @@ func TestHistoryLimits(t *testing.T) {
 	if s := tr.Objects.find(900000).name(); s != "unknown #900000" {
 		t.Error(s)
 	}
+	for i := range maxChanges + 5 {
+		es = append(es, event{K: "v", ID: 2, N: []string{"o"}, In: []string{fmt.Sprintf("T#1{s: %d, in: U#2{n: 1}}", i+2)}})
+	}
+	busy := played(t, p, nil, append(es, event{K: "x"})...)
+	busy.follow()
+	if o := busy.Objects.find(1); o.Left != 5 || o.changes() != maxChanges {
+		t.Errorf("%d changes, %d left out", o.changes(), o.Left)
+	}
+	has(t, printed(t, func() { busy.printHistory(busy.Objects.find(1), false) }), "1000 changes and 5 more that were left out", "Left out: 5 more changes after these")
 	said := printed(t, func() { tr.listObjects("", true) })
 	has(t, said, "1 more was only seen inside others and never seen to change", "3 more objects were left out, whatever their type", "Nothing here tells whether they changed.", "(4 places where it was a part of something else left out)")
 	said = printed(t, func() { tr.printHistory(tr.Objects.find(1), false) })
@@ -374,6 +472,31 @@ func TestHistoryFiles(t *testing.T) {
 		}
 		if json.Unmarshal([]byte(s), &Trace{}) == nil {
 			t.Errorf("%s is taken", what)
+		}
+	}
+}
+
+// unnumbered checks that the numbers of objects are in no value that anyone sees.
+func unnumbered(t *testing.T, tr *Trace) {
+	t.Helper()
+	see := func(what string, vs ...string) {
+		for _, v := range vs {
+			if tr.Objects != nil && tags(v) != nil {
+				t.Errorf("%s has the number of an object: %s", what, v)
+			}
+		}
+	}
+	for i, n := range tr.Nodes {
+		see(tr.name(i), slices.Concat(n.In, n.Out, n.Post, []string{n.Threw})...)
+		for _, v := range n.Vals {
+			see(tr.name(i), v.V...)
+		}
+	}
+	if tr.Objects != nil {
+		for _, o := range tr.Objects.List {
+			for _, e := range o.Entries {
+				see(o.name(), e.Old, e.New, e.Field)
+			}
 		}
 	}
 }

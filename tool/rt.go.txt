@@ -684,18 +684,51 @@ func (s Set) object() int {
 // buf is a value's text. An object has its number in there, before the { of its fields.
 type buf struct {
 	strings.Builder
-	no    int // of the object that comes next
+	no    int // of the object that comes next, below 0 if nobody can tell which one it is
 	extra int // what the numbers take. A value is as long as it would be without
 }
 
 func (b *buf) open(name string) {
 	b.WriteString(name)
-	if b.no > 0 {
-		s := "#" + strconv.Itoa(b.no)
+	if b.no != 0 {
+		s := "#" + strconv.Itoa(max(b.no, 0))
 		b.WriteString(s)
 		b.no, b.extra = 0, b.extra+len(s)
 	}
 	b.WriteByte('{')
+}
+
+// plain is the text without the numbers.
+func (b *buf) plain() string {
+	s := b.String()
+	if b.extra == 0 {
+		return s
+	}
+	var p strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' {
+			from := i
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+			p.WriteString(s[from:min(i+1, len(s))])
+			continue
+		}
+		if s[i] == '#' {
+			k := i + 1
+			for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+				k++
+			}
+			if k > i+1 && k < len(s) && s[k] == '{' {
+				i = k - 1
+				continue
+			}
+		}
+		p.WriteByte(s[i])
+	}
+	return p.String()
 }
 
 func (b *buf) add(x *buf) {
@@ -820,7 +853,13 @@ func dump(b *buf, v reflect.Value, d int) {
 			dump(k, it.Key(), d+1)
 			es = append(es, entry{k, it.Value()})
 		}
-		sort.Slice(es, func(i, j int) bool { return es[i].k.String() < es[j].k.String() })
+		sort.Slice(es, func(i, j int) bool { // not by the numbers
+			x, y := es[i].k, es[j].k
+			if p, q := x.plain(), y.plain(); p != q {
+				return p < q
+			}
+			return x.String() < y.String()
+		})
 		b.no = no
 		b.open("map")
 		for i, e := range es {
@@ -832,7 +871,7 @@ func dump(b *buf, v reflect.Value, d int) {
 				break
 			}
 			var x buf // as long as if it were alone
-			if hide(e.k.String()) {
+			if hide(e.k.plain()) {
 				x.WriteString("‹redacted›")
 			} else {
 				dump(&x, e.v, d+1)
@@ -855,7 +894,16 @@ func dump(b *buf, v reflect.Value, d int) {
 		} else {
 			b.WriteString("func")
 		}
-	case reflect.Chan, reflect.UnsafePointer:
+	case reflect.Chan:
+		if v.IsNil() {
+			b.WriteString("nil")
+			return
+		}
+		if t.Name() != "" {
+			b.WriteString("chan ") // or it would look like the name of a constant, which is always the same
+		}
+		b.WriteString(t.String())
+	case reflect.UnsafePointer:
 		b.WriteString(t.String())
 	case reflect.Int64:
 		if t == reflect.TypeOf(time.Duration(0)) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -85,8 +86,76 @@ func checkThings(t *testing.T, tr func(name string) *Trace, typ, status, total s
 	if sure == 0 {
 		t.Error("nothing is known of what threads did one after another")
 	}
+	checkEqual(t, tr("equal"), typ)
+	x = tr("shadow")
+	c := x.objectsOf("Child")
+	if len(c) != 1 || c[0].Blind != nil || c[0].changes() != 1 || !strings.Contains(strings.Join(told(c[0]), "\n"), `ame "a" -> "b"`) {
+		t.Errorf("two fields with one name: %s", jsonText(c))
+	}
 	fewObjects(t, 3, func() *Trace { return tr("reuse") })
 	fewObjects(t, 2, func() *Trace { return tr("life") })
+}
+
+// checkEqual checks that a value is as long as it would be without the numbers of its objects, and that those are there.
+func checkEqual(t *testing.T, x *Trace, typ string) {
+	t.Helper()
+	var got []string
+	for i, n := range x.Nodes {
+		if s := strings.ToLower(x.name(i)); strings.HasSuffix(s, ".open") || strings.HasSuffix(s, ".open_") {
+			got = append(got, tidy(n.In[0]))
+		}
+	}
+	part := func(n int) string { return fmt.Sprintf(`{name: "a part like any other", n: %d}`, n) }
+	all := func(parts, state string) string { return fmt.Sprintf(`{parts: [%s], state: "%s"}`, parts, state) }
+	if typ == "Order" { // Python
+		part = func(n int) string { return fmt.Sprintf(`{n: %d}`, n) }
+	}
+	if x.Lang.ID == "csharp" { // what is short comes first
+		part = func(n int) string { return fmt.Sprintf(`{Name: "a part like any other", N: %d}`, n) }
+		all = func(parts, state string) string { return fmt.Sprintf(`{State: "%s", Parts: [%s]}`, state, parts) }
+	}
+	many := fmt.Sprintf("%s ×30, %s, %s ×69", part(1), part(2), part(1))
+	want := []string{all(part(1)+" ×100", "new"), all(many, "new"), all(many, "shut")}
+	same(t, "as long as without numbers", got, want...)
+	boxes := x.objectsOf("Box")
+	if len(boxes) != 1 {
+		t.Fatalf("%d boxes", len(boxes))
+	}
+	n := 0
+	for _, e := range boxes[0].Entries {
+		if e.tells() && e.Old != "[]" { // it was filled before
+			if n++; !strings.EqualFold(e.Field, "state") {
+				t.Errorf("only its state changed: %+v", e)
+			}
+		}
+	}
+	parts := x.objectsOf("Part")
+	if n != 1 || boxes[0].Blind != nil || len(parts)+x.Objects.More < 100 {
+		t.Errorf("%d changes, blind %v, %d parts and %d more", n, boxes[0].Blind, len(parts), x.Objects.More)
+	}
+	n = 0
+	for _, o := range parts {
+		if n += o.changes(); o.changes() > 0 && !strings.Contains(strings.ToLower(strings.Join(o.story(), "\n")), "changed n 1 -> 2") {
+			t.Errorf("a part: %v", o.story())
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d parts changed, want one", n)
+	}
+}
+
+// checkEnds checks that what is seen in a finalizer isn't taken for a new object.
+func checkEnds(t *testing.T, x *Trace) {
+	t.Helper()
+	if os := x.objectsOf("Last"); len(os) != 0 {
+		t.Errorf("nobody can tell which one it is: %+v", os)
+	}
+	if n := len(x.objectsOf("Part")) + x.Objects.More; n != 1 {
+		t.Errorf("%d objects in it, want one", n)
+	}
+	if !slices.ContainsFunc(x.Nodes, func(n Node) bool { return strings.HasSuffix(x.Fns[n.Fn].Name, "close") }) {
+		t.Error("no finalizer was recorded")
+	}
 }
 
 // fewObjects records a test with more objects than get a number.
@@ -114,6 +183,19 @@ func TestHistoryPython(t *testing.T) {
 	dir := pythonProject(t, "python-traps", false)
 	tr := func(name string) *Trace { return recorded(t, "-dir", dir, "-run", "ThingsTest.test_thing_"+name) }
 	checkThings(t, tr, "Order", "status", "total")
+	o := tr("comes").objectsOf("Order")
+	var fields []string
+	for _, e := range o[0].story() {
+		if strings.HasPrefix(e, "changed") {
+			fields = append(fields, e)
+		}
+	}
+	same(t, "attributes that come and go", fields, `changed paid_at  -> "noon"`, `changed paid_at "noon" -> `)
+	checkEnds(t, tr("ends"))
+	o = tr("odd").objectsOf(".an odd (name)")
+	if len(o) != 1 || o[0].changes() == 0 {
+		t.Errorf("a type with an odd name: %+v", o)
+	}
 	if os := tr("slim").objectsOf("Slim"); len(os) != 0 {
 		t.Errorf("nothing can tell when an object with these slots is gone, so it has no history: %v", os)
 	}
@@ -124,7 +206,24 @@ func TestHistoryJava(t *testing.T) {
 		return
 	}
 	dir := jvmProject(t, "jvm-java", "mvn")
-	checkThings(t, func(name string) *Trace { return recorded(t, "-dir", dir, "-run", "ThingsTest."+name) }, "Item", "status", "total")
+	tr := func(name string) *Trace { return recorded(t, "-dir", dir, "-run", "ThingsTest."+name) }
+	checkThings(t, tr, "Item", "status", "total")
+	checkEnds(t, tr("ends"))
+}
+
+// Kotlin lets a name have blanks and brackets, and the classes in a test have its name.
+func TestHistoryKotlin(t *testing.T) {
+	if apartJVM(t, "gradle") {
+		return
+	}
+	dir := jvmProject(t, "jvm-kotlin", "gradle")
+	x := recorded(t, "-dir", dir, "-pkg", ":core", "-run", "ThingsTest.pays (an order), and more")
+	for typ, field := range map[string]string{"Fake": "paid", "Till": "sum"} {
+		o := x.objectsOf(typ)
+		if len(o) != 1 || !slices.Contains(o[0].story(), fmt.Sprintf("changed %s 0 -> 3", field)) {
+			t.Errorf("%s: %+v", typ, o)
+		}
+	}
 }
 
 func TestHistoryCSharp(t *testing.T) {
@@ -136,6 +235,10 @@ func TestHistoryCSharp(t *testing.T) {
 		return recorded(t, "-dir", dir, "-pkg", "Traps", "-run", "ThingsTest."+strings.ToUpper(name[:1])+name[1:])
 	}
 	checkThings(t, tr, "Item", "Status", "Total")
+	c := tr("generic").objectsOf("[]>")
+	if len(c) != 1 || !slices.Contains(c[0].story(), "changed N 0 -> 2") {
+		t.Errorf("a type with brackets in its name: %+v", c)
+	}
 	x := tr("structs")
 	for _, o := range x.Objects.List {
 		if strings.HasSuffix(o.Type, "Point") || strings.HasSuffix(o.Type, "Pair") {

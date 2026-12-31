@@ -25,6 +25,7 @@ func recorded(t *testing.T, args ...string) *Trace {
 	if s := string(page); !strings.Contains(dataIn(t, s), `"runs":[{"version":`) || strings.Contains(s, ">%TRACE%<") || strings.Contains(s, "<title>%TITLE%") {
 		t.Error("the page doesn't hold the trace")
 	}
+	unnumbered(t, tr)
 	return tr
 }
 
