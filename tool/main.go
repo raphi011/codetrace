@@ -75,6 +75,7 @@ type Node struct {
 	Main    bool     `json:"main,omitempty"`  // the focus
 	Own     bool     `json:"own,omitempty"`   // nothing here made it: the adapter knows that the test did
 	Back    bool     `json:"back,omitempty"`  // a loop called it back: who gave it that isn't known
+	On      int      `json:"on,omitempty"`    // the event that began the call it ran in on the same thread, where another one started it
 	Outer   bool     `json:"outer,omitempty"` // nothing here made it: code of the project that isn't recorded did, on the same thread, such as a test
 	In      []string `json:"in"`
 	Out     []string `json:"out"`
@@ -107,11 +108,12 @@ func (s stop) MarshalJSON() ([]byte, error) {
 
 // Rest are calls of a function that a call made, itself or through others that aren't recorded either.
 type Rest struct {
-	Q    int `json:"q"` // after them
-	Fn   int `json:"fn"`
-	Line int `json:"line,omitempty"` // where the call made them itself
-	By   int `json:"by"`             // or the function that did, else -1
-	N    int `json:"n"`
+	Q    int  `json:"q"` // after them
+	Fn   int  `json:"fn"`
+	Line int  `json:"line,omitempty"` // where the call made them itself
+	By   int  `json:"by"`             // or the function that did, else -1
+	N    int  `json:"n"`
+	Own  bool `json:"own,omitempty"` // a test made them itself
 }
 type Val struct {
 	Q    int      `json:"q"`
@@ -177,7 +179,9 @@ type Check struct {
 	Notes      []string `json:"notes,omitempty"`     // what the adapter says of the recording
 	Enters     int      `json:"enters"`
 	Exits      int      `json:"exits"`
-	Late       bool     `json:"late,omitempty"` // codetrace stopped it at the time limit
+	Late       bool     `json:"late,omitempty"`   // codetrace stopped it at the time limit
+	Starts     bool     `json:"starts,omitempty"` // the adapter tells where each call from outside and each parallel task comes from, or that it can't
+	Whole      bool     `json:"whole,omitempty"`  // the log begins with the process, so it also has what ran before the test
 }
 
 // Cause is what some mismatches that follow each other have in common, as far as the recording tells.

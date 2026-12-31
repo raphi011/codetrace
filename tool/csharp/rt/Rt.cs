@@ -459,18 +459,59 @@ namespace Codetrace
                 n.Kept++;
                 var b = new StringBuilder();
                 if (given != null) { List(b, "in", given, id); f.In = string.Join("\n", given); }
-                if (tok > 0) b.Append(",\"tok\":").Append(tok);
+                if (tok > 0)
+                {
+                    b.Append(",\"tok\":").Append(tok);
+                    if (Origin(flags, false)) b.Append(",\"back\":true");
+                }
                 else if (top != null)
                 {
                     b.Append(",\"line\":").Append(top.L & Line).Append(",\"up\":").Append(top.Id);
                     if (via != null) { b.Append(",\"via\":"); Dump.Quote(b, via); }
                 }
+                if (by == null && Origin(flags, true)) b.Append(",\"own\":true");
                 f.Q = Emit(s.G, f, "e", id, b, read);
                 if (by == null) f.Root.Q = f.Q;
             }
             s.L.Add(f);
             context.Value = f.Cx;
             return f;
+        }
+
+        /// <summary>
+        /// Origin looks at what is below the call that starts. With test: whether a framework for tests called it by reflection, which nothing
+        /// recorded can make it do. Without: whether a library runs it that isn't .NET's own. Its thread can have been started for something
+        /// else, and still have the context of that.
+        /// </summary>
+        static bool Origin(int flags, bool test)
+        {
+            var stub = (flags & 1) != 0;
+            var self = true;
+            var reflects = false;
+            var all = new StackTrace(false);
+            for (var i = 0; i < all.FrameCount; i++)
+            {
+                var t = all.GetFrame(i).GetMethod()?.DeclaringType;
+                if (t == null) continue;
+                if (t.Assembly == typeof(Rt).Assembly) continue;
+                var own = Ours(t.Assembly);
+                var name = t.Assembly.GetName().Name ?? "";
+                var tests = name.StartsWith("xunit", StringComparison.OrdinalIgnoreCase) || name.StartsWith("nunit", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Microsoft.VisualStudio.Test", StringComparison.Ordinal) || name.StartsWith("Microsoft.TestPlatform", StringComparison.Ordinal) || name.StartsWith("MSTest", StringComparison.Ordinal) || name.StartsWith("testhost", StringComparison.Ordinal);
+                if (!test)
+                {
+                    if (!own && !tests && !name.StartsWith("System", StringComparison.Ordinal) && name != "mscorlib" && name != "netstandard") return true;
+                    continue;
+                }
+                if (own && self) { self = false; continue; }
+                if (own && stub) { stub = false; continue; }
+                if (own) return false;
+                if (tests) return reflects;
+                var space = t.Namespace ?? "";
+                if (!space.StartsWith("System", StringComparison.Ordinal) && !t.Name.StartsWith("InvokeStub_", StringComparison.Ordinal)) return false;
+                if (!space.StartsWith("System.Runtime", StringComparison.Ordinal) && !space.StartsWith("System.Reflection", StringComparison.Ordinal) && t != typeof(RuntimeMethodHandle) && !t.Name.StartsWith("InvokeStub_", StringComparison.Ordinal) && t.FullName != "System.RuntimeType" && t != typeof(Activator)) return false;
+                reflects |= space.StartsWith("System.Reflection", StringComparison.Ordinal) || t == typeof(RuntimeMethodHandle) || t.Name.StartsWith("InvokeStub_", StringComparison.Ordinal) || t == typeof(Activator) || t.FullName == "System.RuntimeType";
+            }
+            return false;
         }
 
         /// <summary>Fails is for a call that something left without telling: a constructor whose base failed, or an iterator.</summary>

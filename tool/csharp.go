@@ -153,7 +153,7 @@ func (s *csharpSession) test(record bool) (x said, err error) {
 
 func (s *csharpSession) finish(check bool) (*Program, *Coverage, error) {
 	defer s.unlock()
-	j := &csharpLog{p: &Program{Objects: true, Module: filepath.Base(s.r.Dir), Command: s.shown(), Files: map[string]string{}, Refs: map[string][][4]int{}}, fns: map[int]int{}, segs: map[int]int{}, points: map[csharpPoint]int{}}
+	j := &csharpLog{p: &Program{Starts: true, Whole: true, Objects: true, Module: filepath.Base(s.r.Dir), Command: s.shown(), Files: map[string]string{}, Refs: map[string][][4]int{}}, fns: map[int]int{}, segs: map[int]int{}, points: map[csharpPoint]int{}}
 	for _, f := range s.r.Files {
 		j.p.Files[f] = ""
 	}

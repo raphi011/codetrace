@@ -265,6 +265,8 @@ type Program struct {
 	Loops   []Loop              `json:"loops"`
 	Flow    *Flow               `json:"flow,omitempty"`    // where values come from, if the adapter tells
 	Notes   []string            `json:"notes,omitempty"`   // what else a reader should know, in sentences
+	Starts  bool                `json:"starts,omitempty"`  // it marks what has no known start, and what a test did itself
+	Whole   bool                `json:"whole,omitempty"`   // the log begins with the process, not only with the test
 	Objects bool                `json:"objects,omitempty"` // values have the numbers of their objects
 
 	late bool // the time was over

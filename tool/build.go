@@ -58,7 +58,7 @@ func build(p *Program, es []event, hide *regexp.Regexp) (*Trace, error) {
 	for _, q := range b.held { // its s or g came later on the same thread, or never could
 		return nil, b.unbalanced(q[0], "tok %d is used before it was given out", q[0].Tok)
 	}
-	b.Check.Notes, b.Check.Late = p.Notes, p.late
+	b.Check.Notes, b.Check.Late, b.Check.Starts, b.Check.Whole = p.Notes, p.late, p.Starts, p.Whole
 	if err := b.counted(); err != nil {
 		return nil, err
 	}
@@ -223,13 +223,16 @@ func (b *builder) take(e event) error {
 		n := Node{Fn: e.ID, Up: top, At: e.Q, From: e.Q, G: e.G, In: b.mask(fn.Params, e.In), Via: e.Via, Segs: [][2]int{{fn.Seg, e.Q}}, Out: []string{}, Post: []string{}, Vals: []Val{}}
 		if g, ok := b.starts[e.Tok]; ok && e.Tok > 0 { // also on a thread with other calls open, such as an event loop's
 			n.Up, n.Line, n.At, n.Go, n.Via = g.node, g.line, g.q, true, ""
+			if top >= 0 && top != g.node {
+				n.On = b.Nodes[top].From
+			}
 		} else if top >= 0 {
 			n.Line = site(e.CS, b.Fns[b.Nodes[top].Fn])
 			n.Past = e.Via == "" && len(e.CS) > 0 && site(e.CS[:1], b.Fns[b.Nodes[top].Fn]) == 0
 		} else {
 			n.Own, n.Outer = e.Own, len(e.CS) > 0
 		}
-		n.Back = e.Back && !n.Go
+		n.Back = e.Back
 		b.open[e.G] = append(s, len(b.Nodes))
 		b.Nodes = append(b.Nodes, n)
 		b.saw(len(b.Nodes)-1, e, "in", fn.Params, n.In)
@@ -333,7 +336,7 @@ func (b *builder) counted() error {
 	}
 	for _, e := range b.rest {
 		known[e.ID] += e.Count
-		r := Rest{Q: e.Q, Fn: e.ID, By: e.By, N: e.Count}
+		r := Rest{Q: e.Q, Fn: e.ID, By: e.By, N: e.Count, Own: e.Own && e.Of == 0}
 		i, ok := at[e.Of]
 		if e.Of == 0 {
 			b.Rest = append(b.Rest, r)

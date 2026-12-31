@@ -26,6 +26,7 @@ func recorded(t *testing.T, args ...string) *Trace {
 		t.Error("the page doesn't hold the trace")
 	}
 	unnumbered(t, tr)
+	uprooted(t, tr)
 	return tr
 }
 

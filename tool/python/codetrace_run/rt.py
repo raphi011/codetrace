@@ -374,7 +374,20 @@ def pop(t):
 
 def looping():
     a = sys.modules.get("asyncio.events")
-    return a is not None and a._get_running_loop() is not None
+    try:
+        return a is not None and a._get_running_loop() is not None
+    except AttributeError:  # another thread is importing it
+        return False
+
+
+FRAMEWORKS = {("_pytest.python", "pytest_pyfunc_call"), ("_pytest.fixtures", "call_fixture_func"), ("unittest.case", "_callTestMethod"), ("unittest.case", "_callSetUp"), ("unittest.case", "_callTearDown")}
+
+
+def of_test(f):
+    """Whether what runs the tests called this one, and not something that it was given."""
+    while f is not None and f.f_code.co_filename.startswith(OWN):
+        f = f.f_back
+    return f is not None and (f.f_globals.get("__name__"), f.f_code.co_name) in FRAMEWORKS
 
 
 def task_of():
@@ -508,7 +521,7 @@ def start(t, fn, frame, off):
         finally:
             t.ending = False
         with lock:
-            more = has + (f',"tok":{tok}' if tok else "") + words("cs", cs) + (f',"via":{enc(via)}' if via else "") + (',"back":true' if back and not tok else "")
+            more = has + (f',"tok":{tok}' if tok else "") + words("cs", cs) + (f',"via":{enc(via)}' if via else "") + (',"back":true' if back and not tok or tok in doubtful else ',"own":true' if up is None and not tok and of_test(frame.f_back) else "")
             c.q = emit(t, "e", fn, more, read)
             c.before = c.q + 1, t.g
             if up is not None:
@@ -866,6 +879,25 @@ def starts(of):
     return run
 
 
+def single(t):
+    """Whether a thread only runs what it was started for. One of a library goes on to what others give it."""
+    f = getattr(t, "function", None) if type(t) is threading.Timer else getattr(t, "_target", None) if type(t).run is threading.Thread.run else type(t).run
+    while hasattr(f, "func"):  # a partial
+        f = f.func
+    c = getattr(getattr(f, "__func__", f), "__code__", None)
+    return c is not None and c.co_filename in ours
+
+
+doubtful = set()  # the toks of threads that can go on to something else
+
+
+def begins(t, fn, frame, off):
+    starts(starting)(t, fn, frame, off)
+    x = local(frame, "self")
+    if not single(x) and (tok := starting.get(id(x), (0,))[0]):
+        doubtful.add(tok)
+
+
 def runs(t, fn, frame, off):
     t.was, t.tok = t.tok, tok_of(work, local(frame, "self")) or t.tok
 
@@ -903,7 +935,7 @@ def watch():
     from concurrent.futures import thread
 
     for f, *does in (
-        (threading.Thread.start, starts(starting), None),
+        (threading.Thread.start, begins, None),
         (thread._WorkItem.__init__, starts(work), None),
         (thread._WorkItem.run, runs, ran),
         (asyncio.base_events.BaseEventLoop.create_task, makes, has_made),

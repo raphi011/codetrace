@@ -57,6 +57,8 @@ A new built-in language is one `Language` value and its adapter, no other file o
 - `notes[]`: what else a reader should know, in full sentences, such as which code was left out.
 - `flow`: what the source says about where values come from, see the next section. Without it all else works, and the page and `codetrace origin` say that this isn't available for the language.
 - `objects`: true if values have the numbers of their objects, see Objects. Leave it out otherwise.
+- `starts`: true if the marks for what has no known start are right, see From outside. Leave it out otherwise.
+- `whole`: true if the log begins with the process, so that it has or counts what ran before the test, too, such as what makes a constant. Without it an inner function can have been made before, and the core places fewer calls.
 
 ### flow: where values come from, optional
 `codetrace origin` and the page lead from a value back to its inputs. The core does it (`origin.go`), from what was recorded and from these facts about the source. A wrong fact makes a wrong answer that looks right, so say `none` with the reason wherever you aren't sure. A place that can be written without a site for it is such a wrong fact: rather claim a write too many. `flow.go` has every field, `testdata/toy` a small one, `golang_flow.go` that of Go. `at` is [line, column, line, column], the end exclusive. `seg`, `fn` and `loop` are places in the lists above, and `loop` and `call` of a site count from 1.
@@ -90,7 +92,7 @@ One file for each process that recorded, with one object per line. The files are
 | s | suspends: leaves its thread, isn't finished | id fn, tok, cs (first is where it awaits), last |
 | r | resumes on this thread | id fn, tok |
 | d | dropped: suspended, and will never resume, such as a cancelled task | id fn, tok |
-| o | calls that were counted, not recorded. Several for the same place are added up | id fn, count, of the `q` of the recorded `e` they happened in (none for calls from outside), cs where that call made them itself, else by: the fn that isn't recorded and did |
+| o | calls that were counted, not recorded. Several for the same place are added up | id fn, count, of the `q` of the recorded `e` they happened in (none for calls from outside), cs where that call made them itself, else by: the fn that isn't recorded and did, own, see From outside |
 | h | a segment ran in calls that aren't recorded | id seg, count how often, or none if you don't know |
 | u | objects that come now have no number, since there are too many, see Objects. Optional | id how many have one |
 | t | a text that is used more than once | id above 0, in the text |
@@ -107,7 +109,14 @@ An expression can span lines, and what throws in it can be reported at its first
 
 **Which call.** `b`, `e`, `v`, `j` and `g` belong to the call at the top of their thread. If they are of one further down, `of` is the `q` of its `e`, which has to be open on that thread. A loop over a function needs this: in `for v := range walk` the body runs while `walk` is open, and is the caller's. With recursion the name of a function doesn't tell which call is meant, so keep the number of each.
 
-**From outside.** A call without a recorded one around it and without a tok can still be the work of one: a library ran it on a thread of its own, or an event loop called it back. The core then says that nobody knows how often a function was called inside the ones that can have started it. It takes a call as not started by an earlier one if that had ended with all that it called, both are on the same `g`, and no library called it by itself. So give `cs` where code of the project that isn't recorded, such as a test, called it on this thread, also through a library, and `via` without `cs` where a library's thread did. `"back": true` is for what an event loop called back, also below the call that runs the loop: nobody knows who gave it that. `"own": true` says that the test made the call, or started its thread, and that no recorded call had a part in it. Give it only if you know: with a wrong one, a count that lacks calls passes as a fact.
+**From outside.** A call without a recorded one around it and without a tok can still be the work of one: a library ran it on a thread of its own, or an event loop called it back. The core takes a number of calls as a fact only if it can place each of them, so it has to know which starts are sure. Say `"starts": true` in `program.json` if your recorder keeps to these rules. Without it the core trusts no `tok` and no `own` for a count, and refuses those that need one.
+
+- `"own": true`, in an `e` without `tok`, or in an `o` without `of`: code of a test, or the framework that runs the tests, made this call itself, while no recorded call was open there. Each function on the stack in between has to be a test's own and to name what it calls. A function in a variable, a callback and a method that is only called like a test don't count.
+- `tok`: only for the thing that the `g` started. A thread of a pool or a timer runs what others give it later, so it has no tok for that. A task that is handed to it can have one of its own.
+- `"back": true`: nobody knows who gave it that. It is for what an event loop called back, also below the call that runs the loop, and for a `tok` that can be another's, such as one of a thread that a library goes on using.
+- `cs` where code of the project that isn't recorded, such as a test, called it on this thread, also through a library, and `via` without `cs` where a library's thread did.
+
+Leave a mark out if you aren't sure: then a count is refused. With a wrong one, a count that lacks calls passes as a fact. The core itself looks whether the line of a call or a start names the function, or has the inner function written there. So give the right line.
 
 **What isn't known.** `j` with `to` -1 says it of what follows in the segments that the line is in. A call that never ended, as the process exited or was stopped, ran up to the line of the open call that it made. If there is none, the core only knows the last line that something was recorded of, and calls what comes after it unknown: neither shown as run nor taken as evidence.
 

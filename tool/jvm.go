@@ -120,7 +120,7 @@ func (s *jvmSession) test(record bool) (x said, err error) {
 }
 
 func (s *jvmSession) finish(check bool) (*Program, *Coverage, error) {
-	p := &Program{Objects: true, Module: filepath.Base(s.r.Dir), Command: s.shown(), Files: s.files, Refs: map[string][][4]int{}}
+	p := &Program{Starts: true, Whole: true, Objects: true, Module: filepath.Base(s.r.Dir), Command: s.shown(), Files: s.files, Refs: map[string][][4]int{}}
 	left, err := join(p, s.at("raw"), filepath.Join(s.r.Out, "events"))
 	if err != nil || !check || s.jars == nil {
 		return p, nil, err
@@ -642,6 +642,8 @@ type jvmEvent struct {
 	To    int  `json:"to,omitempty"`
 	Last  int  `json:"last,omitempty"`
 	Lag   int  `json:"lag,omitempty"`
+	Own   bool `json:"own,omitempty"`
+	Back  bool `json:"back,omitempty"`
 }
 
 // place is a line of a file.

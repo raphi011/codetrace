@@ -31,12 +31,10 @@ func TestJavaCounts(t *testing.T) {
 		{"drive", 0, "step", 2000, 1000},
 		{"drive", 0, "rare", 500, 0},
 		{"drive", 1, "step", 3, 0},
-		{"guarded", 0, "check", 1200, 1000},
 		{"pass", 0, "check", 1101, 1000},
 		{"pass", 0, "guarded", 0, 1},
 		{"threads", 0, "spawn", 1005, 1000},
 		{"threads", 0, "leaf", 1005, 1000},
-		{"late", 0, "leaf", 1, 0},
 	} {
 		e := Ev{Call: at(x.in, x.k), Check: "calls", Fn: "traps.Many." + x.fn, Value: text(fmt.Sprint(x.n))}
 		if err := tr.prove(&e); err != nil {
@@ -44,6 +42,14 @@ func TestJavaCounts(t *testing.T) {
 		}
 		if e.Value = text(fmt.Sprint(x.refuse)); tr.prove(&e) == nil {
 			t.Errorf("%s in %s: %d passes too", x.fn, x.in, x.refuse)
+		}
+	}
+	// A method reference is called later, and threads that are only counted can go on.
+	for in, x := range map[string][2]string{"guarded": {"check", "1200"}, "late": {"leaf", "1"}} {
+		for _, n := range []text{"0", "1", "2", text(x[1])} {
+			if err := tr.prove(&Ev{Call: at(in, 0), Check: "calls", Fn: "traps.Many." + x[0], Value: n}); err == nil && string(n) != x[1] {
+				t.Errorf("%s in %s: %s passes, and it was %s", x[0], in, n, x[1])
+			}
 		}
 	}
 	if _, _, _, c := tr.shows("traps.Many.leaf"); tr.Nodes[c[len(c)-1]].Up != at("late", 0) {

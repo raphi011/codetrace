@@ -35,11 +35,11 @@ type ev struct {
 	Tok   int      `json:"tok,omitempty"`
 	Of    int      `json:"of,omitempty"`
 	By    *int     `json:"by,omitempty"`
+	Own   bool     `json:"own,omitempty"`
 	Count int      `json:"count,omitempty"`
 	To    int      `json:"to,omitempty"`
 	Last  int      `json:"last,omitempty"`
 	Set   []string `json:"set,omitempty"`
-	Own   bool     `json:"own,omitempty"`
 	Lag   int      `json:"lag,omitempty"` // until write, what the log had when the values were read
 }
 
@@ -50,7 +50,7 @@ type task struct {
 
 	tok     int         // of the go statement that started it, until it logs its first call
 	outside bool        // the module didn't start it
-	own     bool        // and the test did
+	own     bool        // and a test did, or it is a test's own
 	flying  bool        // a panic left a function that is to be redacted
 	kept    map[int]int // how many calls of each function are recorded in the test it belongs to
 	under   int         // the recorded call that made the first of these
@@ -81,6 +81,7 @@ type counted struct {
 	id, by int
 	of     int // the event of the recorded call it was in
 	at     string
+	own    bool // a test made it itself
 }
 
 // cell is a count and its place in the log. It is right there at any time, as anything can end the process.
@@ -183,7 +184,7 @@ func newTask(tok int) *task {
 }
 
 // started finds the go statement of go f(x): the oldest open one at the same place. Without one, it tells whether a test
-// started this goroutine itself, or it is a test's own: then no recorded call had a part in it.
+// started this goroutine itself, or it is a test's own, while no recorded call was open there.
 func started() (tok int, own bool) {
 	b := make([]byte, 1<<16)
 	st := string(b[:runtime.Stack(b, false)])
@@ -205,8 +206,83 @@ func started() (tok int, own bool) {
 			return p.tok, false
 		}
 	}
-	by := tasks[pg]
-	return 0, isTest.MatchString(ls[0]) || strings.HasPrefix(ls[0], "created by testing.(*T).Run in ") && (by == nil || len(by.open)+len(by.quiet) == 0)
+	if by := tasks[pg]; by != nil && len(by.open)+len(by.quiet) > 0 || len(ls) < 2 {
+		return 0, false
+	}
+	who, _, _ := strings.Cut(strings.TrimPrefix(ls[0], "created by "), " in goroutine ")
+	return 0, who == "testing.(*T).Run" || isTest.MatchString(who) && strings.Contains(ls[1], "_test.go:")
+}
+
+// isTest matches a test, and not a method that is called like one, or a function in a test.
+var isTest = regexp.MustCompile(`^[^()]*\.(?:Test|Benchmark|Fuzz)(?:[^\p{Ll}()./][^()./]*)?$`)
+
+// ofTest tells whether a test's own code made the call of the function at the top of the stack. All that is on the stack below it
+// has to be code of tests that names what it calls. A library, or a function in a variable, can call what someone else gave it.
+func (t *task) ofTest() bool {
+	if !t.own {
+		return false
+	}
+	fr := runtime.CallersFrames(stack(1))
+	callee, more := "", true
+	for more {
+		var f runtime.Frame
+		f, more = fr.Next()
+		if callee != "" { // the first one is the call itself
+			if f.Function == "testing.tRunner" || f.Function == "runtime.goexit" {
+				return true // the test, or what it started
+			}
+			if !strings.HasSuffix(f.File, "_test.go") {
+				return false
+			}
+			if !names(f.File, f.Line, callee) {
+				return false
+			}
+		}
+		if callee = lastPart(f.Function); isInner.MatchString(callee) { // only what the goroutine began with
+			n, _ := fr.Next()
+			return n.Function == "testing.tRunner" || n.Function == "runtime.goexit"
+		}
+	}
+	return false
+}
+
+var isInner = regexp.MustCompile(`^(func)?[0-9]+$|^gowrap[0-9]+$|-range[0-9]+$|-fm$`)
+
+// lastPart is the last part of a function's name.
+func lastPart(f string) string {
+	if i := strings.IndexByte(f, '['); i > 0 {
+		f = f[:i]
+	}
+	return f[strings.LastIndexByte(f, '.')+1:]
+}
+
+var sources = map[string][]string{}
+
+// names tells whether a line calls a function by its name.
+func names(file string, line int, name string) bool {
+	ls, ok := sources[file]
+	if !ok {
+		b, _ := os.ReadFile(file)
+		ls = strings.Split(string(b), "\n")
+		sources[file] = ls
+	}
+	if line < 1 || line > len(ls) {
+		return false
+	}
+	for s := ls[line-1]; ; {
+		i := strings.Index(s, name)
+		if i < 0 {
+			return false
+		}
+		rest := s[i+len(name):]
+		if (i == 0 || !isLetter(s[i-1])) && (strings.HasPrefix(rest, "(") || strings.HasPrefix(rest, "[")) {
+			return true
+		}
+		s = rest
+	}
+}
+func isLetter(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= 0x80
 }
 
 // emit logs an event of the call at the top.
@@ -289,7 +365,7 @@ func (t *task) count(g int, c counted) {
 		counts[c] = x
 		e := ev{K: c.k, ID: c.id, Count: 1}
 		if c.k == "o" {
-			e.Of = c.of
+			e.Of, e.Own = c.of, c.own
 		}
 		if c.at != "" {
 			e.CS = []string{c.at}
@@ -329,9 +405,6 @@ const (
 	panicking = "runtime.gopanic"
 	exiting   = "runtime.Goexit" // such as by t.Fatal
 )
-
-// isTest finds what the body of a test started. A function in it can be called by others.
-var isTest = regexp.MustCompile(`^created by [^ ]*\.(Test|Benchmark|Fuzz)[^a-z .()][^ .()]* in goroutine `)
 
 // stack is where this goroutine is, from the function that called the caller. More of its callers can be skipped.
 func stack(skip int) []uintptr {
@@ -384,7 +457,7 @@ func Enter(id int, in ...any) int {
 	g, t := here()
 	outside := t.outside && len(t.open) == 0
 	if n := len(t.quiet); n > 0 || t.muted || t.kept[id] >= limit || outside && tops[id] >= limit {
-		c := counted{k: "o", id: id, by: t.by, of: t.of}
+		c := counted{k: "o", id: id, by: t.by, of: t.of, own: outside && len(t.quiet) == 0 && !t.muted && t.ofTest()}
 		if n > 0 {
 			c.by, c.of = t.quiet[n-1], t.under
 		} else if len(t.open) > 0 {
@@ -422,9 +495,10 @@ func Enter(id int, in ...any) int {
 	mu.Unlock()
 	pc := stack(0)
 	cs, via, _, by := frames(pc[1:])
-	e := ev{K: "e", ID: id, Lag: int(logged.Load()), CS: cs, Via: via, Own: outside && t.own}
+	e := ev{K: "e", ID: id, Lag: int(logged.Load()), CS: cs, Via: via}
 	e.In = mask(in, secrets[id][0])
 	g, t = here()
+	e.Own = outside && via == "" && t.ofTest()
 	if i := t.maker(pc[1:], by); i >= 0 {
 		if i < len(t.open)-1 {
 			e.Of = t.open[i].q

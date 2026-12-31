@@ -2,13 +2,16 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
 
 // How often a function was called inside a call: by it, by all that it called, and in the goroutines, threads and tasks that these started,
-// also after it returned. Some calls have no known start, such as what a library runs on a thread of its own. If one of those can belong
-// to the call, the count isn't known.
+// also after it returned. A number is only known if that can be shown for each call of the function: that it is inside, or that it isn't.
+// One is outside if it began before, or if each step from it back up is known, to what the call itself is in or to what a test did
+// itself. A step is known where the code of the caller names what it calls, or has the inner function written there. What a library
+// calls can have been given to it by anyone, at any time before, and so can a function that is called through a variable.
 
 // tally is what the recording tells of such a count.
 type tally struct {
@@ -22,22 +25,47 @@ type tally struct {
 // whereabouts has the calls of each function, and the calls that made some which were only counted.
 type whereabouts struct {
 	calls, rest map[int][]int
-	outside     map[int]int
+	outside     map[int]int // counted, and nobody knows where. Those that a test made itself aren't in it
+	tests       map[int]int // those
+	counted     map[int]bool
+	lines       map[string][]string
+	ends        map[int]int
+	makers      map[int][]int   // by inner function: the functions that can have made it
+	later       map[[2]int]bool // see madeElsewhere
+	busy        map[[2]int]bool
+	at          map[int]int // the call that began with an event
+	steps       map[int]int // see step
+	first       int         // the first call that nothing here made
 }
 
 func (t *Trace) whereabouts() *whereabouts {
 	if t.found == nil {
-		w := &whereabouts{map[int][]int{}, map[int][]int{}, map[int]int{}}
+		w := &whereabouts{calls: map[int][]int{}, rest: map[int][]int{}, outside: map[int]int{}, tests: map[int]int{}, counted: map[int]bool{}, lines: map[string][]string{},
+			ends: map[int]int{}, makers: map[int][]int{}, later: map[[2]int]bool{}, busy: map[[2]int]bool{}, at: map[int]int{}, steps: map[int]int{}, first: -1}
 		for i, n := range t.Nodes {
+			w.at[n.From] = i
+			if n.Up < 0 && (w.first < 0 || n.From < t.Nodes[w.first].From) {
+				w.first = i
+			}
 			w.calls[n.Fn] = append(w.calls[n.Fn], i)
 			for _, r := range n.Rest {
+				w.counted[r.Fn] = true
 				if l := w.rest[r.Fn]; len(l) == 0 || l[len(l)-1] != i {
 					w.rest[r.Fn] = append(l, i)
 				}
 			}
 		}
 		for _, r := range t.Rest {
-			w.outside[r.Fn] += r.N
+			if w.counted[r.Fn] = true; r.Own && t.Check.Starts {
+				w.tests[r.Fn] += r.N
+			} else {
+				w.outside[r.Fn] += r.N
+			}
+		}
+		for fn, f := range t.Fns {
+			if slices.Contains(t.Unknown, t.fname(f)) {
+				w.counted[fn] = true
+			}
 		}
 		t.found = w
 	}
@@ -48,41 +76,42 @@ func (t *Trace) whereabouts() *whereabouts {
 func (t *Trace) tally(i int, is func(fn int) bool) (c tally) {
 	w := t.whereabouts()
 	over := t.over(i)
-	add := func(j, n int, call bool) {
-		in, by := t.inside(i, j, over)
-		switch {
-		case by >= 0:
-			if c.loose += n; !slices.Contains(c.in, by) {
-				c.in = append(c.in, by)
-			}
-		case in:
-			if c.n += n; call {
-				c.calls = append(c.calls, j)
-			}
-		}
-	}
 	for fn := range t.Fns {
 		if !is(fn) {
 			continue
 		}
+		add := func(n, by int, in bool) bool {
+			switch {
+			case by >= 0:
+				if c.loose += n; !slices.Contains(c.in, by) {
+					c.in = append(c.in, by)
+				}
+			case in:
+				c.n += n
+				return true
+			}
+			return false
+		}
 		for _, j := range w.calls[fn] {
-			if j != i {
-				add(j, 1, true)
+			if j == i {
+				continue
+			}
+			if in, by := t.inside(i, j, over); add(1, by, in) {
+				c.calls = append(c.calls, j)
 			}
 		}
 		for _, j := range w.rest[fn] {
-			n := 0
 			for _, r := range t.Nodes[j].Rest {
 				if r.Fn == fn {
-					n += r.N
+					in, by := t.insideCounted(i, j, r, over)
+					add(r.N, by, in)
 				}
 			}
-			add(j, n, false)
 		}
 		if n := w.outside[fn]; i >= 0 {
 			c.loose, c.outside = c.loose+n, c.outside+n
 		} else {
-			c.n += n
+			c.n += n + w.tests[fn]
 		}
 	}
 	slices.Sort(c.calls)
@@ -101,126 +130,256 @@ func (t *Trace) over(i int) map[int]bool {
 
 // inside tells whether call j ran in call i or in what that started, or by which call if nobody knows. over is what i is in.
 func (t *Trace) inside(i, j int, over map[int]bool) (in bool, by int) {
-	top, bg, back := j, -1, -1
-	for x := j; x >= 0 && !over[x]; x = t.Nodes[x].Up {
-		if top = x; t.Nodes[x].Bg { // it hangs here only by its time
-			bg = x
-		} else if t.Nodes[x].Back {
-			back = x
+	if i < 0 {
+		for t.Nodes[j].Up >= 0 {
+			j = t.Nodes[j].Up
 		}
-	}
-	switch up := t.Nodes[top].Up; {
-	case over[j]:
-		return j == i, -1
-	case bg >= 0:
-		if i < 0 || t.Nodes[bg].From > t.Nodes[i].From {
-			return false, bg
+		if t.adrift(j) {
+			return false, j
 		}
-		return false, -1
-	case up >= 0 && up == i:
 		return true, -1
-	case i >= 0 && back >= 0 && t.Nodes[back].From > t.Nodes[i].From: // another call ran the loop
-		return false, back
-	case up < 0:
-		if t.astray(i, top) {
-			return false, top
+	}
+	if over[j] {
+		return j == i, -1
+	}
+	began := t.Nodes[i].From
+	lost := -1   // the first step that nothing shows
+	doubt := -1  // the same, if it only matters for what is above: a start of its own that isn't shown
+	out := false // it began before, or is of what did
+	for x := j; ; x = t.Nodes[x].Up {
+		n := t.Nodes[x]
+		if n.From < began && lost < 0 {
+			out = true
 		}
-		if i < 0 {
-			return true, -1
+		if on, ok := t.whereabouts().at[n.On]; ok && n.On > 0 && !out && lost < 0 { // such as a callback of what call i completed
+			if in, by := t.inside(i, on, over); in || by >= 0 || on == i {
+				lost = x
+			}
+		}
+		if s := t.step(x); s != sure && !out && lost < 0 && !(s == inPlace && t.madeElsewhere(i, n.Fn, false)) && !t.madeElsewhere(i, n.Fn, true) {
+			lost = x
+		}
+		if doubt < 0 && (n.Bg || n.Go && t.step(x) != sure) {
+			doubt = x
+		}
+		if n.Up == i {
+			return doubt < 0, doubt
+		}
+		if n.Up < 0 || over[n.Up] {
+			break
 		}
 	}
-	return false, t.handed(i, j, over)
+	if out || lost < 0 {
+		return false, -1
+	}
+	return false, lost
 }
 
-// astray tells whether call r, which nothing here made, can come from call i or from what that started.
-func (t *Trace) astray(i, r int) bool {
-	n := t.Nodes[r]
-	straight := !n.Go && !n.Back && (n.Via == "" || n.Outer) // no library's thread or loop ran it by itself
-	if n.Own {
-		return false
+// insideCounted is inside for calls that were only counted: r of call j.
+func (t *Trace) insideCounted(i, j int, r Rest, over map[int]bool) (in bool, by int) {
+	if i < 0 {
+		return t.inside(i, j, over)
 	}
-	if i < 0 { // the first thread is the test's
-		first := slices.IndexFunc(t.Nodes, func(n Node) bool { return n.Up < 0 })
-		return r != first && (!straight || n.G != t.Nodes[first].G)
+	if j == i {
+		return true, -1
 	}
-	at := n.From
-	if n.Go {
-		at = n.At
+	if in, by = t.inside(i, j, over); in || by >= 0 && !over[j] {
+		return
 	}
-	if at < t.Nodes[i].From || t.madeLater(i, r) {
-		return false
+	n := t.Nodes[j]
+	if n.To < t.Nodes[i].From && r.By < 0 {
+		return false, -1
 	}
-	for t.Nodes[i].Up >= 0 {
-		i = t.Nodes[i].Up
+	if r.By < 0 && r.Line > 0 {
+		if s := t.written(n.Fn, r.Fn, r.Line, false); s == sure || s == inPlace && t.madeElsewhere(i, r.Fn, false) {
+			return false, -1
+		}
 	}
-	return !straight || n.G != t.Nodes[i].G || n.From < t.Nodes[i].To // else its thread went on to it after all of that
+	return false, j
 }
 
-// madeLater tells whether call r is of an inner function that was only made when call i and all that it started had ended.
-func (t *Trace) madeLater(i, r int) bool {
-	makers := t.makers(r)
-	if len(makers) == 0 {
+// How far a step up is shown.
+const (
+	unsure  = iota
+	inPlace // a library called an inner function where that is written. It can have been one from an earlier time
+	sure
+)
+
+// step tells how far it is shown that the call above x made it, or started it.
+func (t *Trace) step(x int) int {
+	w := t.whereabouts()
+	s, ok := w.steps[x]
+	if !ok {
+		s = t.shown(x)
+		w.steps[x] = s
+	}
+	return s
+}
+
+func (t *Trace) shown(x int) int {
+	n := t.Nodes[x]
+	switch {
+	case n.Up < 0:
+		if n.Own && t.Check.Starts {
+			return sure
+		}
+		return unsure
+	case n.Bg || n.Back || n.Line == 0:
+		return unsure
+	case n.Go:
+		if !t.Check.Starts {
+			return unsure
+		}
+		return t.written(t.Nodes[n.Up].Fn, n.Fn, n.Line, true)
+	case n.Via != "" || n.Past:
+		return min(inPlace, t.written(t.Nodes[n.Up].Fn, n.Fn, n.Line, false))
+	}
+	if s := t.written(t.Nodes[n.Up].Fn, n.Fn, n.Line, false); s != inPlace {
+		return s
+	}
+	return sure
+}
+
+// written tells whether function by names fn at a line, or has it written there. start is for what runs on its own from there.
+func (t *Trace) written(by, fn, line int, start bool) int {
+	p, f := t.Fns[by], t.Fns[fn]
+	if f.Lit {
+		switch {
+		case !writtenIn(p, f):
+			return unsure
+		case start:
+			return sure
+		case line >= f.Line && line <= f.End || f.Defer:
+			return inPlace
+		}
+		return unsure
+	}
+	w := t.whereabouts()
+	src, ok := w.lines[p.File]
+	if !ok {
+		src = strings.Split(t.Files[p.File], "\n")
+		w.lines[p.File] = src
+	}
+	if line < 1 || line > len(src) {
+		return unsure
+	}
+	parts := strings.Split(plainFn(f.Name), ".")
+	name := parts[len(parts)-1]
+	bareName := start                                       // no arguments have to follow
+	if len(parts) > 1 && (name == "get" || name == "set") { // a property of C#
+		name, bareName = parts[len(parts)-2], true
+	}
+	if len(parts) > 1 && (name == "new" || name == "__init__") {
+		name = parts[len(parts)-2]
+		if p := strings.Index(src[line-1], "new("); f.Name != "" && strings.HasSuffix(f.Name, ".new") && p >= 0 { // C# can leave the type out
+			return sure
+		}
+	}
+	for s, k := src[line-1], 0; k < len(s); {
+		at := strings.Index(s[k:], name)
+		if at < 0 {
+			break
+		}
+		at += k
+		k = at + len(name)
+		if at > 0 && isWord.MatchString(s[at-1:at]) || !bareName && !called.MatchString(s[k:]) || bareName && k < len(s) && isWord.MatchString(s[k:k+1]) {
+			continue
+		}
+		return sure
+	}
+	if !start && !strings.Contains(src[line-1], "(") { // it left the function there, so this was deferred
+		for _, s := range src[p.Line-1 : line-1] {
+			if _, d, ok := strings.Cut(s, "defer "); ok && regexp.MustCompile(`(?:^|[^\pL\pN_])`+regexp.QuoteMeta(name)+`\(`).MatchString(d) {
+				return sure
+			}
+		}
+	}
+	return unsure
+}
+
+var isWord = regexp.MustCompile(`[\pL\pN_$]`)
+var called = regexp.MustCompile(`^\s*(?:<[^()]*>|\[[^()]*\])?\s*[({]`)
+var typeArgs = regexp.MustCompile(`[<\[].*[>\]]`)
+
+func plainFn(name string) string { return typeArgs.ReplaceAllString(name, "") }
+
+// writtenIn tells whether inner function f is written in p, itself or in another one there.
+func writtenIn(p, f Fn) bool {
+	return p.File == f.File && f.Of != "" && (p.Name == f.Of || p.Of == f.Of) && p.Line <= f.Line && p.End >= f.End
+}
+
+// madeElsewhere tells whether an inner function was never made in call i or in what that started, also not one that is only counted.
+// later asks for more: all were only made when that had ended, so none was given to it either.
+func (t *Trace) madeElsewhere(i, fn int, later bool) bool {
+	f, w := t.Fns[fn], t.whereabouts()
+	if !f.Lit || f.Of == "" || !t.Check.Whole { // it can be one that was made before the recording began, such as a decorator's
 		return false
+	}
+	key := [2]int{2*i + btoi(later), fn}
+	if is, ok := w.later[key]; ok {
+		return is
+	}
+	if w.busy[key] {
+		return true // what made it is of the same kind, and the first of them was made by another
+	}
+	makers, ok := w.makers[fn]
+	if !ok {
+		for k, g := range t.Fns {
+			if k != fn && writtenIn(g, f) {
+				makers = append(makers, k)
+			}
+		}
+		w.makers[fn] = makers
+	}
+	w.busy[key] = true
+	is, over := len(makers) > 0, t.over(i)
+	for _, k := range makers {
+		if is = is && !w.counted[k]; !is {
+			break
+		}
+		for _, c := range w.calls[k] {
+			if later && t.Nodes[c].From < t.end(i) {
+				is = false
+				break
+			}
+			if in, by := t.inside(i, c, over); in || by >= 0 {
+				is = false
+				break
+			}
+		}
+	}
+	delete(w.busy, key)
+	if len(w.busy) == 0 || !is {
+		w.later[key] = is
+	}
+	return is
+}
+
+// end is when call i and all that it is known to have started had ended, or after all if some never did.
+func (t *Trace) end(i int) int {
+	w := t.whereabouts()
+	if e, ok := w.ends[i]; ok {
+		return e
 	}
 	end := 0
 	in := map[int]bool{i: true} // a parent comes before its calls
 	for j := i; j < len(t.Nodes); j++ {
 		if n := t.Nodes[j]; in[j] || in[n.Up] {
 			if in[j] = true; n.Open {
-				return false
+				end = 1 << 60
+				break
 			}
 			end = max(end, n.To)
 		}
 	}
-	return !slices.ContainsFunc(makers, func(k int) bool {
-		if t.Nodes[k].From < end {
-			return true
-		}
-		for t.Nodes[k].Up >= 0 {
-			k = t.Nodes[k].Up
-		}
-		return t.Nodes[k].Bg || k != r && t.astray(i, k) // what nothing tells the start of can have made it for call i
-	})
+	w.ends[i] = end
+	return end
 }
 
-// makers are the calls that can have made the inner function that call x is of: those of the named one around it, from before.
-func (t *Trace) makers(x int) (l []int) {
-	f := t.Fns[t.Nodes[x].Fn]
-	if !f.Lit || f.Of == "" {
-		return nil
-	}
-	for fn, g := range t.Fns {
-		if g.File == f.File && g.Name == f.Of {
-			for _, k := range t.whereabouts().calls[fn] {
-				if t.Nodes[k].From < t.Nodes[x].From {
-					l = append(l, k)
-				}
-			}
-		}
-	}
-	return
-}
-
-// handed finds an inner function around call j that another thread ran, though one that call i ran can have made it: it was handed
-// over, such as to a worker that takes jobs from a queue. Without one it is -1.
-func (t *Trace) handed(i, j int, over map[int]bool) int {
-	if i < 0 {
-		return -1
-	}
-	for x := j; x >= 0 && !over[x]; x = t.Nodes[x].Up {
-		n := t.Nodes[x]
-		if n.From < t.Nodes[i].From || n.G == t.Nodes[i].G {
-			continue
-		}
-		makers := t.makers(x)
-		if above := t.over(n.Up); slices.ContainsFunc(makers, func(k int) bool { return above[k] }) {
-			continue // it was made in what called it
-		}
-		if slices.ContainsFunc(makers, func(k int) bool { return t.over(k)[i] }) {
-			return x
-		}
-	}
-	return -1
+// adrift tells whether nothing shows that a test made a call that nothing here made. The first thread is taken for the test's.
+func (t *Trace) adrift(r int) bool {
+	n, first := t.Nodes[r], t.whereabouts().first
+	return !n.Own && r != first && (n.Go || n.Back || n.Via != "" && !n.Outer || n.G != t.Nodes[first].G)
 }
 
 // ref names a call.
@@ -287,7 +446,7 @@ func (t *Trace) listed(i int, c tally) string {
 func (t *Trace) meanwhile(i int) (l []string) {
 	over := t.over(i)
 	for r, n := range t.Nodes {
-		if n.Up < 0 && n.From < t.Nodes[i].To && !over[r] && t.astray(i, r) {
+		if n.Up < 0 && n.From > t.Nodes[i].From && n.From < t.Nodes[i].To && !over[r] && t.adrift(r) {
 			l = append(l, t.ref(r))
 		}
 	}

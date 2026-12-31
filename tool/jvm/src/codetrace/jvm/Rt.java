@@ -95,7 +95,7 @@ public final class Rt {
     /** Late is a thread that is still leaving a call, which another one was faster to resume. */
     private static final class Late { final State on; final int tok; int line; boolean told; /* the log has that it went on */ Late(State on, int tok, int line) { this.on = on; this.tok = tok; this.line = line; } }
     private static final Set<Frame> behind = ConcurrentHashMap.newKeySet(); // those with such threads
-    private static final class Ctx { int tok; /* below 0: started by a call that isn't recorded */ Frame creator; final ArrayList<Frame> stack = new ArrayList<>(); Frame top() { return stack.isEmpty() ? null : stack.get(stack.size() - 1); } }
+    private static final class Ctx { boolean doubt; /* whether tok can be of something else */ int tok; /* below 0: started by a call that isn't recorded */ Frame creator; final ArrayList<Frame> stack = new ArrayList<>(); Frame top() { return stack.isEmpty() ? null : stack.get(stack.size() - 1); } }
     private static final class State { boolean busy; int g; long read = -1; /* what the log had when the values of the next event were read */ final ArrayDeque<Ctx> ctx = new ArrayDeque<>(); }
 
     private static final ThreadLocal<State> STATE = new ThreadLocal<>();
@@ -109,7 +109,7 @@ public final class Rt {
             synchronized (Rt.class) { s.g = ++threads; }
             Ctx c = new Ctx();
             Spawn w = spawns.get(Thread.currentThread());
-            if (w != null) { c.tok = w.tok; c.creator = w.of; }
+            if (w != null) { c.tok = w.tok; c.creator = w.of; c.doubt = w.doubt; }
             s.ctx.push(c);
             STATE.set(s);
         }
@@ -118,7 +118,7 @@ public final class Rt {
 
     // ---- where parallel work was started
 
-    private static final class Spawn { final int tok; final Frame by, of; Spawn(int tok, Frame by, Frame of) { this.tok = tok; this.by = by; this.of = of; } } // by is only there if it was the call at the top
+    private static final class Spawn { final int tok; final Frame by, of; final boolean doubt; Spawn(int tok, Frame by, Frame of, boolean doubt) { this.tok = tok; this.by = by; this.of = of; this.doubt = doubt; } } // by is only there if it was the call at the top
     private static final class Key extends WeakReference<Object> {
         final int hash;
         Key(Object o, ReferenceQueue<Object> q) { super(o, q); hash = System.identityHashCode(o); }
@@ -145,7 +145,7 @@ public final class Rt {
         if (redact != null) for (int i = 0; t != null && i < 20; t = cause(t), i++) if (hushed.get(t) != null) return true;
         return false;
     }
-    private static final Spawn HUSH = new Spawn(0, null, null);
+    private static final Spawn HUSH = new Spawn(0, null, null, false);
     private static Throwable cause(Throwable t) { Object c = field(t, "cause"); return c instanceof Throwable && c != t ? (Throwable) c : null; }
 
     /** spawn is called where a task is made: a thread, what an executor gets, a coroutine. */
@@ -157,15 +157,29 @@ public final class Rt {
         try {
             Ctx c = s.ctx.peek();
             Frame top = c.top();
-            if (top == null) { if (c.tok != 0) spawns.put(task, new Spawn(c.tok, null, c.creator)); return; }
-            if (top.quiet) { spawns.put(task, new Spawn(-1, top, top)); return; }
+            boolean doubt = task instanceof Thread && !single((Thread) task);
+            if (top == null) { if (c.tok != 0) spawns.put(task, new Spawn(c.tok, null, c.creator, doubt || c.doubt)); return; }
+            if (top.quiet) { spawns.put(task, new Spawn(-1, top, top, doubt)); return; }
             goesOn(top);
             int line = new Walk(top, false).line;
             if (line == 0) line = top.last > 0 ? top.last : top.fn.line;
             int tok = nextTok();
             emit(s, top, "g", line, ",\"tok\":" + tok);
-            spawns.put(task, new Spawn(tok, top, top));
+            spawns.put(task, new Spawn(tok, top, top, doubt));
         } catch (Throwable t) { fault(t); } finally { s.busy = false; }
+    }
+
+    /** single tells whether a thread only runs what it was started for. One of a library, such as a pool's or a timer's, goes on to what others give it. */
+    private static boolean single(Thread t) {
+        String c = t.getClass().getName();
+        if (c.equals("java.lang.VirtualThread") || c.startsWith("java.lang.ThreadBuilders$Bound") || c.startsWith("kotlin.concurrent.ThreadsKt$thread$")) return true;
+        if (!c.equals("java.lang.Thread")) return ours(c);
+        Object h = field(t, "holder"), r = field(h == null ? t : h, h == null ? "target" : "task");
+        return r != null && (r.getClass() == java.util.concurrent.FutureTask.class || ours(r.getClass().getName()));
+    }
+    private static boolean ours(String c) {
+        int i = c.indexOf("$$"); // a lambda's
+        return ours.contains(i < 0 ? c : c.substring(0, i));
     }
 
     /** made is called for each task of a ForkJoinPool. The project's own start where they are forked. */
@@ -180,7 +194,7 @@ public final class Rt {
         Spawn w = spawns.get(task);
         if (w != null ? w.by == null || w.by != c.top() : c.stack.isEmpty()) {
             c = new Ctx();
-            if (w != null) { c.tok = w.tok; c.creator = w.of; }
+            if (w != null) { c.tok = w.tok; c.creator = w.of; c.doubt = w.doubt; }
         }
         s.ctx.push(c);
     }
@@ -197,13 +211,13 @@ public final class Rt {
         s.ctx.clear();
         Ctx c = new Ctx();
         Spawn w = spawns.get(task);
-        if (w != null) { c.tok = w.tok; c.creator = w.of; }
+        if (w != null) { c.tok = w.tok; c.creator = w.of; c.doubt = w.doubt; }
         s.ctx.push(c);
     }
 
     // ---- calls
 
-    private static final StackWalker WALKER = StackWalker.getInstance();
+    private static final StackWalker WALKER = StackWalker.getInstance(), DEEP = StackWalker.getInstance(StackWalker.Option.SHOW_REFLECT_FRAMES);
 
     /** Walk finds the line at which the open call at the top is, and the library function in between. */
     private static final class Walk {
@@ -228,6 +242,20 @@ public final class Rt {
                 return null;
             });
         }
+    }
+    /** ofTest tells whether a framework for tests called what e is for: by reflection, which nothing recorded can make it do. */
+    private static boolean ofTest() {
+        return DEEP.walk(s -> {
+            boolean skip = true, reflects = false;
+            for (java.util.Iterator<StackWalker.StackFrame> it = s.iterator(); it.hasNext(); ) {
+                String c = it.next().getClassName();
+                if (c.startsWith("codetrace.jvm.")) continue;
+                if (skip) { skip = false; continue; }
+                if (c.startsWith("java.lang.reflect.") || c.startsWith("jdk.internal.") || c.startsWith("java.lang.invoke.")) { reflects = true; continue; }
+                return reflects && (c.startsWith("org.junit.") || c.startsWith("org.testng."));
+            }
+            return false;
+        });
     }
     private static boolean plumbing(String c) {
         return c.startsWith("java.lang.reflect.") || c.startsWith("jdk.internal.") || c.startsWith("java.lang.invoke.") || c.startsWith("kotlin.coroutines.") || c.startsWith("kotlinx.coroutines.internal.")
@@ -303,13 +331,14 @@ public final class Rt {
             if (!fn.ran) fn.ran = true;
             Walk w = top == null && !fn.lambda || top != null && top.quiet && cont == null ? null : new Walk(top, true);
             int tok = top == null ? c.tok : 0;
+            boolean doubt = tok != 0 && c.doubt;
             Frame by = tok != 0 ? c.creator : top;
             if (fn.lambda) {
                 Spawn p = spawns.get(cont);
-                if (p != null && p.tok != 0 && p.by != top && w.dispatched) { tok = p.tok; by = p.of; }
+                if (p != null && p.tok != 0 && p.by != top && w.dispatched) { tok = p.tok; by = p.of; doubt = p.doubt; }
             }
             Frame up = cont == null || tok != 0 ? null : awaiting(fn.lambda ? cont : null, fn.lambda ? field(cont, "completion") : cont);
-            if (up != null && up.parked && up.hang != 0 && up != top) { tok = up.hang; by = up; } // an event loop runs it inside of another call
+            if (up != null && up.parked && up.hang != 0 && up != top) { tok = up.hang; by = up; doubt = false; } // an event loop runs it inside of another call
             f.hush = fn.secret || by != null && by.hush || up != null && up.hush;
             f.root = by != null ? by.root : new Root();
             AtomicInteger kept = by != null ? f.root.of(id) : fn.tops;
@@ -332,14 +361,14 @@ public final class Rt {
             s.read = seq;
             values(b, "in", args, fn.hide, fn, f.most = most());
             f.in = b.toString();
-            if (tok > 0) { b.append(",\"tok\":").append(tok); f.task = true; }
+            if (tok > 0) { b.append(",\"tok\":").append(tok); if (doubt) b.append(",\"back\":true"); f.task = true; }
             else if (top != null) {
                 goesOn(top);
                 if (w.line == 0 && top.fn.inlined) w.line = top.fn.end; // the library's part, with what the lambda came to
                 f.site = w.line;
                 if (w.line > 0) { at(s, top, w.line); b.append(",\"cs\":["); text(b, top.fn.file + ":" + w.line); b.append(']'); }
                 if (w.via != null) { b.append(",\"via\":"); Dump.quote(b, w.via); }
-            }
+            } else if (up == null && cont == null && ofTest()) b.append(",\"own\":true");
             if (cont != null) {
                 f.key = cont;
                 f.tok = nextTok();

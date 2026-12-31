@@ -380,7 +380,7 @@ func instrument(r Request, hide *regexp.Regexp) (*goModule, error) {
 	if packages.PrintErrors(pkgs) > 0 {
 		return nil, fmt.Errorf("the module does not compile")
 	}
-	t := &Program{Files: map[string]string{}, Refs: map[string][][4]int{}}
+	t := &Program{Starts: true, Whole: true, Files: map[string]string{}, Refs: map[string][][4]int{}}
 	m := &goModule{Program: t, claims: map[string]string{}}
 	ov, root := map[string]string{}, ""
 	defs, recorded, names := map[types.Object]int{}, map[*ast.File]string{}, readsAgain(pkgs)

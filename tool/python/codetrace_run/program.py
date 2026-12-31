@@ -422,7 +422,7 @@ def command(job, framework):
 
 def write(job):
     count, recorded = said(job, "count"), said(job, "record")
-    p = {"format": 2, "objects": True, "module": os.path.basename(job.home or job.dir), "command": command(job, count.get("framework") or recorded.get("framework")),
+    p = {"format": 2, "starts": True, "objects": True, "module": os.path.basename(job.home or job.dir), "command": command(job, count.get("framework") or recorded.get("framework")),
          "files": {}, "fns": [], "segs": [], "loops": [], "refs": {}, "defs": [], "notes": []}
     files, hits, blocks, items = [], None, [], []
     if job.check and os.path.exists(os.path.join(job.work, "hits.json")):
