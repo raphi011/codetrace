@@ -936,6 +936,9 @@ func (t *Trace) print(i, pick int, full bool) {
 	for _, x := range t.uncalled(rest(0, 0, math.MaxInt), 0, math.MaxInt) {
 		fmt.Printf("         => %s\n", x)
 	}
+	if l := t.meanwhile(i); l != nil {
+		fmt.Printf("  ran meanwhile, and nothing tells what started it: %s\n", strings.Join(few(l), ", "))
+	}
 	if n.Panic > 0 {
 		fmt.Printf("  %s at line %d\n", t.Lang.Panicked, n.Panic)
 		if n.Threw != "" {
@@ -1167,6 +1170,9 @@ func (t *Trace) prove(e *Ev) error {
 		}
 		return nil
 	case "rounds":
+		if t.Check.Late && n.Open {
+			return fmt.Errorf("%s was still running when the time limit stopped the test, so how many rounds it would have had isn't known", where)
+		}
 		var had []int
 		for _, l := range t.Loops {
 			if l.Fn == n.Fn && l.Line == e.Line {
@@ -1195,7 +1201,15 @@ func (t *Trace) prove(e *Ev) error {
 		if slices.Contains(t.Unknown, e.Fn) {
 			return fmt.Errorf("some calls of %s were left out of the recording without a count, so how often it was called isn't known", e.Fn)
 		}
-		return want(strconv.Itoa(t.calls(e.Call, e.Fn)))
+		is := func(fn int) bool { return t.fname(t.Fns[fn]) == e.Fn }
+		c := t.tally(e.Call, is)
+		if err := t.settled(e.Call, c, e.Fn); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		if err := want(strconv.Itoa(c.n)); err != nil {
+			return fmt.Errorf("%w%s", err, t.listed(e.Call, c))
+		}
+		return nil
 	}
 	e.Check = ""
 	if e.Name == "" || e.Value == "" {

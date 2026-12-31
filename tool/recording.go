@@ -208,6 +208,7 @@ func (r Request) make(a adapter, l Language) (*recording, error) {
 	if x.test == "failed" {
 		x.why = cut(cmp.Or(rec.Message, alone.Message), 1000)
 	}
+	p.late = rec.Late
 	p.Format, p.Lang, p.Notes = format, l.Lang, append(notes, p.Notes...)
 	for f := range p.Files { // what a reader sees is what is there, whatever the adapter says
 		s, ok := texts[f]
@@ -266,7 +267,8 @@ type Program struct {
 	Notes   []string            `json:"notes,omitempty"`   // what else a reader should know, in sentences
 	Objects bool                `json:"objects,omitempty"` // values have the numbers of their objects
 
-	full int // so many objects had a number when a process gave no more, or 0
+	late bool // the time was over
+	full int  // so many objects had a number when a process gave no more, or 0
 }
 type Lang struct {
 	ID       string            `json:"id"`
@@ -317,6 +319,8 @@ type event struct {
 	To, Col, Last int      // of what left a statement early
 	Of, By, Count int      // of an o. By is -1 for the recorded call itself
 	Set           []string // for each of N the object and its field that the line set, as 12.status, or nothing
+	Back          bool     // of an e: an event loop called it back, and nobody knows who gave it that
+	Own           bool     // of an e: the test made this call, and no recorded one led to it
 	Lag           int      // events that others logged while the values were read
 }
 
@@ -669,6 +673,7 @@ func (p *Program) events(x *recording, dir string) error {
 func (p *Program) event(line []byte, known texts) (event, error) {
 	var x struct {
 		Q, G, ID, Tok, To, Col, Of, Last int
+		Own, Back                        bool
 		Lag                              int
 		Set                              []string
 		K, Via                           string
@@ -680,7 +685,7 @@ func (p *Program) event(line []byte, known texts) (event, error) {
 	if x.Lag < 0 || x.Lag >= max(x.Q, 1) {
 		return event{Q: x.Q, K: x.K}, fmt.Errorf("lag %d is no number of events before it", x.Lag)
 	}
-	e := event{Q: x.Q, G: x.G, ID: x.ID, Tok: x.Tok, K: x.K, Via: x.Via, To: x.To, Col: x.Col, Last: x.Last, Of: x.Of, By: -1, Count: x.Count, Set: x.Set, Lag: x.Lag}
+	e := event{Q: x.Q, G: x.G, ID: x.ID, Tok: x.Tok, K: x.K, Via: x.Via, To: x.To, Col: x.Col, Last: x.Last, Of: x.Of, By: -1, Count: x.Count, Set: x.Set, Own: x.Own, Back: x.Back, Lag: x.Lag}
 	if err != nil {
 		return e, err
 	}

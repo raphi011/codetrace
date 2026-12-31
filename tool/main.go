@@ -71,8 +71,11 @@ type Node struct {
 	Via     string   `json:"via,omitempty"`
 	Past    bool     `json:"past,omitempty"` // other code that isn't recorded is between its caller and it, such as a test's
 	Go      bool     `json:"go,omitempty"`
-	Bg      bool     `json:"bg,omitempty"`   // of a goroutine from before the focus, placed by time
-	Main    bool     `json:"main,omitempty"` // the focus
+	Bg      bool     `json:"bg,omitempty"`    // of a goroutine from before the focus, placed by time
+	Main    bool     `json:"main,omitempty"`  // the focus
+	Own     bool     `json:"own,omitempty"`   // nothing here made it: the adapter knows that the test did
+	Back    bool     `json:"back,omitempty"`  // a loop called it back: who gave it that isn't known
+	Outer   bool     `json:"outer,omitempty"` // nothing here made it: code of the project that isn't recorded did, on the same thread, such as a test
 	In      []string `json:"in"`
 	Out     []string `json:"out"`
 	Post    []string `json:"post"`
@@ -150,6 +153,7 @@ type Trace struct {
 	jumps  map[int][]int // the j of each call, also those that left nothing out
 	after  *Trace        // the run with the fix, while a finding is checked
 	family [][]int       // see kidsOf
+	found  *whereabouts  // see tally
 }
 
 // MadeWith are the options that decide what a recording leaves out.
@@ -173,6 +177,7 @@ type Check struct {
 	Notes      []string `json:"notes,omitempty"`     // what the adapter says of the recording
 	Enters     int      `json:"enters"`
 	Exits      int      `json:"exits"`
+	Late       bool     `json:"late,omitempty"` // codetrace stopped it at the time limit
 }
 
 // Cause is what some mismatches that follow each other have in common, as far as the recording tells.

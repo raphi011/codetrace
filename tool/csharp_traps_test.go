@@ -157,7 +157,7 @@ TrapsTest.Awaiting()
 			t.Errorf("%d calls of %s", len(at), name)
 		}
 	}
-	if n := tr.calls(0, "Traps.Traps.Tick"); n != 3000 {
+	if n := tr.tally(0, func(fn int) bool { return tr.fname(tr.Fns[fn]) == "Traps.Traps.Tick" }).n; n != 3000 {
 		t.Errorf("%d calls of Tick", n)
 	}
 	for _, n := range tr.Nodes {

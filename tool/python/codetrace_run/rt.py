@@ -58,8 +58,8 @@ noted = False  # the log has that objects have no number any more
 class Call:
     """root is the q of the recorded call that it is counted in, if it isn't recorded itself. began are the segments that started, and last is where the last one did.
     line is where it was called, and threw what left a call that this one made without a library in between, and that line, until something tells what became of it.
-    shut is where a generator was closed that has something to do then, until it does. ending is whether it is in a __del__."""
-    __slots__ = ("fn", "fid", "q", "quiet", "pending", "closing", "tok", "root", "task", "caught", "before", "test", "began", "last", "line", "threw", "shut", "ending")
+    shut is where a generator was closed that has something to do then, until it does. ending is whether it is in a __del__, loop whether an event loop runs on its thread."""
+    __slots__ = ("fn", "fid", "q", "quiet", "pending", "closing", "tok", "root", "task", "caught", "before", "test", "began", "last", "line", "threw", "shut", "ending", "loop")
 
 
 class Test:
@@ -372,6 +372,11 @@ def pop(t):
     return c
 
 
+def looping():
+    a = sys.modules.get("asyncio.events")
+    return a is not None and a._get_running_loop() is not None
+
+
 def task_of():
     a = sys.modules.get("asyncio.events")
     if a is None:
@@ -463,6 +468,8 @@ def start(t, fn, frame, off):
     c = Call()
     c.fn, c.fid, c.pending, c.closing, c.tok, c.root, c.caught, c.task = fn, id(frame), False, False, 0, 0, False, task_of()
     c.before, c.test, c.began, c.last, c.line, c.threw, c.shut = (q + 1, t.g), None, set(), 0, 0, None, None
+    c.loop = bool(c.task) or looping()
+    back = c.loop and not c.task and (up is None or not up.loop)  # the event loop called it, and nothing tells who gave it that
     c.ending = up is not None and up.ending or frame.f_code.co_name == "__del__"
     old = parked.pop(c.fid, None)
     if old is not None:  # a generator that was thrown away
@@ -501,7 +508,7 @@ def start(t, fn, frame, off):
         finally:
             t.ending = False
         with lock:
-            more = has + (f',"tok":{tok}' if tok else "") + words("cs", cs) + (f',"via":{enc(via)}' if via else "")
+            more = has + (f',"tok":{tok}' if tok else "") + words("cs", cs) + (f',"via":{enc(via)}' if via else "") + (',"back":true' if back and not tok else "")
             c.q = emit(t, "e", fn, more, read)
             c.before = c.q + 1, t.g
             if up is not None:

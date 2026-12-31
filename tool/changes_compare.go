@@ -594,6 +594,12 @@ func (c *comparison) of(key string) *seenFn {
 	return f
 }
 
+func (f *seenFn) lose(why string) {
+	if !slices.Contains(f.lost, why) {
+		f.lost = append(f.lost, why)
+	}
+}
+
 func isValue(kind string) bool {
 	return kind == "argument" || kind == "result" || kind == "after" || kind == "error"
 }
@@ -683,10 +689,7 @@ func (c *comparison) add(test int, as, bs []*Trace, keyA, keyB func(*Trace, int)
 	c.count(test, a, 0, keyA, m.to)
 	c.count(test, b, 1, keyB, m.from)
 	for k, l := range m.lost {
-		f := c.of(k)
-		if s := fmt.Sprintf("%s before and %s after can't be matched: %s", count(l.a, "call", "calls"), count(l.b, "call", "calls"), l.why); !slices.Contains(f.lost, s) {
-			f.lost = append(f.lost, s)
-		}
+		c.of(k).lose(fmt.Sprintf("%s before and %s after can't be matched: %s", count(l.a, "call", "calls"), count(l.b, "call", "calls"), l.why))
 	}
 	compared := map[string]int{}
 	for i, j := range m.to {
@@ -715,17 +718,17 @@ func (c *comparison) add(test int, as, bs []*Trace, keyA, keyB func(*Trace, int)
 		} else {
 			f.pathless++
 		}
-		c.made(m, x, y, keyA, keyB, add)
+		c.made(x, y, keyA, keyB, add, func(_, s string) { f.lose(s) })
 		for _, d := range follows(ds, sameLines(key)) {
 			f.add(d)
 		}
 	}
 	// What the test itself calls.
 	x, y := &inRuns{as, slices.Repeat([]int{-1}, len(as))}, &inRuns{bs, slices.Repeat([]int{-1}, len(bs))}
-	c.made(m, x, y, keyA, keyB, func(d Diff) {
+	c.made(x, y, keyA, keyB, func(d Diff) {
 		d.Test, d.Call = test, [2]int{-1, -1}
 		c.roots[test] = append(c.roots[test], d)
-	})
+	}, func(key, s string) { c.of(key).lose(s) })
 	return m.to
 }
 
@@ -804,6 +807,18 @@ func (c *comparison) count(test int, t *Trace, side int, key func(*Trace, int) s
 type inRuns struct {
 	ts []*Trace
 	at []int
+}
+
+// astray names what has calls of a function that nothing tells the start of, though this call can have, in any of the runs.
+func (s *inRuns) astray(of string, key func(*Trace, int) string) string {
+	for k, t := range s.ts {
+		if c := t.tally(s.at[k], func(fn int) bool { return key(t, fn) == of }); c.in != nil {
+			return t.refs(c.in)
+		} else if s.at[k] >= 0 && c.outside > 0 {
+			return "calls that were only counted"
+		}
+	}
+	return ""
 }
 
 func (s *inRuns) fn() Fn { return s.ts[0].Fns[s.ts[0].Nodes[s.at[0]].Fn] }
@@ -1135,8 +1150,8 @@ func paths(x, y *inRuns, lines map[int]int, add func(Diff)) {
 	}
 }
 
-// made compares which functions a call called, how often, and in which order.
-func (c *comparison) made(m *meeting, x, y *inRuns, keyA, keyB func(*Trace, int) string, add func(Diff)) {
+// made compares which functions a call called, how often, and in which order. lose gets the functions whose calls can't be compared, and why.
+func (c *comparison) made(x, y *inRuns, keyA, keyB func(*Trace, int) string, add func(Diff), lose func(key, why string)) {
 	names := map[string]string{}
 	var from [2]map[string][]int // the lines with the calls. 0 is one that isn't known, or in another function
 	of := func(side int, s *inRuns, k int, key func(*Trace, int) string) (n map[string]int, order []string) {
@@ -1211,6 +1226,15 @@ func (c *comparison) made(m *meeting, x, y *inRuns, keyA, keyB func(*Trace, int)
 			return "called " + calledTimes(n)
 		}
 		same = same && oneSided(k)
+		// A call that nothing tells the start of can be one that seems to be missing, or not be the test's.
+		side, r, key := 0, x, keyA
+		if (b < a) != (x.at[0] < 0) {
+			side, r, key = 1, y, keyB
+		}
+		if in := r.astray(k, key); in != "" && a != b {
+			lose(k, fmt.Sprintf("in the %s, nothing tells what started %s, so how often %s was called from one place or another can't be compared", sideNames[side], in, names[k]))
+			continue
+		}
 		d := Diff{State: varies, Kind: "calls", What: names[k], A: say(a), B: say(b)}
 		if okA && okB {
 			if d.State = unlike; oneSided(k) {

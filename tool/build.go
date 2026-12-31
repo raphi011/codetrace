@@ -58,7 +58,7 @@ func build(p *Program, es []event, hide *regexp.Regexp) (*Trace, error) {
 	for _, q := range b.held { // its s or g came later on the same thread, or never could
 		return nil, b.unbalanced(q[0], "tok %d is used before it was given out", q[0].Tok)
 	}
-	b.Check.Notes = p.Notes
+	b.Check.Notes, b.Check.Late = p.Notes, p.late
 	if err := b.counted(); err != nil {
 		return nil, err
 	}
@@ -226,7 +226,10 @@ func (b *builder) take(e event) error {
 		} else if top >= 0 {
 			n.Line = site(e.CS, b.Fns[b.Nodes[top].Fn])
 			n.Past = e.Via == "" && len(e.CS) > 0 && site(e.CS[:1], b.Fns[b.Nodes[top].Fn]) == 0
+		} else {
+			n.Own, n.Outer = e.Own, len(e.CS) > 0
 		}
+		n.Back = e.Back && !n.Go
 		b.open[e.G] = append(s, len(b.Nodes))
 		b.Nodes = append(b.Nodes, n)
 		b.saw(len(b.Nodes)-1, e, "in", fn.Params, n.In)
@@ -357,26 +360,6 @@ func (b *builder) counted() error {
 		}
 	}
 	return nil
-}
-
-// calls is how often a function was called in call i and in all that it called.
-func (t *Trace) calls(i int, name string) (n int) {
-	in := map[int]bool{i: true} // a parent comes before its calls
-	for j := i; j < len(t.Nodes); j++ {
-		if !in[j] && !in[t.Nodes[j].Up] {
-			continue
-		}
-		in[j] = true
-		if j != i && t.name(j) == name {
-			n++
-		}
-		for _, r := range t.Nodes[j].Rest {
-			if t.fname(t.Fns[r.Fn]) == name {
-				n += r.N
-			}
-		}
-	}
-	return n
 }
 
 // end closes what never ended. Where it got to is known if a call that it made didn't end either.

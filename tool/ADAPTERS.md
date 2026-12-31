@@ -80,7 +80,7 @@ One file for each process that recorded, with one object per line. The files are
 
 | k | Meaning | Fields |
 |---|---|---|
-| e | enter | id fn, in values, cs call sites ("file:line", innermost first), via library function in between as shown, tok if started by a `g` |
+| e | enter | id fn, in values, cs call sites ("file:line", innermost first), via library function in between as shown, tok if started by a `g`, own or back, see From outside |
 | x | return | id fn, out, in (parameters afterwards). cs only if it was cut short: the line it left, such as by a recover. last |
 | p | left by panic or exception | id fn, in, cs (first is the line it left), out what was thrown, at most one, as `error("message")`, last |
 | b | segment starts | id seg. Not for a function's first one |
@@ -106,6 +106,8 @@ Without `j` the core can't know, and shows the lines after the call as run. A to
 An expression can span lines, and what throws in it can be reported at its first one though the arguments below ran. Then `cs` has the line to show, and `last` the last line that ran, which `col` is about. Leave `last` out if they are the same. For `j`, give the last line that ran as `id`.
 
 **Which call.** `b`, `e`, `v`, `j` and `g` belong to the call at the top of their thread. If they are of one further down, `of` is the `q` of its `e`, which has to be open on that thread. A loop over a function needs this: in `for v := range walk` the body runs while `walk` is open, and is the caller's. With recursion the name of a function doesn't tell which call is meant, so keep the number of each.
+
+**From outside.** A call without a recorded one around it and without a tok can still be the work of one: a library ran it on a thread of its own, or an event loop called it back. The core then says that nobody knows how often a function was called inside the ones that can have started it. It takes a call as not started by an earlier one if that had ended with all that it called, both are on the same `g`, and no library called it by itself. So give `cs` where code of the project that isn't recorded, such as a test, called it on this thread, also through a library, and `via` without `cs` where a library's thread did. `"back": true` is for what an event loop called back, also below the call that runs the loop: nobody knows who gave it that. `"own": true` says that the test made the call, or started its thread, and that no recorded call had a part in it. Give it only if you know: with a wrong one, a count that lacks calls passes as a fact.
 
 **What isn't known.** `j` with `to` -1 says it of what follows in the segments that the line is in. A call that never ended, as the process exited or was stopped, ran up to the line of the open call that it made. If there is none, the core only knows the last line that something was recorded of, and calls what comes after it unknown: neither shown as run nor taken as evidence.
 
