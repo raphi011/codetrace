@@ -34,7 +34,7 @@
     <header class="flex items-start gap-4">
       <div class="min-w-0 flex-1">
         <h1 class="text-[28px] leading-tight font-semibold tracking-[-0.015em] text-balance">{desk.R.title}</h1>
-        <p class="mt-2 text-[15px] leading-relaxed text-mut">{ran ? `${ran} ${ran === 1 ? 'finding was' : 'findings were'} proven by running the code and recording it.` : foreign ? '' : 'No finding is proven.'}{rest.length ? ` ${rest.length} more ${rest.length === 1 ? 'is' : 'are'} not proven.` : ''}</p>
+        <p class="mt-2 text-[15px] leading-relaxed text-mut">{ran ? `${ran} ${ran === 1 ? 'finding was' : 'findings were'} proven by running the code and recording it.` : foreign ? '' : rest.length ? 'No finding is proven yet.' : 'This review has no findings yet.'}{rest.length && good.length ? ` ${rest.length} more ${rest.length === 1 ? 'is' : 'are'} not proven.` : ''}</p>
         <p class="mt-1 font-mono text-xs text-mut wrap-anywhere">{desk.R.root}{commits.length ? ' at ' + commits.join(', ') : ''}</p>
       </div>
       <ShelfButton /><ChatButton /><Themes />{#if chat.on && chat.open}<Enlarge class="size-8!" />{/if}
@@ -45,7 +45,19 @@
         The machine that wrote this page didn't run {foreign === 1 ? 'it' : 'them'}, so what follows is only what the file says, and it can be made up. <code class="font-mono text-[13px]">codetrace review verify</code> checks it. That runs the tests in the file, so read them first.</span></p>
     {/if}
 
-    <ol bind:this={list} class="mt-8 border-t">
+    {#if !good.length}
+      <section aria-labelledby="next" class="mt-8 rounded-lg border bg-surface px-5 py-4 text-[15px] leading-relaxed">
+        <h2 id="next" class="font-semibold">What to do next</h2>
+        <ol class="mt-2 list-decimal space-y-1.5 pl-5">
+          <li>Run a test that shows a problem: <code class="font-mono text-[13px] wrap-anywhere">codetrace review run ID -run TestName -add DIR</code></li>
+          <li>Say what the run shows, in a file: <code class="font-mono text-[13px] wrap-anywhere">codetrace review add FILE</code></li>
+          <li>Open this page again: <code class="font-mono text-[13px] wrap-anywhere">codetrace review view</code></li>
+        </ol>
+        <p class="mt-3 text-mut">If the review isn't in <code class="font-mono text-[13px]">review.json</code>, name its file with <code class="font-mono text-[13px]">-t</code>. How to write a finding: <code class="font-mono text-[13px]">codetrace guide review</code></p>
+      </section>
+    {/if}
+
+    <ol bind:this={list} class={good.length ? 'mt-8 border-t' : ''}>
       {#each good as f (f.id)}
         {const p = $derived(f.proof)}
         <li class="flex items-center gap-1 border-b">

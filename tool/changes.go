@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -187,8 +188,9 @@ type Word struct {
 // workshop is where both sides are run.
 type workshop struct {
 	*Changes
-	home     string // of all this, in the cache
-	copy     string // where a side stands. It is the same for both, so that paths in builds are, too
+	home     string      // of all this, in the cache
+	held     os.FileInfo // it, see still
+	copy     string      // where a side stands. It is the same for both, so that paths in builds are, too
 	temp     string
 	sides    [2]*oneEnd
 	a        adapter
@@ -199,8 +201,10 @@ type workshop struct {
 	measured bool
 	users    map[int]bool      // pairs of functions that name something that changed outside of functions
 	data     map[string]string // changed files of the module that aren't source, and what became of them
+	builds   []string          // changed files that decide what is built
+	rebuilt  map[string]bool   // groups whose tests can differ for that
 	pick     *picking
-	made     map[string]any // see again
+	made     map[string]any // see readied
 	say      func(string, ...any)
 }
 
@@ -315,23 +319,60 @@ func (w *workshop) open() (unlock func(), err error) {
 	if w.home, err = changesHome(w.Root); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(w.home, 0o700); err != nil {
+	dir := filepath.Dir(w.home)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return nil, err
+	}
+	for range 100 { // clean can take it away while this one waits
+		for _, d := range []string{dir, w.home} {
+			if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return nil, err
+			}
+			if !realFolder(d) {
+				return nil, fmt.Errorf("%s has to be a folder, and not a link to one, as codetrace changes keeps there what it measured", d)
+			}
+		}
+		if unlock, err = lock(filepath.Join(w.home, "copy")); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !marked(w.home) {
+		if l, err := os.ReadDir(w.home); err != nil || slices.ContainsFunc(l, func(e fs.DirEntry) bool { return e.Name() != "copy.lock" }) {
+			unlock()
+			return nil, fmt.Errorf("%s isn't a folder of codetrace changes, as it has no file %s with what that writes. Move it away, or name a file in another folder with CODETRACE_CACHE", w.home, changesMarker)
+		}
+		if err := os.WriteFile(filepath.Join(w.home, changesMarker), []byte(changesMarks), 0o600); err != nil {
+			unlock()
+			return nil, err
+		}
+	}
+	if w.held, err = os.Lstat(w.home); err != nil {
+		unlock()
 		return nil, err
 	}
 	if w.home, err = filepath.EvalSymlinks(w.home); err != nil {
-		return nil, err
-	}
-	if unlock, err = lock(filepath.Join(w.home, "copy")); err != nil {
+		unlock()
 		return nil, err
 	}
 	w.copy, w.temp = filepath.Join(w.home, "copy"), filepath.Join(w.home, "tmp")
 	now := time.Now()
 	os.Chtimes(w.home, now, now)
-	forget(filepath.Dir(w.home), w.home)
+	forget(dir)
 	left.Lock()
 	left.dirs = append(left.dirs, w.copy, w.temp)
 	left.Unlock()
 	return unlock, nil
+}
+
+// still makes sure that nobody took the folder away while this runs. What a test does without its files says nothing about the code.
+func (w *workshop) still() error {
+	if i, err := os.Lstat(w.home); err != nil || !os.SameFile(i, w.held) || !marked(w.home) {
+		return fmt.Errorf("%s was removed while codetrace changes was at work there, so what it saw can't be trusted. Run it again", w.home)
+	}
+	return nil
 }
 
 // read reads the code of both sides, and what is known of it from the time before.
@@ -360,6 +401,11 @@ func (w *workshop) read() error {
 		if ix.Groups == nil {
 			ix.Groups = map[string]*TestGroup{}
 		}
+		for k := range ix.Tests { // one that was stopped can come to its end if it may take another time
+			if t := &ix.Tests[k]; !t.Told && (t.Said == "" || strings.Contains(t.Said, ", the time limit")) && !strings.Contains(t.Said, "stopped after "+brisk(w.Options.Timeout)+", ") {
+				t.With = ""
+			}
+		}
 		ix.Options.Skip, ix.Options.Short = w.Options.Skip, w.Options.Short
 		e.ix = ix
 		at := filepath.ToSlash(e.s.rel) + "/"
@@ -387,7 +433,17 @@ func (w *workshop) index() error {
 			groups[g] = !ok || x.All != y.All
 		}
 	}
-	w.data = w.changedData()
+	w.data, w.builds = w.changedData(), w.changedBuilds()
+	if w.builds != nil { // they decide on versions and the like, which are in Shared
+		w.rebuilt = map[string]bool{}
+		for i := range w.sides {
+			for g, x := range w.sides[i].ix.survey.Groups {
+				if y, ok := w.sides[1-i].ix.survey.Groups[g]; !ok || x.Shared != y.Shared {
+					groups[g], w.rebuilt[g] = true, true
+				}
+			}
+		}
+	}
 	for f := range w.data {
 		w.near(f, groups)
 	}
@@ -413,7 +469,10 @@ func (w *workshop) index() error {
 			}
 		}})
 		if home, no := indexHome(ix.Dir); no == nil {
-			os.RemoveAll(home)
+			removeIndex(home)
+		}
+		if no := w.still(); no != nil {
+			return no
 		}
 		if err != nil {
 			return fmt.Errorf("the %s: %w", sideNames[i], err)
@@ -440,8 +499,8 @@ func (w *workshop) index() error {
 			w.Notes = append(w.Notes, fmt.Sprintf("Tests of the %s write to files of the code (%s), so what others reached after them may not be what the code itself makes them reach.", sideNames[i], listed(x)))
 		}
 		for _, g := range slices.Sorted(maps.Keys(ix.Groups)) {
-			if x := ix.Groups[g]; x.Why != "" {
-				w.Warn = append(w.Warn, fmt.Sprintf("In the %s, the tests of %s can't run%s", sideNames[i], g, w.hush(": "+cut(oneLine(x.Why), 400))))
+			if x := ix.Groups[g]; ix.broken(g) != "" {
+				w.Warn = append(w.Warn, fmt.Sprintf("In the %s, the tests of %s can't run%s", sideNames[i], g, w.hush(": "+cut(inOneLine(x.Why), 400))))
 			}
 		}
 		for _, s := range ix.notes() {
@@ -856,6 +915,35 @@ func (w *workshop) names() []string {
 	return slices.Sorted(maps.Keys(all))
 }
 
+// buildsOf are the files that decide what the tests of a language are built from, or run with.
+var buildsOf = map[string]*regexp.Regexp{
+	"go":     regexp.MustCompile(`^(go\.(mod|sum|work|work\.sum)|vendor/modules\.txt)$`),
+	"python": regexp.MustCompile(`^(pyproject\.toml|setup\.(py|cfg)|tox\.(ini|toml)|\.?pytest\.(ini|toml)|\.python-version|Pipfile(\.lock)?|(poetry|uv|pdm)\.lock|requirements[^/]*\.txt)$`),
+}
+
+// changedBuilds gives the changed files that decide what is built in this module.
+func (w *workshop) changedBuilds() (out []string) {
+	is, top := buildsOf[w.lang.ID], filepath.ToSlash(w.sides[1].s.rel)
+	if is == nil {
+		return nil
+	}
+	for _, name := range w.names() {
+		in, ok := w.sides[1].s.inModule(name)
+		if !ok { // only what is above it counts for it
+			in = path.Base(name)
+			if d := path.Dir(name); d != "." && !strings.HasPrefix(top+"/", d+"/") {
+				continue
+			}
+		}
+		if is.MatchString(in) && w.became(name) != "" {
+			if out = append(out, in); !ok {
+				out[len(out)-1] = name
+			}
+		}
+	}
+	return
+}
+
 // changedData are the changed files of the module that aren't source, each with what became of it, if that isn't its text.
 func (w *workshop) changedData() map[string]string {
 	out := map[string]string{}
@@ -919,7 +1007,7 @@ func (w *workshop) keep(ix *Index, file string) error {
 		defer func() { ix.Tests, ix.Groups = tests, groups }()
 		ix.Tests, ix.Groups = slices.Clone(tests), map[string]*TestGroup{}
 		for i := range ix.Tests {
-			ix.Tests[i].Why = ""
+			ix.Tests[i].Why, ix.Tests[i].Said = "", ""
 		}
 		for k, g := range groups {
 			x := *g
@@ -931,33 +1019,81 @@ func (w *workshop) keep(ix *Index, file string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(file+".tmp", b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(file+".tmp", file)
+	return replaceFile(file, string(b)) // which follows no link that somebody put there
 }
 
 const keptDays = 30
 
-// forget removes what was measured for other projects that nobody looked at for long.
-func forget(dir, but string) {
-	es, _ := os.ReadDir(dir)
-	for _, e := range es {
-		p := filepath.Join(dir, e.Name())
+// forget removes what was measured for projects that nobody looked at for long.
+func forget(dir string) {
+	kept, _ := changesKept(dir)
+	for _, p := range kept {
 		old := func() bool {
-			i, err := os.Stat(p)
-			return err == nil && time.Since(i.ModTime()) > keptDays*24*time.Hour // open sets it, so no two wait for each other here
+			i, err := os.Lstat(p)
+			return err == nil && time.Since(i.ModTime()) > keptDays*24*time.Hour
 		}
-		if !e.IsDir() || p == but || !old() {
-			continue
-		}
-		if unlock, err := lock(filepath.Join(p, "copy")); err == nil {
-			if old() {
-				wipe(p)
-			}
-			unlock()
+		if old() {
+			unkeep(p, old)
 		}
 	}
+}
+
+var errInUse = errors.New("another codetrace uses it now")
+
+const changesMarker = ".codetrace-changes"
+
+// changesMarks is what the marker holds. A folder is only removed with it.
+const changesMarks = "codetrace changes made this folder, with all that is in it, and removes it again: codetrace changes clean\n"
+
+var changesName = regexp.MustCompile(`-[0-9a-f]{12}$`)
+
+func realFolder(p string) bool {
+	i, err := os.Lstat(p)
+	return err == nil && i.IsDir()
+}
+
+// marked tells whether a folder is one of ours. Nothing here follows a link.
+func marked(p string) bool {
+	return hasMarker(p, changesMarker, changesMarks)
+}
+
+// changesKept are the folders of ours in dir, and the names of all else there.
+func changesKept(dir string) (ours, others []string) {
+	if !realFolder(dir) {
+		return nil, nil
+	}
+	es, _ := os.ReadDir(dir)
+	for _, e := range es {
+		if p := filepath.Join(dir, e.Name()); changesName.MatchString(e.Name()) && marked(p) {
+			ours = append(ours, p)
+		} else {
+			others = append(others, p)
+		}
+	}
+	return
+}
+
+// unkeep removes one of these folders if nobody uses it, and if it still is as it has to be.
+func unkeep(p string, still func() bool) error {
+	unlock, err := tryLock(filepath.Join(p, "copy"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !marked(p) || !still() {
+		return nil
+	}
+	// The marker goes last, so that the next time gets rid of what is left if this one is stopped.
+	es, err := os.ReadDir(p)
+	for _, e := range es {
+		if n := e.Name(); n != changesMarker && n != "copy.lock" {
+			err = errors.Join(err, wipe(filepath.Join(p, n)))
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return wipe(p)
 }
 
 // changesHome is the folder in the user's cache for what is measured of a project, or of all without one.
@@ -970,7 +1106,7 @@ func changesHome(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p = filepath.Join(filepath.Dir(p), "changes")
+	p = filepath.Join(filepath.Dir(p), "codetrace-changes")
 	if root != "" {
 		p = filepath.Join(p, fileName(filepath.Base(root))+"-"+sumOf([]byte(root))[:12])
 	}

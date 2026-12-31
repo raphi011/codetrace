@@ -149,7 +149,7 @@ class Watched(job.Job):
 
     def __init__(self, path):
         super().__init__(path)
-        self.reads, self.starts = set(), set()
+        self.reads, self.starts = set(), {}
         self.skip = lambda code: not code.co_flags & FUNCTION and "<locals>" not in code.co_qualname
 
     def watch(self):
@@ -175,19 +175,45 @@ class Watched(job.Job):
 
     def started(self, event, args):
         """What it starts can run code of the project, and nobody counts there."""
-        name = args[0] if args else ""
-        if event == "subprocess.Popen" and name is None:
-            name = args[1] if isinstance(args[1], (str, bytes)) else next(iter(args[1]), "")
+        name, at, env = args[0] if args else "", None, None
+        if event == "subprocess.Popen":
+            at, env = args[2], args[3]
+            if name is None:
+                name = args[1] if isinstance(args[1], (str, bytes)) else next(iter(args[1]), "")
+        if event in ("os.posix_spawn", "os.exec"):
+            env = args[2]
         if event == "os.spawn":
-            name = args[1]
+            name, env = args[1], args[3]
         if event == "os.system":
             name = "a shell"
         if event in ("os.fork", "os.forkpty"):
             name = "a copy of itself"
-        name = os.fsdecode(name) if isinstance(name, (str, bytes, os.PathLike)) else "a program"
-        if os.path.realpath(name) == os.path.realpath(sys.executable):
-            name = "python"
-        self.starts.add(os.path.basename(name) or name)
+        path = ""  # where it is now, as it can be gone at the end
+        if event in ("os.system", "os.fork", "os.forkpty"):
+            pass
+        elif isinstance(name, (str, bytes, os.PathLike)):
+            name = os.fsdecode(name)
+            path = self.place(name, os.fsdecode(at) if isinstance(at, (str, bytes, os.PathLike)) else "", env)
+            if os.path.realpath(path) == os.path.realpath(sys.executable):
+                name, path = "python", ""
+        else:
+            name = "a program"
+        self.starts[name, path] = {"name": os.path.basename(name) or name, "path": path}
+
+    def place(self, name, at, env):
+        """The whole path of a program, or nothing if it isn't found."""
+        if os.path.dirname(name):
+            path = os.path.abspath(os.path.join(at, name))
+            return path if os.path.exists(path) else ""
+        try:
+            dirs = os.get_exec_path(env)
+        except (ValueError, TypeError, AttributeError):
+            return ""
+        for d in dirs:
+            path = os.path.abspath(os.path.join(at, os.fsdecode(d), name))
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        return ""
 
     def audit(self, event, args):
         if event in ("subprocess.Popen", "os.posix_spawn", "os.exec", "os.spawn", "os.system", "os.fork", "os.forkpty"):
@@ -218,8 +244,8 @@ class Watched(job.Job):
                 if rel:
                     self.reads.add("s " + rel)
         if any("multiprocessing.popen_" + x in sys.modules for x in ("spawn_posix", "spawn_win32", "forkserver", "fork")):
-            self.starts.add("a copy of itself")  # Python says nothing of some of them
-        self.write("starts.json", sorted(self.starts))
+            self.starts["a copy of itself", ""] = {"name": "a copy of itself", "path": ""}  # Python says nothing of some of them
+        self.write("starts.json", [self.starts[k] for k in sorted(self.starts)])
         self.write("reads.json", sorted(self.reads))
 
     def end(self):

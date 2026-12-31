@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,31 @@ import (
 	"testing"
 	"time"
 )
+
+// A build goes on when codetrace is killed, and then has what it builds into for itself until it ends.
+func TestLockGoesOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x")
+	held, _, err := lockFor(path)
+	must(err)
+	if held == nil {
+		t.Skip("no program can be given a lock here")
+	}
+	c := exec.Command("sleep", "60")
+	c.ExtraFiles = []*os.File{held}
+	must(c.Start())
+	defer c.Process.Kill()
+	held.Close() // all that is left of it when codetrace is killed
+	if _, err := tryLock(path); !errors.Is(err, errInUse) {
+		t.Errorf("what still runs has lost it: %v", err)
+	}
+	c.Process.Kill()
+	c.Wait()
+	unlock, err := tryLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+}
 
 // Two recordings of one project at a time, and one after a recording that was killed while it built.
 func TestCSharpTogether(t *testing.T) {

@@ -13,6 +13,8 @@
 - `WARNING`: something can make all of it wrong, such as a doubtful base. Tell the user first.
 - `so`, below lines that ran or didn't: that has to follow from it, as the calls were only made in these lines. Nothing else in the list is known to have the same cause, also if it has the same values.
 - `the type of`: the value is of another type now, even if its fields are the same.
+- `the recording doesn't tell the whole type` and `only the text of errors is compared`: `int` can have become `int64` there, or an error another one with the same text. Look at the diff for that.
+- `any test can differ for that`: a changed `go.mod` or the like. Name what wasn't recorded, or take more tests with `-n`.
 - `varies between runs of the same code`: chance, such as a time or a random ID. It says nothing about the change.
 - `inside it`: it calls a function that is new, or no longer one that is gone. That is how it's made, not what it does.
 - `No difference was seen`: in these calls. Never call it "no difference" or "safe". Say which tests, and which changed lines they didn't run.
@@ -20,7 +22,7 @@
 - `can't be matched`, `not matched` and `unknown`: say so, don't guess.
 - `NOT CHANGED, BUT DIFFERENT`: what the change does to code that it doesn't touch.
 
-`-run '^TestName$' -pkg ./api` takes a test that shows more than the chosen ones. `-redact` hides values, and what is hidden isn't compared. What was redacted before stays so: never give `-redact ''` without asking the user. Where there is no single base, it refuses: ask the user which commit is meant, and give it with `-base`.
+`-run '^TestName$' -pkg ./api` takes a test that shows more than the chosen ones. `-redact` hides values, and what is hidden isn't compared. What was redacted before stays so: never give `-redact ''` without asking the user. Where there is no single base, it refuses: show the user what it says of each commit, ask which one is meant, and give it with `-base`.
 
 ## Words
 ```json

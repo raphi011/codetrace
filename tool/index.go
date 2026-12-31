@@ -20,7 +20,7 @@ import (
 // INDEX.md describes the file and what can be asked. Three things are never mixed: what the coverage of a test
 // says, what a recording saw, and what nobody knows.
 
-const indexVersion = 2
+const indexVersion = 3
 
 // Index is what openIndex gives. Functions, tests and recordings are known by their place in it, which holds until the next openIndex.
 type Index struct {
@@ -50,6 +50,10 @@ type Index struct {
 	survey *survey
 	values map[string]string  // of inputs, as they are now
 	code   map[string][][]int // by file: where each line has code
+
+	look  sync.Once   // for stray, which are
+	stray []Recording // recordings in the folder of the index that it doesn't have
+	told  []string    // what takeIn said
 
 	of, top string // where Dir is a copy of, and the top of that copy, as it has no .git
 }
@@ -108,10 +112,12 @@ type TestGroup struct {
 	Sum     string `json:"sum,omitempty"`    // of what it depends on, when it was measured
 	Listing string `json:"listing,omitempty"`
 	Inputs  int    `json:"inputs"`
-	Why     string `json:"why,omitempty"` // why its tests couldn't run
+	Why     string `json:"why,omitempty"`   // why its tests couldn't run
+	Broke   string `json:"broke,omitempty"` // the code that this was of, see codeOf
+	Built   string `json:"built,omitempty"` // the code that is known to build
 
-	Starts []string `json:"starts,omitempty"` // programs that it starts, whatever test runs, see IndexTest
-	Blind  bool     `json:"blind,omitempty"`  // it isn't known what it reads before its tests
+	Starts []Start `json:"programs,omitempty"` // that it starts, whatever test runs
+	Blind  bool    `json:"blind,omitempty"`    // it isn't known what it reads before its tests
 }
 type IndexTest struct {
 	ID     string `json:"id"`
@@ -120,9 +126,11 @@ type IndexTest struct {
 	File   string `json:"file"`
 	Line   int    `json:"line"`
 	Group  string `json:"group"`
-	Result string `json:"result,omitempty"` // passed, failed or skipped, or empty if it never ran or didn't tell
+	Result string `json:"-"`                // passed, failed or skipped, of the code as it is now. Empty if nobody knows: it never ran, didn't tell, or something changed since
 	Told   bool   `json:"told"`             // it left a coverage. Without, nothing is known of what it reaches
-	Why    string `json:"why,omitempty"`    // why it failed or was skipped, or why nothing is known
+	Why    string `json:"-"`                // why it failed or was skipped, or why nothing is known. Of the code as it is now, too
+	Last   string `json:"result,omitempty"` // Result of the last time that it ran, whatever the code was then
+	Said   string `json:"why,omitempty"`    // Why, of that time
 	Date   string `json:"date,omitempty"`
 	Took   int    `json:"took,omitempty"` // milliseconds
 	Ran    []part `json:"ran,omitempty"`
@@ -135,7 +143,8 @@ type IndexTest struct {
 	Twins  bool   `json:"twins,omitempty"` // two functions with this name, which only run together
 	State  string `json:"-"`               // fresh, stale or new
 
-	Starts []string `json:"starts,omitempty"` // programs that it started and that can run code of the project, which nobody sees. itself is a copy of the test program
+	Starts []Start `json:"programs,omitempty"` // that it started and that can run code of the project, which nobody sees
+	Blind  bool    `json:"blind,omitempty"`    // it ran where nobody sees what it starts, nor all that it reads. See plainly
 
 	own string // its own code, if that isn't in Fns
 }
@@ -154,6 +163,7 @@ type Hit struct {
 	Fns       int  // how many functions the test reaches
 	Old       bool // that was before the code or the test changed
 	Gone      bool // with Old: by now it is known that the test doesn't reach it any more. Only a recording has it
+	Undated   bool // with Old: only a recording has it, and nobody knows whether something changed since
 	Recording int  // one that has a call of the function by this test, or -1
 	Call      int  // the first such call in it
 }
@@ -161,6 +171,7 @@ type Hit struct {
 // Reach is what is known of a function or a line.
 type Reach struct {
 	State string // one of those below
+	Apart bool   // it is only unknown because nobody sees what the programs do that tests start: no test reaches it in its own process
 	Why   string // what is missing for unknown, or what else to know
 	Hits  []Hit  // the tests, best first: see better. Those of before a change are in it, too
 	Maybe []int  // tests of which nobody can say it
@@ -199,6 +210,7 @@ type Recording struct {
 	File    string            `json:"file"` // in the folder of the index
 	Sum     string            `json:"sum"`
 	Test    string            `json:"test,omitempty"` // the ID of the test, if it is one alone and it is known which
+	Of      string            `json:"of,omitempty"`   // with no Test: the one that it is a part of, such as a subtest
 	Title   string            `json:"title"`
 	Command string            `json:"command"`
 	Date    string            `json:"date"`
@@ -269,7 +281,7 @@ func indexHome(dir string) (string, error) {
 		return "", errors.New("there is no cache directory for the index. Name a file in one with CODETRACE_CACHE")
 	}
 	p, err := filepath.Abs(p)
-	return filepath.Join(filepath.Dir(p), "index", fileName(filepath.Base(dir))+"-"+sumOf([]byte(dir))[:12]), err
+	return filepath.Join(filepath.Dir(p), "codetrace-index", fileName(filepath.Base(dir))+"-"+sumOf([]byte(dir))[:12]), err
 }
 
 var notPlain = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -330,28 +342,40 @@ func loadIndex(dir string) (*Index, error) {
 	b, err := os.ReadFile(filepath.Join(home, "index.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, &noIndex{fromHere(dir)}
+	} else if !ownHome(home) || plainFile(filepath.Join(home, "index.json")) == nil {
+		return nil, fmt.Errorf("%w: %s", errNotOurs, home)
 	} else if err != nil {
 		return nil, err
 	}
 	ix := &Index{}
 	var v struct{ Index int }
+	if len(b) > 0 && !indexStart.Match(b) {
+		return nil, fmt.Errorf("%w: %s", errNotOurs, filepath.Join(home, "index.json"))
+	}
 	if err := json.Unmarshal(b, &v); err != nil {
 		return nil, damaged(home, err)
 	}
-	if v.Index != indexVersion && v.Index != 1 {
+	if v.Index < 1 || v.Index > indexVersion {
 		return nil, fmt.Errorf("the index was made by another version of codetrace. Make it anew: codetrace index -all")
 	}
 	if err := json.Unmarshal(b, ix); err != nil {
 		return nil, damaged(home, err)
 	}
-	if ix.Dir != dir {
-		return nil, fmt.Errorf("%s is the index of %s", home, ix.Dir)
+	for _, r := range ix.Recordings {
+		if !recordingFile.MatchString(r.File) {
+			return nil, damaged(home, fmt.Errorf("it names %s as a recording", oneLine(r.File)))
+		}
 	}
-	if v.Index == 1 {
+	if ix.Dir != dir {
+		return nil, fmt.Errorf("%w: %s is the index of %s", errNotOurs, home, ix.Dir)
+	}
+	if v.Index < indexVersion {
 		ix = ix.renewed(home)
 	}
 	return ix, nil
 }
+
+var errNotOurs = errors.New("this file isn't the index of this project, so codetrace leaves it alone")
 
 func damaged(home string, err error) error {
 	s := fmt.Sprintf("the index of this project is damaged, so nothing of it can be told: %s: %v. codetrace index -all makes it anew", filepath.Join(home, "index.json"), err)
@@ -361,11 +385,14 @@ func damaged(home string, err error) error {
 	return errors.New(s)
 }
 
-// renewed is an index of version 1 without what that didn't measure as this one does. Its tests have to run again. Its recordings stay,
-// but it isn't known what their tests were then, nor how they were made.
+// renewed is an index of an earlier version without what that didn't measure as this one does. Its tests have to run again. Its recordings
+// stay, but with version 1 it isn't known what their tests were then, nor how they were made.
 func (ix *Index) renewed(home string) *Index {
 	n := &Index{Version: indexVersion, Dir: ix.Dir, Lang: ix.Lang, Adapter: ix.Adapter, Options: ix.Options, Groups: map[string]*TestGroup{}, Recordings: ix.Recordings}
 	n.Options.Tools = ""
+	if ix.Version > 1 {
+		return n
+	}
 	for i := range n.Recordings {
 		r := &n.Recordings[i]
 		b, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(r.File)))
@@ -379,18 +406,17 @@ func (ix *Index) save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
+	if _, err := ownFolder(home); err != nil {
 		return err
+	}
+	if ix.quiet() {
+		ix.hush()
 	}
 	b, err := json.Marshal(ix)
 	if err != nil {
 		return err
 	}
-	p := filepath.Join(home, "index.json")
-	if err := os.WriteFile(p+".tmp", b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(p+".tmp", p)
+	return replaceFile(filepath.Join(home, "index.json"), string(b))
 }
 
 // ---- what can be asked
@@ -554,7 +580,9 @@ func (ix *Index) line(file string, line int) Reach {
 func both(a, b Reach, ix *Index) Reach {
 	order := []string{reached, unknown, atStart, unreached}
 	if slices.Index(order, b.State) < slices.Index(order, a.State) {
-		a.State, a.Why = b.State, b.Why
+		a.State, a.Why, a.Apart = b.State, b.Why, b.Apart
+	} else if a.State == b.State && a.Apart && !b.Apart { // for that one there is another reason
+		a.Why, a.Apart = b.Why, false
 	}
 	for _, h := range b.Hits {
 		if i := slices.IndexFunc(a.Hits, func(x Hit) bool { return x.Test == h.Test }); i < 0 {

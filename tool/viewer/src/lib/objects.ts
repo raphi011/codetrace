@@ -22,8 +22,8 @@ function which(M: Model, call: number): string {
   return l[call] ?? M.label(call);
 }
 /** What a list of objects doesn't have, and why. Nothing is said of what nobody knows. */
-export const missing = (all: { list: Thing[]; more?: number; over?: number; full?: number }): string[] => [
-  ...(all.more ? [`${times(all.more, 'more was', 'more were')} only seen inside others and never seen to change, so there is no history.`] : []),
+export const missing = (all: { list: Thing[]; more?: number; dim?: number; over?: number; full?: number }): string[] => [
+  ...(all.more ? [`${times(all.more, 'more was', 'more were')} only seen inside others and never seen to change, so there is no history.${all.dim ? ` In ${all.dim} of them changes can be missing.` : ''}`] : []),
   ...(all.over ? [`${times(all.over, 'more object was', 'more objects were')} left out, because a recording keeps the histories of ${all.list.length} objects. Nothing here tells whether they changed.`] : []),
   ...(all.full ? [`The recorder stopped numbering objects after ${all.full}. Those that came later have no history, and nothing counts them: one that isn't listed can have been there, and changed.`] : []),
 ];

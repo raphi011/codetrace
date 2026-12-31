@@ -128,4 +128,5 @@
 .state-reached { background: color-mix(in oklch, var(--p1) 85%, var(--ink)); }
 .state-start { background: color-mix(in oklch, var(--p1) 45%, var(--bg)); }
 .state-unreached { background: var(--warn); }
+.state-apart { background: color-mix(in oklch, var(--warn) 45%, var(--bg)); }
 .state-unknown { background: repeating-linear-gradient(135deg, var(--mut) 0 1.5px, var(--raised) 1.5px 4px); }

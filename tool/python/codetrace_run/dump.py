@@ -71,7 +71,7 @@ def secret(name):
     return hide is not None and (hide.search(name) is not None or any(hide.search(p) for p in name.split(".")))
 
 
-NAMES = re.compile(r'[{}"#]|, |: ')
+PLAINLY = re.compile(r"\w+(\.\w+)*(\[[\w., |\[\]]*\])?")  # Box[int] is a name, too
 
 
 class Shape:
@@ -94,8 +94,8 @@ class Shape:
         self.name = type.__dict__["__qualname__"].__get__(c).replace("<locals>.", "")
         self.mixed = any(home(k) not in ours and flags(k) & (1 << 9) for k in mro_of(c))
         self.enum = issubclass(type(c), enum.EnumType)
-        if not self.name.isidentifier():  # type() takes any name, also one with what a value is made of
-            self.name = NAMES.sub(lambda m: "()'_"["{}\"#".index(m[0])] if len(m[0]) == 1 else " ", self.name)
+        if not PLAINLY.fullmatch(self.name) or self.name.count("[") != self.name.count("]"):  # type() takes any name, also one with what a value is made of
+            self.name = re.sub(r"[^\w.]+", "_", self.name)
         self.ends = any("__del__" in dict_of(k) for k in mro_of(c))
         self.full = (ours.get(self.module) or self.module.rpartition(".")[2]) + "." + self.name if self.module not in ("builtins", "") else self.name
 
@@ -175,27 +175,34 @@ def object_number(v, s):
     return n
 
 
-NUMBER = re.compile(r'("(?:[^"\\]|\\.)*")|#([0-9/]+)(?=\{)')  # what is in strings is the program's
+NUMBER = re.compile(r'("[^"\\]*(?:\\.[^"\\]*)*")|#([0-9/]+)(?=\{)')  # what is in strings is the program's
 TOGETHER = 20000  # how long the values may be when all are written out
 
 
 def unnumbered(s):
-    return NUMBER.sub(lambda m: m[1] or "", s) if "#" in s else s
+    head, some, rest = s.partition("#")
+    if not some:
+        return s
+    if "#" not in rest and '"' not in head:  # most have one number, and this is much faster
+        no, brace, body = rest.partition("{")
+        if brace and no.isdecimal():
+            return head + brace + body
+    return NUMBER.sub(r"\1", s)
 
 
 def together(same):
     """One text for values that only differ in the numbers: A#1/2/3{…}, or A#0{…} if that would be too much."""
     first = same[0]
     if all(s == first for s in same):
-        return first
-    whole = len(same) * len(first) <= TOGETHER
-    tags = iter(zip(*([m[2] for m in NUMBER.finditer(s) if m[2]] for s in (same if whole else same[:1]))))
+        same = same[:1]
+    whole = len(same) == 1 or len(same) * len(first) <= TOGETHER
+    tags = iter(zip(*([no for _, no in NUMBER.findall(s) if no] for s in (same if whole else same[:1]))))
 
     def tag(m):
         if m[1]:
             return m[1]
         t = next(tags)
-        if not whole or "/" in t[0]:  # the list of a list isn't written
+        if not whole or "/" in t[0]:  # a list in there would look like that of these
             return "#0"
         return "#" + (t[0] if all(x == t[0] for x in t) else "/".join(t))
 
@@ -269,9 +276,8 @@ class Dump:
         if s.module in ours:
             has, more = self.own(v, s)
             t = self.fields(has.items(), d, more)
-            if clash(has):
-                return s.full + typed(s, t)
-            return f"{s.full}#{object_number(v, s)}{t}" if self.tell else s.full + t
+            no = f"#{object_number(v, s)}" if self.tell else ""
+            return s.full + (typed(s, no + t) if clash(has) else no + t)
         t = self.known(v, c, d)
         return t if t is not None else self.library(v, s, d)
 
@@ -382,7 +388,7 @@ class Dump:
             seen += 1
             s = same[-1] if x is prev and type(x) in PLAIN else self.show(x, d + 1)
             prev = x
-            p = unnumbered(s)
+            p = last if same and s == same[-1] else unnumbered(s)
             if p == last and not sort:
                 same.append(s)
                 continue

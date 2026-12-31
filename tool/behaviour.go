@@ -29,8 +29,9 @@ type Behaviour struct {
 	Panicked string `json:"panicked"`
 	State    string `json:"state"` // see Reach
 	Why      string `json:"why,omitempty"`
-	Reached  int    `json:"reached"` // tests that reach it, by the code as it is now
-	One      bool   `json:"one"`     // this is of one recording, without an index
+	Apart    bool   `json:"apart,omitempty"` // see Reach
+	Reached  int    `json:"reached"`         // tests that reach it, by the code as it is now
+	One      bool   `json:"one"`             // this is of one recording, without an index
 
 	Code    []CodeLine `json:"code"`
 	Never   []Place    `json:"never"`   // no test ran it, and all are known. With One: no call in the recording
@@ -233,7 +234,7 @@ func lone(t *Trace) *Index {
 func (ix *Index) behaviour(fn int, one bool, load func(int) (*Trace, error), path func(int) string) *Behaviour {
 	f := ix.Fns[fn]
 	r := ix.reach(fn)
-	b := &Behaviour{Name: ix.fname(fn), Key: ix.keys()[fn], File: f.File, Line: f.Line, End: f.End, Panicked: ix.Lang.Panicked, State: r.State, Why: oneLine(r.Why), One: one}
+	b := &Behaviour{Name: ix.fname(fn), Key: ix.keys()[fn], File: f.File, Line: f.Line, End: f.End, Panicked: ix.Lang.Panicked, State: r.State, Why: oneLine(r.Why), Apart: r.Apart, One: one}
 	if f.Lit {
 		b.Of = oneLine(f.Of)
 	}

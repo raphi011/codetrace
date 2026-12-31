@@ -64,8 +64,8 @@ namespace Codetrace
         internal static string Together(List<string> l)
         {
             var first = l[0];
-            if (l.TrueForAll(s => s == first)) return first;
-            var all = (long)l.Count * first.Length <= Long;
+            if (l.TrueForAll(s => s == first)) l = new List<string> { first };
+            var all = l.Count == 1 || (long)l.Count * first.Length <= Long;
             var tags = all ? l.ConvertAll(Tags) : new List<List<int[]>> { Tags(first) };
             var b = new StringBuilder();
             var from = 0;
@@ -75,7 +75,7 @@ namespace Codetrace
                 b.Append(first, from, t[0] - from).Append('#');
                 from = t[1];
                 var one = Digits(first, t);
-                if (!all || one.IndexOf('/') >= 0) { b.Append('0'); continue; } // the list of a list isn't written
+                if (!all || one.IndexOf('/') >= 0) { b.Append('0'); continue; } // a list in there would look like that of these
                 var no = new string[l.Count];
                 for (var i = 0; i < no.Length; i++) no[i] = Digits(l[i], tags[i][k]);
                 b.Append(Array.TrueForAll(no, n => n == one) ? one : string.Join("/", no));

@@ -56,6 +56,9 @@ func pathPropose(args []string) {
 		fl.IntVar(&n, "n", 7, "how many stops at most")
 		fl.StringVar(&out, "o", "", "write it to this new file, for you to go on with")
 	})
+	if out != "" {
+		must(mayWrite(out, nil, "-o"))
+	}
 	if len(rest) > 0 || n < 1 || n > maxStops {
 		die("path propose takes no other argument, and -n is 1 to %d", maxStops)
 	}
@@ -393,10 +396,19 @@ func pathView(args []string) {
 	})
 	r, err := p.report()
 	must(err)
+	if out != "" {
+		for i := range r.Stops {
+			if r.Stops[i].told() { // else nothing is written there
+				must(mayWrite(filepath.Join(out, fmt.Sprintf("stop-%d.html", i+1)), ourPage, "-o"))
+			}
+		}
+		must(mayWrite(filepath.Join(out, "index.html"), ourPage, "-o"))
+	}
 	if out == "" {
 		out, err = indexHome(r.dir)
 		must(err)
-		out = filepath.Join(out, "pages", cmp.Or(fileName(strings.TrimSuffix(filepath.Base(p.file), ".json")), "path"))
+		out, err = ownFolder(out, "pages", cmp.Or(fileName(strings.TrimSuffix(filepath.Base(p.file), ".json")), "path"))
+		must(err)
 	}
 	must(os.MkdirAll(out, 0o700))
 	for i := range r.Stops {
@@ -407,8 +419,8 @@ func pathView(args []string) {
 	for i, s := range r.Stops {
 		file := filepath.Join(out, fmt.Sprintf("stop-%d.html", i+1))
 		if !s.told() { // of an earlier time
-			if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
-				die("%v", err)
+			if ownPage(file) {
+				must(os.Remove(file))
 			}
 			continue
 		}
@@ -418,12 +430,12 @@ func pathView(args []string) {
 		must(err)
 		page, err = r.around(page, i, "index.html")
 		must(err)
-		must(os.WriteFile(file, []byte(page), 0o600))
+		must(putPage(file, page))
 	}
 	page, err := r.first("", "")
 	must(err)
 	file := filepath.Join(out, "index.html")
-	must(os.WriteFile(file, []byte(page), 0o600))
+	must(putPage(file, page))
 	fmt.Println("wrote", absolute(file))
 	if n := len(slices.DeleteFunc(slices.Clone(r.Stops), StopReport.told)); n > 0 {
 		fmt.Printf("%s no story to read. codetrace path check says why\n", count(n, "stop has", "stops have"))

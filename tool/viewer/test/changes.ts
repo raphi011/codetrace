@@ -1,4 +1,4 @@
-import { about, STATES, tally, type Walk } from '../src/lib/changes.svelte';
+import { about, STATES, tally, unseen, type Walk } from '../src/lib/changes.svelte';
 import { viewer } from '../src/lib/viewer.svelte';
 
 /** Walks through the changes of a branch as a reader would, and prints what the page says on the way. */
@@ -16,5 +16,6 @@ export async function changed(w: Walk, say: (s: string) => void) {
       viewer.key({ key: 'Escape', target: null, preventDefault() {} } as unknown as KeyboardEvent); say('    escape ' + at());
     }
   }
+  for (const x of unseen(C)) say(`${x.head}: ${x.fns.map((f) => f.f.name + ' ' + f.lines.map((l) => l.op + l.n).join(' ')).join(', ')}`);
   await w.open(99, 1); say('nothing there: ' + at());
 }

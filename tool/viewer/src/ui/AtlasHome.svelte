@@ -13,7 +13,8 @@
   const told = D.pkgs.map((p, i) => ({ id: 'p' + i, name: p.name === '.' ? D.module : p.name, doc: p.doc })).filter((p) => p.doc && p.doc !== root?.doc);
   // By package: what is known not to be reached. By reason: what isn't known.
   const dark = D.pkgs.map((p, i) => ({ id: 'p' + i, name: p.name === '.' ? D.module : p.name, fns: p.fns.filter((f) => D.fns[f].state === 'unreached') })).filter((p) => p.fns.length).sort((a, b) => b.fns.length - a.fns.length);
-  const open = D.whys.map((why, k) => ({ why, fns: all.filter((f) => D.fns[f].state === 'unknown' && D.fns[f].why === k) })).filter((w) => w.fns.length).sort((a, b) => b.fns.length - a.fns.length);
+  const because = (is: string) => D.whys.map((why, k) => ({ why, fns: all.filter((f) => D.fns[f].state === is && D.fns[f].why === k) })).filter((w) => w.fns.length).sort((a, b) => b.fns.length - a.fns.length);
+  const open = because('unknown'), apart = because('apart');
   const mute = D.fns.find((f) => f.state === 'unreached' && f.why >= 0), skipped = mute ? plain(A.why(mute)) : ''; // tests that were skipped, the same for all
   const FEW = 8; let more = $state<Record<string, boolean>>({});
   const some = <T,>(id: string, l: T[]) => (more[id] ? l : l.slice(0, FEW));
@@ -98,7 +99,11 @@
 {#if D.tool}<section class="mt-12"><h2 class={h2}>What no test reaches</h2>
   {#if dark.length}<p class="mt-1 text-[13px] text-mut">All tests are known and up to date, and none runs {K.states.unreached === 1 ? 'it' : 'these'}.{skipped ? ` But ${skipped}.` : ''}</p>
     <dl class="mt-3">{#each some('dark', dark) as p (p.id)}<div class="grid gap-x-4 gap-y-0.5 border-t py-2 sm:grid-cols-[13rem_1fr]"><dt><button class="{link} font-medium" onclick={() => A.go(p.id)}>{plain(p.name)}</button> <span class="text-xs text-mut">{p.fns.length}</span></dt><dd class="min-w-0">{@render names(p.fns, p.id)}</dd></div>{/each}</dl>{@render rest('dark', dark.length)}
-  {:else}<p class="mt-1 text-[15px] text-mut">{K.states.unknown ? 'Of no function it is certain. Those below may be among them.' : 'Each function is reached.'}</p>{/if}
+  {:else}<p class="mt-1 text-[15px] text-mut">{K.states.unknown || K.states.apart ? 'Of no function it is certain. Those below may be among them.' : 'Each function is reached.'}</p>{/if}
+</section>{/if}
+{#if apart.length}<section class="mt-12"><h2 class={h2}>What only a program could reach that a test starts</h2>
+  <p class="mt-1 text-[13px] text-mut">No test reaches {K.states.apart === 1 ? 'it' : 'these'} in its own process. Nobody sees what the programs do that some tests start.</p>
+  <dl class="mt-3">{#each some('apart', apart) as w, k (k)}<div class="border-t py-2"><dt class="leading-relaxed wrap-anywhere">{plain(w.why).replace(/^no test reaches it in its own process\. /, '')} <span class="text-xs text-mut">{count(w.fns.length, 'function')}</span></dt><dd class="mt-0.5">{@render names(w.fns, 'a' + k)}</dd></div>{/each}</dl>{@render rest('apart', apart.length)}
 </section>{/if}
 {#if open.length || D.dark.length}<section class="mt-12"><h2 class={h2}>What isn't known</h2>
   <p class="mt-1 text-[13px] text-mut">Whether a test reaches {K.states.unknown === 1 ? 'this function' : 'these functions'}, and why nobody can tell.</p>

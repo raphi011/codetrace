@@ -201,16 +201,22 @@ func (p *pythonProgram) step(name, run string) (m measured, out string, err erro
 	}
 	var b bytes.Buffer
 	c.Stdout, c.Stderr = &b, &b
-	began := time.Now()
+	from := time.Now()
 	err = runLimited(c, p.o.timeout, nil)
-	m.took, out = time.Since(began), strings.TrimSpace(b.String())
+	m.took, out = time.Since(from), strings.TrimSpace(b.String())
 	if readJSON(p.o.work, "reads.json", &m.reads) != nil || !exists(p.o.work, "hits.json") {
 		return m, out, err
 	}
-	if no := readJSON(p.o.work, "starts.json", &m.starts); no != nil {
+	var began []started
+	if no := readJSON(p.o.work, "starts.json", &began); no != nil {
 		return m, out, no
 	}
-	m.starts = slices.DeleteFunc(m.starts, func(n string) bool { return runsNothing[n] })
+	for _, s := range began {
+		if name, known := p.ix.knownProgram(s.Path); !known || !runsNothing[name] {
+			m.starts = append(m.starts, Start{What: s.Name})
+		}
+	}
+	m.starts = oneEach(m.starts)
 	if _, no := fmt.Fprintln(p.in, filepath.Join(p.o.work, "hits.json")); no != nil {
 		return m, out, no
 	}

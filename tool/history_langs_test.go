@@ -192,7 +192,19 @@ func TestHistoryPython(t *testing.T) {
 	}
 	same(t, "attributes that come and go", fields, `changed paid_at  -> "noon"`, `changed paid_at "noon" -> `)
 	checkEnds(t, tr("ends"))
-	o = tr("odd").objectsOf(".an odd (name)")
+	o = tr("clash").objectsOf(".Bare")
+	fields = nil
+	for _, e := range o[0].story() {
+		if strings.HasPrefix(e, "changed") {
+			fields = append(fields, e)
+		}
+	}
+	same(t, "a field with the name of a type", fields, "changed set  -> [1]", "changed set [1] -> [1, 2]", "changed x  -> 1")
+	c := tr("clash").objectsOf(".Holder")
+	if len(o) != 1 || len(c) != 1 || c[0].changes() != 0 {
+		t.Errorf("what it is in didn't change: %+v", c)
+	}
+	o = tr("odd").objectsOf(".an_odd_name_")
 	if len(o) != 1 || o[0].changes() == 0 {
 		t.Errorf("a type with an odd name: %+v", o)
 	}
@@ -217,11 +229,20 @@ func TestHistoryKotlin(t *testing.T) {
 		return
 	}
 	dir := jvmProject(t, "jvm-kotlin", "gradle")
-	x := recorded(t, "-dir", dir, "-pkg", ":core", "-run", "ThingsTest.pays (an order), and more")
-	for typ, field := range map[string]string{"Fake": "paid", "Till": "sum"} {
-		o := x.objectsOf(typ)
-		if len(o) != 1 || !slices.Contains(o[0].story(), fmt.Sprintf("changed %s 0 -> 3", field)) {
-			t.Errorf("%s: %+v", typ, o)
+	for _, name := range []string{"pays (an order), and more", "rejects (an order", "it's 1) paid - or not"} {
+		x := recorded(t, "-dir", dir, "-pkg", ":core", "-run", "ThingsTest."+name)
+		for typ, field := range map[string]string{"Fake": "paid", "Till": "sum"} {
+			o := x.objectsOf(typ)
+			if len(o) != 1 || !slices.Contains(o[0].story(), fmt.Sprintf("changed %s 0 -> 3", field)) {
+				t.Errorf("%s: %s: %+v", name, typ, o)
+			}
+		}
+		for i := range x.Nodes {
+			for _, v := range x.Nodes[i].In {
+				if s := tidy(v); strings.Contains(s, "paid: 3") && s != "[{paid: 3}, {gate: {paid: 3}, sum: 3}]" && s != "{paid: 3}" {
+					t.Errorf("%s: %s is %s", name, v, s)
+				}
+			}
 		}
 	}
 }

@@ -39,6 +39,7 @@ type dotnet struct {
 	uses          []string                     // assemblies that the one with the test uses
 	asked         map[string]map[string]string // what MSBuild said of a build
 	unlock        func()
+	held          *os.File // what is locked, nil where a program can't be given it
 }
 type csharpTest struct{ class, method string }
 
@@ -99,13 +100,15 @@ func newDotnet(r Request) (_ *dotnet, err error) {
 // buildsKept is how many projects have builds in the cache, and buildsUnused how long one stays there that nobody records.
 const buildsKept, buildsUnused = 20, 30 * 24 * time.Hour
 
+var buildName = regexp.MustCompile(`^[0-9a-f]{16}$`) // see newDotnet
+
 // hold keeps other recordings of the same project waiting until this one is done, as they share the
 // builds. Then it removes those of projects that weren't recorded for long.
 func (b *dotnet) hold() (err error) {
 	t := time.AfterFunc(2*time.Second, func() {
 		fmt.Fprintln(os.Stderr, "waiting for another recording of this project to end")
 	})
-	b.unlock, err = lock(filepath.Join(b.out, "in-use"))
+	b.held, b.unlock, err = lockFor(filepath.Join(b.out, "in-use"))
 	t.Stop()
 	if err != nil {
 		return err
@@ -121,7 +124,7 @@ func (b *dotnet) hold() (err error) {
 	var all []old
 	l, _ := os.ReadDir(filepath.Dir(b.out))
 	for _, e := range l {
-		if i, err := e.Info(); err == nil && e.IsDir() && e.Name() != filepath.Base(b.out) {
+		if i, err := e.Info(); err == nil && e.IsDir() && buildName.MatchString(e.Name()) && e.Name() != filepath.Base(b.out) {
 			all = append(all, old{filepath.Join(filepath.Dir(b.out), e.Name()), i.ModTime()})
 		}
 	}
@@ -468,7 +471,11 @@ func (b *dotnet) build(woven bool) error {
 		if err := b.prepare(kind); err != nil {
 			return err
 		}
-		_, err := b.do(b.command(kind, args...), 0)
+		c := b.command(kind, args...)
+		if b.held != nil { // if codetrace is killed, the build goes on, and nobody else may write there until it ends
+			c.ExtraFiles = append(c.ExtraFiles, b.held)
+		}
+		_, err := b.do(c, 0)
 		return err
 	})
 }

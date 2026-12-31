@@ -86,10 +86,15 @@ func (ix *Index) observe(fn int) *Behaviour {
 func (ix *Index) writeBehaviour(fn int, out string, quiet bool) {
 	home, err := indexHome(ix.Dir)
 	must(err)
-	dir := filepath.Join(home, "behaviour")
-	must(os.MkdirAll(dir, 0o700))
+	if out != "" {
+		must(mayWrite(out, ourPage, "-o"))
+	}
+	dir, err := ownFolder(home, "behaviour")
+	must(err)
 	b := ix.observe(fn)
+	write := func(file, page string) error { return os.WriteFile(file, []byte(page), 0o600) }
 	if out == "" {
+		write = putPage
 		out = filepath.Join(dir, fileName(b.Name)+"-"+sumOf([]byte(b.Key))[:8]+".html")
 	}
 	to, err := filepath.Abs(out)
@@ -101,7 +106,7 @@ func (ix *Index) writeBehaviour(fn int, out string, quiet bool) {
 		name := "recording-" + strings.TrimSuffix(filepath.Base(r.File), ".json") + ".html"
 		p, err := pageFrom(viewer, t.Title, t, editing(here(), t))
 		must(err)
-		must(os.WriteFile(filepath.Join(dir, name), []byte(p), 0o600))
+		must(putPage(filepath.Join(dir, name), p))
 		rel, err := filepath.Rel(filepath.Dir(to), filepath.Join(dir, name))
 		must(err)
 		own[name] = true
@@ -110,12 +115,14 @@ func (ix *Index) writeBehaviour(fn int, out string, quiet bool) {
 	old, _ := filepath.Glob(filepath.Join(dir, "recording-*.html"))
 	for _, p := range old { // of recordings that are gone
 		if j := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "recording-"), ".html") + ".json"; !own[filepath.Base(p)] && !exists(filepath.Join(home, "recordings"), j) {
-			os.Remove(p)
+			if ownPage(p) {
+				os.Remove(p)
+			}
 		}
 	}
 	p, err := behaviourPage(map[string]any{"fn": b, "lang": ix.Lang, "project": filepath.Base(ix.Dir)}, b.Name)
 	must(err)
-	must(os.WriteFile(to, []byte(p), 0o600))
+	must(write(to, p))
 	fmt.Println("wrote", to)
 	if !quiet && browse(to) != nil {
 		fmt.Println("open it in your browser")

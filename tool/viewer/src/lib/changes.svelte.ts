@@ -67,3 +67,7 @@ export function about(d: Differs): string {
 }
 /** The states of all changed functions with how many are in each. */
 export const tally = (C: Changes) => ORDER.map((s) => [s, C.fns!.filter((f) => f.state === s).length] as const).filter(([, n]) => n);
+
+/** The changed lines that no test ran, and apart from them those of which nobody knows it, by function. */
+export const unseen = (C: Changes) => ([['unrun', 'Changed lines that no test ran'], ['unknown', 'Changed lines of which nobody knows whether a test runs them']] as const).map(([ran, head]) => ({ head,
+  fns: C.fns!.map((f) => ({ f, lines: (f.lines || []).filter((l) => l.ran === ran) })).filter((x) => x.lines.length).map((x) => ({ ...x, whys: [...new Set(x.lines.map((l) => l.why).filter(Boolean))] })) })).filter((x) => x.fns.length);

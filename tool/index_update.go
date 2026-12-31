@@ -37,12 +37,19 @@ type survey struct {
 	Listed bool
 	Notes  []string
 	Gaps   []Gap
+	Links  func(dir, what string) []string // the packages of the project whose code can run when a program that is built there does, or nil if that can be all. With no dir it is the test program of a group
 }
 type surveyGroup struct {
 	Shared  string          // hash of what all its tests depend on, whatever they reach
 	All     string          // the same with every function, for tests of which it isn't known what they reach
 	Listing string          // of what tells which tests there are, if not Listed
 	Pkgs    map[string]bool // that its program is made of, or nil if nobody can say that
+	Plain   bool            // nothing of the language can be replaced in it
+}
+
+// checker is a measurer that can tell without running anything whether the tests of groups can be built. It says why not.
+type checker interface {
+	builds(ix *Index, groups []string, limit time.Duration) map[string]string
 }
 
 // measuring is how the tests run.
@@ -65,9 +72,9 @@ type measured struct {
 	ran, maybe  []part // by the functions of the survey. Of the start, maybe is what isn't the same each time
 	touch       []int
 	reads       []string // see input
-	starts      []string // programs, see IndexTest.Starts
+	starts      []Start
 	open        bool     // of a start: it isn't known what runs after the tests
-	blind       bool     // of a start: nor what the program read before them
+	blind       bool     // of a start: nor what the program read before them. Of a test: nor what it started
 	notes       []string // of a start: what else a reader should know
 	gaps        []Gap    // of a start
 	took        time.Duration
@@ -209,7 +216,7 @@ func (ix *Index) take(s *survey) {
 		if !ok {
 			continue
 		}
-		t.Result, t.Told, t.Why, t.Date, t.Took, t.With, t.Sum, t.Inputs, t.Starts = o.Result, o.Told, o.Why, o.Date, o.Took, o.With, o.Sum, o.Inputs, o.Starts
+		t.Last, t.Told, t.Said, t.Date, t.Took, t.With, t.Sum, t.Inputs, t.Starts, t.Blind = o.Last, o.Told, o.Said, o.Date, o.Took, o.With, o.Sum, o.Inputs, o.Starts, o.Blind
 		var a, b, c []int
 		var x, y bool
 		t.Ran, a, x = move(o.Ran)
@@ -256,8 +263,44 @@ func (ix *Index) judge() {
 		default:
 			t.State = fresh
 		}
+		// A result is only of the code that the test ran with.
+		t.Result, t.Why = "", ""
+		if broken := ix.broken(t.Group); broken != "" {
+			t.State, t.Why = map[bool]string{true: unrun, false: stale}[t.State == unrun], broken
+		} else if t.State == fresh {
+			t.Result, t.Why = t.Last, t.Said
+		}
 	}
 	ix.changed()
+}
+
+// codeOf is the hash of all code in the program of a group, that of its tests too.
+func (ix *Index) codeOf(group string) string {
+	l := []string{ix.survey.Groups[group].All}
+	for _, t := range ix.Tests {
+		if t.Group == group {
+			l = append(l, t.ID+" "+t.own)
+		}
+	}
+	return hash([]byte(strings.Join(l, "\n")))
+}
+
+// broken says that the tests of a group can't be built or can't run with the code as it is now, or nothing if nobody found that.
+func (ix *Index) broken(group string) string {
+	if g := ix.Groups[group]; ix.survey == nil || g == nil || g.Why == "" || g.Broke != ix.codeOf(group) {
+		return ""
+	}
+	return "its program can't be built or can't run now"
+}
+
+// brokenSays has a sentence for each group with that.
+func (ix *Index) brokenSays() (out []string) {
+	for _, n := range slices.Sorted(maps.Keys(ix.Groups)) {
+		if ix.broken(n) != "" {
+			out = append(out, "The tests of "+n+" can't be built or can't run now, so nothing is known of what they do with this code: "+cut(inOneLine(ix.Groups[n].Why), 300))
+		}
+	}
+	return
 }
 
 func (ix *Index) sumOf(keys []string, t IndexTest) string {
@@ -399,14 +442,26 @@ func (ix *Index) refresh(a adapter, o refresh) (n refreshed, err error) {
 		return n, fmt.Errorf("which tests reach what isn't known for %s: codetrace can't measure single tests of it yet. Of this language the index only has what recordings show: codetrace index record -run TestName", ix.Lang.Name)
 	}
 	todo := func(t IndexTest) bool {
-		return (o.in == nil || o.in(t)) && (o.all || t.State != fresh || o.failed && (!t.Told || t.Result != "passed"))
+		return (o.in == nil || o.in(t)) && (o.all || t.State != fresh || t.Blind || ix.Groups[t.Group] != nil && ix.Groups[t.Group].Blind || o.failed && (!t.Told || t.Result != "passed"))
 	}
-	names := []string{}
+	names, rest := []string{}, []string{}
 	for _, name := range slices.Sorted(maps.Keys(ix.survey.Groups)) {
 		g := ix.Groups[name]
 		if slices.ContainsFunc(ix.Tests, func(t IndexTest) bool { return t.Group == name && todo(t) }) || !ix.survey.Listed && (g == nil || o.all || g.Listing != ix.survey.Groups[name].Listing) {
 			names = append(names, name)
+		} else if g != nil && g.Built != ix.codeOf(name) && slices.ContainsFunc(ix.Tests, func(t IndexTest) bool { return t.Group == name && (o.in == nil || o.in(t)) }) {
+			rest = append(rest, name)
 		}
+	}
+	if c, ok := a.(checker); ok && len(rest) > 0 { // no test reaches what changed, and still it can be that none can run now
+		no := c.builds(ix, rest, o.timeout)
+		for _, name := range rest {
+			ix.Groups[name].built(ix.codeOf(name), no[name])
+			if no[name] != "" {
+				o.say("%s: %s\n", name, no[name])
+			}
+		}
+		ix.judge()
 	}
 	work, err := scratch()
 	if err != nil {
@@ -462,20 +517,28 @@ func (ix *Index) refresh(a adapter, o refresh) (n refreshed, err error) {
 	return n, errors.Join(append(errs, ix.save())...)
 }
 
+// built notes whether the program of a group could be built and run, with which code.
+func (g *TestGroup) built(code, why string) {
+	if g.Why, g.Broke, g.Built = why, code, ""; why == "" {
+		g.Broke, g.Built = "", code
+	}
+}
+
 // group runs the tests of one group that need it. Only what it does to the index is locked.
 func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, todo func(IndexTest) bool, done map[string]bool, say func(string, ...any)) error {
+	quiet := ix.quiet()             // values can be in what the tests print
 	fail := func(err error) error { // its tests can't run, and what is known of them stays as it was
 		mu.Lock()
 		defer mu.Unlock()
 		if ix.Groups[name] == nil {
 			ix.Groups[name] = &TestGroup{}
 		}
-		ix.Groups[name].Why = cut(strings.TrimSpace(ends(err.Error())), 2000)
-		for i := range ix.Tests {
-			if t := &ix.Tests[i]; t.Group == name && !t.Told {
-				t.Why = "its program can't run"
-			}
+		why := cut(strings.TrimSpace(ends(err.Error())), 2000)
+		if quiet {
+			why = heldGroup(why)
 		}
+		ix.Groups[name].built(ix.codeOf(name), why)
+		ix.judge()
 		say("%s: %s\n", name, ix.Groups[name].Why)
 		return nil
 	}
@@ -504,7 +567,8 @@ func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, t
 		g.Sum = sum
 	}
 	g.Touch, g.Open, g.Blind, g.Starts = x.touch, x.open, x.blind, x.starts
-	g.Start, g.Unsure, g.Inputs, g.Why, g.Listing = x.ran, x.maybe, inputs, "", s.Listing
+	g.Start, g.Unsure, g.Inputs, g.Listing = x.ran, x.maybe, inputs, s.Listing
+	g.built("", "")
 	if !ix.survey.Listed {
 		ix.Notes, ix.Gaps = x.notes, x.gaps
 		had := map[string]IndexTest{}
@@ -522,6 +586,7 @@ func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, t
 			ix.Tests = append(ix.Tests, t)
 		}
 	}
+	g.built(ix.codeOf(name), "") // with the tests that are known now
 	ix.judge()
 	var list []IndexTest
 	for _, t := range ix.Tests {
@@ -536,14 +601,17 @@ func (ix *Index) group(mu *sync.Mutex, m measurer, name string, how measuring, t
 		if err != nil {
 			return err
 		}
+		if quiet {
+			x.why = held(x.why)
+		}
 		mu.Lock()
 		i := ix.test(t.ID)
 		n := &ix.Tests[i]
-		n.Told, n.Result, n.Why, n.Date, n.Took = x.told, x.result, x.why, time.Now().Format(day), int(x.took.Milliseconds())
+		n.Told, n.Last, n.Said, n.Date, n.Took = x.told, x.result, x.why, time.Now().Format(day), int(x.took.Milliseconds())
 		n.Ran, n.Maybe, n.Touch, n.Was, n.With, n.Starts = x.ran, x.maybe, x.touch, nil, g.Sum, x.starts
-		n.Inputs = ix.reading(x.reads)
+		n.Inputs, n.Blind = ix.reading(x.reads), x.blind
 		n.Sum = ix.sumOf(keys, *n)
-		n.State, done[t.ID] = fresh, true
+		n.State, n.Result, n.Why, done[t.ID] = fresh, n.Last, n.Said, true
 		if time.Since(saved) > 10*time.Second { // so that little is lost when it's stopped
 			err = ix.save()
 			saved = time.Now()
@@ -580,13 +648,15 @@ func callsSum(t *Trace) string {
 func (ix *Index) keepRecording(t *Trace, test string, now bool) (int, error) {
 	home, err := indexHome(ix.Dir)
 	if err == nil {
-		err = os.MkdirAll(filepath.Join(home, "recordings"), 0o700)
+		_, err = ownFolder(home, "recordings")
 	}
 	if err != nil {
 		return -1, err
 	}
 	r := t.digest()
-	r.Test = test
+	if r.Test = test; test == "" {
+		r.Of = ix.partOf(t)
+	}
 	if i := slices.IndexFunc(ix.Recordings, func(o Recording) bool { return o.Sum == r.Sum && o.Test == test }); !now && i >= 0 {
 		o := ix.Recordings[i]
 		r.Own, r.With, r.Reads, r.Cover, r.Left = o.Own, o.With, o.Reads, o.Cover, o.Left
@@ -598,13 +668,13 @@ func (ix *Index) keepRecording(t *Trace, test string, now bool) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	if err := os.WriteFile(filepath.Join(home, filepath.FromSlash(r.File)), b, 0o600); err != nil {
+	if err := replaceFile(filepath.Join(home, filepath.FromSlash(r.File)), string(b)); err != nil {
 		return -1, err
 	}
 	ix.Recordings = slices.DeleteFunc(ix.Recordings, func(o Recording) bool {
 		same := o.File == r.File || test != "" && o.Test == test
 		if same && o.File != r.File {
-			os.Remove(filepath.Join(home, filepath.FromSlash(o.File)))
+			drop(home, o)
 		}
 		return same
 	})
@@ -628,7 +698,7 @@ func (ix *Index) witness(r *Recording) {
 			}
 		}
 	}
-	i := ix.test(r.Test)
+	i := ix.test(cmp.Or(r.Test, r.Of))
 	if i < 0 || ix.survey == nil {
 		return
 	}
@@ -757,7 +827,7 @@ func (ix *Index) place() error {
 	if err != nil {
 		return err
 	}
-	ix.Recordings = slices.DeleteFunc(ix.Recordings, func(r Recording) bool { return !exists(home, filepath.FromSlash(r.File)) })
+	ix.Recordings = slices.DeleteFunc(ix.Recordings, func(r Recording) bool { return !hasRecording(home, r) })
 	for i := range ix.Recordings {
 		r := &ix.Recordings[i]
 		r.at, r.Lost, r.Changed = make([]int, len(r.Fns)), 0, nil
@@ -770,7 +840,7 @@ func (ix *Index) place() error {
 			r.at[k] = n
 		}
 		r.Since = Since{Unread: r.Reads == nil}
-		if t := ix.test(r.Test); t >= 0 && r.With != "" && ix.survey != nil {
+		if t := ix.test(cmp.Or(r.Test, r.Of)); t >= 0 && r.With != "" && ix.survey != nil {
 			r.Since.Known, r.Since.Test, r.Since.With = true, r.Own != ix.Tests[t].own, r.With != ix.survey.Groups[ix.Tests[t].Group].Shared
 		}
 		ix.since(r, at)
@@ -808,6 +878,19 @@ func (ix *Index) fromRecordings() {
 			}
 		}
 	}
+}
+
+// partOf is the test that a recording is a part of, as one of a subtest.
+func (ix *Index) partOf(t *Trace) string {
+	m := goCommand.FindStringSubmatch(t.Command)
+	if m == nil || ix.Lang.ID != "go" {
+		return ""
+	}
+	run, _, part := strings.Cut(m[1], "/")
+	if !part {
+		return ""
+	}
+	return ix.testOf(run, m[2])
 }
 
 // testOf finds the one test that a command ran, or nothing if it can have been several or another one.

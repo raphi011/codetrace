@@ -162,6 +162,28 @@ def ends():
     gc.collect()
 
 
+# ---- a field that is called like a type
+
+class Bare:
+    pass
+
+
+class Holder:
+    def __init__(self):
+        self.bare = Bare()
+
+
+def clash():
+    h = Holder()
+    seen(h)
+    h.bare.set = [1]
+    seen(h)
+    h.bare.set.append(2)
+    seen(h)
+    h.bare.x = 1
+    seen(h)
+
+
 # ---- a name with blanks
 
 def odd():

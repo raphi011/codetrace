@@ -7,6 +7,7 @@ export async function tell(d: Desk, say: (s: string) => void) {
   const at = () => { const s = d.spot; return d.closed ? 'the overview, after ' + d.last : `${s.id}, ${s.view} ${s.step + 1}, ${s.run || 'before'}, ${viewer.M!.label(viewer.act)}`; };
   say(`closed ${d.closed}`);
   for (const f of d.rest) say(`NOT PROVEN ${f.id}: ${f.proof.reason}`);
+  if (!d.good.length) return;
   for (const f of d.good) {
     say(`# ${f.id}: ${kindOf(f)}. ${held(f.proof)}`); for (const x of flags(f)) say('  flag ' + x);
     d.go({ id: f.id }); say('  opened ' + at()); say('  claim ' + viewer.words({ text: f.claim, evidence: f.evidence }));

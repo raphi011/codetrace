@@ -52,17 +52,24 @@ func atlasCommand(args []string) {
 		}
 		return
 	}
+	if out != "" {
+		must(mayWrite(out, ourPage, "-o"))
+	}
 	a := ix.atlas(inDir(ix.Dir))
 	a.addPaths(pathsOf(ix.Dir), nil)
 	a.addChanges(changesOf(ix.Dir), nil)
+	write := func(file, page string) error { return os.WriteFile(file, []byte(page), 0o600) }
 	if out == "" {
 		home, err := indexHome(ix.Dir)
 		must(err)
+		home, err = ownFolder(home)
+		must(err)
 		out = filepath.Join(home, "atlas.html")
+		write = putPage
 	}
 	page, err := a.page(viewer, editing(here()))
 	must(err)
-	must(os.WriteFile(out, []byte(page), 0o600))
+	must(write(out, page))
 	must(os.Chmod(out, 0o600)) // it can have been there before
 	fmt.Println("wrote", absolute(out))
 	if !quiet && browse(absolute(out)) != nil {
@@ -168,7 +175,7 @@ func (a *atlas) proofs() {
 func (a *atlas) knows() (l []string) {
 	k, s := a.Known, a.Known.States
 	if a.Tool != "" {
-		l = append(l, fmt.Sprintf("Functions: %d reached by a test, %d that only run before or after the tests, %d reached by none, %d unknown.", s[reached], s[atStart], s[unreached], s[unknown]))
+		l = append(l, fmt.Sprintf("Functions: %d reached by a test, %d that only run before or after the tests, %d reached by none, %s%d unknown.", s[reached], s[atStart], s[unreached], apartSays(s[apartly]), s[unknown]))
 	} else {
 		l = append(l, fmt.Sprintf("Functions: %d seen in recordings. Which others there are, and what tests reach, isn't known for %s.", len(a.Fns), a.Lang.Name))
 	}
@@ -276,11 +283,19 @@ func (a *atlas) print() {
 			}
 		}
 	}
-	if n := a.Known.States[unknown]; n > 0 {
-		fmt.Printf("\nWhether a test reaches %s isn't known:\n", count(n, "function", "functions"))
+	for _, is := range []string{apartly, unknown} {
+		n := a.Known.States[is]
+		if n == 0 {
+			continue
+		}
+		if is == apartly {
+			fmt.Printf("\nNo test reaches %s in its own process, while tests start programs that could:\n", count(n, "function", "functions"))
+		} else {
+			fmt.Printf("\nWhether a test reaches %s isn't known:\n", count(n, "function", "functions"))
+		}
 		why := map[int][]int{}
 		for i, f := range a.Fns {
-			if f.State == unknown {
+			if f.State == is {
 				why[f.Why] = append(why[f.Why], i)
 			}
 		}
@@ -290,7 +305,7 @@ func (a *atlas) print() {
 				fmt.Printf("  … %d more reasons\n", len(keys)-i)
 				break
 			}
-			fmt.Printf("  %s: %s\n", a.Whys[k], a.names(why[k]))
+			fmt.Printf("  %s: %s\n", strings.TrimPrefix(a.Whys[k], apartFirst), a.names(why[k]))
 		}
 	}
 	a.proofs()
@@ -336,7 +351,7 @@ func (a *atlas) in(l []int, state string) (out []int) {
 // sums is how many functions are in which state.
 func (a *atlas) sums(l []int) string {
 	s := count(len(l), "function", "functions")
-	for _, x := range [][2]string{{reached, "reached by a test"}, {atStart, "only before or after the tests"}, {unreached, "reached by none"}, {unknown, "unknown"}} {
+	for _, x := range [][2]string{{reached, "reached by a test"}, {atStart, "only before or after the tests"}, {unreached, "reached by none"}, {apartly, "by none in its own process"}, {unknown, "unknown"}} {
 		if n := len(a.in(l, x[0])); n > 0 {
 			s += fmt.Sprintf(", %d %s", n, x[1])
 		}
@@ -470,6 +485,8 @@ func (a *atlas) state(f atlasFn) string {
 		s = "only runs before or after the tests"
 	case unreached:
 		s = "no test reaches it"
+	case apartly:
+		return a.Whys[f.Why]
 	default:
 		s = "unknown"
 	}

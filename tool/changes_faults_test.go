@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -302,6 +303,14 @@ func TestChangesKept(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "head.json")
 	ix := &Index{Tests: []IndexTest{{ID: "TestF", Why: "said plum"}}, Groups: map[string]*TestGroup{"g": {Why: "said plum"}}}
 	w := &workshop{Changes: &Changes{}}
+	mineToo := filepath.Join(t.TempDir(), "mine")
+	must(os.WriteFile(mineToo, []byte("mine"), 0o600))
+	must(errors.Join(os.Symlink(mineToo, file), os.Symlink(mineToo, file+".tmp")))
+	defer func() {
+		if s := string(must1(os.ReadFile(mineToo))); s != "mine" {
+			t.Errorf("a link was followed: %.60s", s)
+		}
+	}()
 	for _, x := range []struct {
 		redact string
 		there  bool
@@ -316,28 +325,85 @@ func TestChangesKept(t *testing.T) {
 		t.Error("the walkthrough itself lost it")
 	}
 
+	// The cache is where the user says, and other things can be there. Only what has our name and our mark goes.
 	dir := madeProject(t, map[string]string{"go.mod": "module m\n"})
 	w.Root = dir
 	mine := must1(changesHome(dir))
-	old, young := filepath.Join(filepath.Dir(mine), "old"), filepath.Join(filepath.Dir(mine), "young")
-	for _, d := range []string{old, young} {
-		must(os.MkdirAll(d, 0o700))
+	all := filepath.Dir(mine)
+	if filepath.Base(all) != "codetrace-changes" {
+		t.Errorf("%s can be a folder of anybody", all)
+	}
+	is := func(when string, want ...string) {
+		t.Helper()
+		var l []string
+		for _, e := range must1(os.ReadDir(all)) {
+			l = append(l, e.Name())
+		}
+		if slices.Sort(want); !slices.Equal(l, want) {
+			t.Errorf("%s: %v, not %v", when, l, want)
+		}
 	}
 	at := time.Now().Add(-(keptDays + 1) * 24 * time.Hour)
-	must(os.Chtimes(old, at, at))
+	const no = "-0123456789ab"
+	outside := t.TempDir()
+	for name, mark := range map[string]string{"old" + no: changesMarks, "young" + no: changesMarks, "notes" + no: "", "other" + no: strings.Repeat("x", len(changesMarks)), "v1": changesMarks} {
+		put1(filepath.Join(all, name), "n.md", "mine")
+		if mark != "" {
+			put1(filepath.Join(all, name), changesMarker, mark)
+		}
+		if name != "young"+no {
+			must(os.Chtimes(filepath.Join(all, name), at, at))
+		}
+	}
+	put1(filepath.Join(filepath.Dir(all), "changes", "v1"), "n.md", "a changelog")
+	put1(outside, "n.md", "mine")
+	put1(outside, changesMarker, changesMarks)
+	must(os.Chtimes(outside, at, at))
+	must(os.Symlink(outside, filepath.Join(all, "link"+no)))
+	put1(filepath.Join(all, "marks"+no), "n.md", "mine")
+	must(os.Symlink(filepath.Join(outside, changesMarker), filepath.Join(all, "marks"+no, changesMarker)))
+	must(os.Chtimes(filepath.Join(all, "marks"+no), at, at))
+	theirs := []string{"notes" + no, "other" + no, "v1", "link" + no, "marks" + no}
+
 	unlock := must1(w.open())
+	is("after a run", append(theirs, filepath.Base(mine), "young"+no)...)
+	if err := cleanChanges(mine, false); err == nil || !strings.Contains(err.Error(), "another codetrace uses it") {
+		t.Errorf("it is in use: %v", err)
+	}
+	printed(t, func() {
+		if err := cleanChanges(all, true); err == nil || !strings.Contains(err.Error(), filepath.Base(mine)) {
+			t.Errorf("one is in use: %v", err)
+		}
+	})
+	is("clean -all beside a run", append(theirs, filepath.Base(mine))...)
+	if err := w.still(); err != nil {
+		t.Error(err)
+	}
 	unlock()
-	there := func(d string) bool { _, err := os.Stat(d); return err == nil }
-	if !there(mine) || !there(young) || there(old) {
-		t.Error("the old one goes, and only that")
-	}
 	printed(t, func() { changesCommand([]string{"clean", "-dir", dir}) })
-	if there(mine) || !there(young) {
-		t.Error("clean removes that of one module")
+	is("clean", theirs...)
+	if err := w.still(); err == nil {
+		t.Error("nobody notices that it's gone")
 	}
-	printed(t, func() { changesCommand([]string{"clean", "-all"}) })
-	if there(young) {
-		t.Error("clean -all removes all")
+	has(t, printed(t, func() { changesCommand([]string{"clean", "-all"}) }), "v1 stays")
+	is("clean -all", theirs...)
+	for _, f := range []string{filepath.Join(outside, "n.md"), filepath.Join(filepath.Dir(all), "changes", "v1", "n.md")} {
+		if _, err := os.Stat(f); err != nil {
+			t.Error(err)
+		}
+	}
+
+	put1(mine, "n.md", "mine")
+	if _, err := w.open(); err == nil || !strings.Contains(err.Error(), "isn't a folder of codetrace changes") {
+		t.Errorf("a folder of somebody else: %v", err)
+	}
+	if err := cleanChanges(mine, false); err == nil {
+		t.Error("clean takes it for ours")
+	}
+	must(os.RemoveAll(mine))
+	must(os.Symlink(outside, mine))
+	if _, err := w.open(); err == nil {
+		t.Error("it follows a link")
 	}
 }
 

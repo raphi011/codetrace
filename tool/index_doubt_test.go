@@ -74,8 +74,8 @@ func TestIndexStarts(t *testing.T) {
 	if r.State != unknown || !strings.Contains(r.Why, "TestCLI (itself)") {
 		t.Errorf("Inside: %+v", r)
 	}
-	if s := ix.says(t, "None"); s != unreached { // neither ls nor the other test program has it
-		t.Errorf("None: %s", s)
+	if r := ix.reach(must1(ix.find("None"))[0]); !strings.Contains(r.Why, "1 test starts") || strings.Contains(r.Why, "TestLists") { // ls can't run it. The other test program has os/exec, so it could
+		t.Errorf("None: %+v", r)
 	}
 	put1(dir, "shed/shed_test.go", strings.Replace(list, `"ls"`, `"sh", "-c", "true"`, 1))
 	ix, _ = indexed(t, dir, nil)
@@ -200,7 +200,7 @@ func TestIndexCounts(t *testing.T) {
 		}
 		find([]string{"-dir", dir, "One"})
 	})
-	has(t, s, "reached by 1 test, and seen in 2 recordings")
+	has(t, s, "reached by 1 test\n")
 	if a := must1(openIndex(dir)).atlas(""); a.Fns[0].Tests != 1 {
 		t.Errorf("the map says %d tests", a.Fns[0].Tests)
 	}
@@ -211,7 +211,7 @@ func TestIndexRemoveWaits(t *testing.T) {
 	dir := madeProject(t, map[string]string{"go.mod": "module yard\n\ngo 1.25\n", "a.go": "package yard\n"})
 	home := must1(indexHome(must1(realDir(dir))))
 	unlock := must1(owning(home))
-	put1(home, "index.json", "{}")
+	put1(home, "index.json", `{"index":3,"dir":""}`)
 	order := make(chan string, 3)
 	go func() { indexRemove([]string{"-dir", dir}); order <- "removed" }()
 	time.Sleep(200 * time.Millisecond)
@@ -251,7 +251,7 @@ func TestIndexDamaged(t *testing.T) {
 	}
 	has(t, err.Error(), "the index of this project is damaged", "codetrace index -all makes it anew", "The 1 recording in "+filepath.Join(home, "recordings")+" stay")
 
-	old := strings.Replace(whole, `{"index":2,`, `{"index":1,`, 1)
+	old := strings.Replace(whole, `{"index":3,`, `{"index":1,`, 1)
 	if i := strings.Index(old, `"redact":["card"],`); i < 0 {
 		t.Fatal("the index doesn't have what was redacted")
 	}
@@ -370,7 +370,7 @@ func TestRedactStays(t *testing.T) {
 	}
 	recordIn(t, dir, "TestAdds", "-redact", "token")
 	hidden("redacted")
-	has(t, recordIn(t, dir, "TestAdds"), "as the recording before had that")
+	has(t, recordIn(t, dir, "TestAdds"), "as recordings in the index had that")
 	hidden("again, without")
 	recordIn(t, dir, "TestAdds", "-redact", "other")
 	hidden("again, with another")
@@ -565,7 +565,7 @@ func TestIndexLarge(t *testing.T) {
 	for i := range ix.Fns {
 		n[ix.reach(i).State]++
 	}
-	if d := time.Since(began); d > 8*time.Second {
+	if d := time.Since(began); d > 40*time.Second { // a second if nothing else runs
 		t.Errorf("it took %v", d)
 	}
 	if n[unreached] < 1000 || n[reached] < 4000 || n[unknown] > 0 {

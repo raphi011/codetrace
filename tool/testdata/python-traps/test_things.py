@@ -22,6 +22,9 @@ class ThingsTest(unittest.TestCase):
     def test_thing_ends(self):
         things.ends()
 
+    def test_thing_clash(self):
+        things.clash()
+
     def test_thing_odd(self):
         things.odd()
 

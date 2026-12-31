@@ -1,0 +1,62 @@
+package syscall
+
+// What codetrace index adds to Go's own package in the test programs that it builds: each program that is started is noted at that moment,
+// with its arguments. Go's own log of a test only has that a file was opened, and nothing of what syscall starts.
+
+// codetraceStarts is the file for it. Neither the tests nor what they start see the variable.
+var codetraceStarts = func() string {
+	v, _ := Getenv("CODETRACE_STARTS")
+	Unsetenv("CODETRACE_STARTS")
+	return v
+}()
+
+func codetraceDir(attr *ProcAttr) string {
+	if attr == nil {
+		return ""
+	}
+	return attr.Dir
+}
+
+func codetraceEnv(attr *ProcAttr) []string {
+	if attr == nil {
+		return nil
+	}
+	return attr.Env
+}
+
+// codetraceBuilds are the variables that decide what go puts into a program. Of all others nothing is noted, as they can be secret.
+var codetraceBuilds = [...]string{"GOFLAGS", "GOOS", "GOARCH", "CGO_ENABLED", "GOWORK", "GOEXPERIMENT"}
+
+func codetraceChosen(env []string) (out string) {
+	for _, s := range env {
+		for _, k := range codetraceBuilds {
+			if len(s) > len(k) && s[:len(k)] == k && s[len(k)] == '=' {
+				out += s + "\n"
+			}
+		}
+	}
+	return
+}
+
+// codetraceStarted writes how many texts follow, and then each with a zero byte at its end: the folder that the test is in, the one that
+// the program begins in, its path, what it is told about building and its arguments.
+func codetraceStarted(path string, args []string, dir string, env []string) {
+	if codetraceStarts == "" {
+		return
+	}
+	at, _ := Getwd()
+	n, digits := len(args)+4, []byte(nil)
+	for ; n > 0; n /= 10 {
+		digits = append([]byte{byte('0' + n%10)}, digits...)
+	}
+	b := append(digits, 0)
+	for _, s := range append([]string{at, dir, path, codetraceChosen(env)}, args...) {
+		b = append(append(b, s...), 0)
+	}
+	f, err := Open(codetraceStarts, O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC, 0o600)
+	if err != nil {
+		return
+	}
+	Write(f, b)
+	Close(f)
+}

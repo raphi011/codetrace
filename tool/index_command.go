@@ -21,7 +21,8 @@ const indexUsage = `codetrace index: which tests reach which code of a project
   codetrace index remove                 delete the index with its recordings
   codetrace find FUNCTION                the tests that reach a function, best first
 
-It is kept in the user's cache, not in the project. Add -h to any of them for its options.
+It is kept in the user's cache, not in the project. A test runs on its own under the language's coverage, and again only
+after a change that it can have to do with. Add -h to any of them for its options.
 `
 
 func indexCommand(args []string) {
@@ -77,7 +78,7 @@ func chosen(fl *flag.FlagSet) map[string]bool {
 // was locked.
 func owning(home string) (unlock func(), err error) {
 	for range 100 {
-		if err := os.MkdirAll(home, 0o700); err != nil {
+		if _, err := ownFolder(home); err != nil && !errors.Is(err, fs.ErrNotExist) { // it can go while this one looks
 			return nil, err
 		}
 		if unlock, err = lock(filepath.Join(home, "index.json")); err == nil || !errors.Is(err, fs.ErrNotExist) {
@@ -98,7 +99,7 @@ func changing(dir, lang string, anew bool) (ix *Index, a adapter, unlock func())
 	unlock, err = owning(home)
 	must(err)
 	ix, err = loadIndex(dir)
-	if errors.Is(err, errNoIndex) || err != nil && anew {
+	if errors.Is(err, errNoIndex) || err != nil && anew && !errors.Is(err, errNotOurs) {
 		ix, err = &Index{Version: indexVersion, Dir: dir}, nil
 	}
 	must(err)
@@ -120,6 +121,7 @@ func indexRefresh(args []string) {
 	var skip string
 	var short bool
 	dir, rest, fl := flags("index", "which tests reach which code. Runs each test on its own under the language's coverage, and later only those that changes can have to do with", args, func(fl *flag.FlagSet) {
+		fl.Usage = func() { fmt.Fprint(fl.Output(), indexUsage, "\nOptions of index:\n"); fl.PrintDefaults() }
 		lang = fl.String("lang", "", "language: "+builtin()+" (default: by the build file)")
 		pkg = fl.String("pkg", "", "run only the tests of this package or file, such as ./api. The others stay as they are")
 		run = fl.String("run", "", "regexp of the names of tests: run only these")
@@ -177,14 +179,16 @@ func indexRefresh(args []string) {
 // summary says what the index knows, and what it doesn't.
 func (ix *Index) summary() {
 	if ix.Tool != "" {
-		n, none := map[string]int{}, []string{}
+		n, none, apart := map[string]int{}, []string{}, 0
 		for i := range ix.Fns {
 			r := ix.reach(i)
 			if n[r.State]++; r.State == unreached {
 				none = append(none, ix.fname(i))
+			} else if r.Apart {
+				apart++
 			}
 		}
-		fmt.Printf("%s: %d reached by a test, %d that only run before or after the tests, %d reached by none, %d unknown\n", count(len(ix.Fns), "function", "functions"), n[reached], n[atStart], n[unreached], n[unknown])
+		fmt.Printf("%s: %d reached by a test, %d that only run before or after the tests, %d reached by none, %s%d unknown\n", count(len(ix.Fns), "function", "functions"), n[reached], n[atStart], n[unreached], apartSays(apart), n[unknown]-apart)
 		if len(none) > 0 {
 			fmt.Printf("  by none: %s\n", oneLine(listed(none)))
 		}
@@ -210,6 +214,9 @@ func (ix *Index) summary() {
 		}
 		if len(skipped) > 0 {
 			fmt.Printf("%s skipped: %s\n", count(len(skipped), "test was", "tests were"), oneLine(listed(skipped)))
+		}
+		for _, s := range ix.brokenSays() {
+			fmt.Println(calm(s))
 		}
 		for _, f := range few(ix.dark()) {
 			fmt.Println("  not looked at:", oneLine(f))
@@ -297,7 +304,9 @@ func (ix *Index) record(k take) (int, error) {
 		return -1, err
 	}
 	fmt.Printf("%d calls, %s -> %s\n", t.Check.Enters, t.Check.brief(), p)
-	if ix.Recordings[i].Test == "" {
+	if of := ix.Recordings[i].Of; of != "" {
+		fmt.Printf("it is of a part of %s, so it doesn't count as the recording of that\n", oneLine(of))
+	} else if ix.Recordings[i].Test == "" {
 		fmt.Printf("%s doesn't name exactly one test that the index knows, so the recording counts for none\n", oneLine(k.run))
 	}
 	return i, nil
@@ -338,6 +347,9 @@ func indexAdd(args []string) {
 		if o := ix.before(test); o >= 0 && t.digest().lessHidden(ix.Recordings[o]) {
 			die("%s: %v", files[i], errLessHidden)
 		}
+		if l, _ := ix.redactions(-1); t.digest().lessHidden(Recording{Redact: l}) {
+			fmt.Printf("%s: it can show values that other recordings of the index have redacted, with -redact %s\n", files[i], oneLine(inShell(strings.Join(l, "|"))))
+		}
 		k, err := ix.keepRecording(t, test, false)
 		must(err)
 		p, err := ix.recording(k)
@@ -349,6 +361,7 @@ func indexAdd(args []string) {
 	}
 }
 
+// indexRemove deletes only what codetrace wrote: see index_home.go.
 func indexRemove(args []string) {
 	dir, _, _ := flags("index remove", "delete the index with its recordings", args, nil)
 	dir, err := realDir(dir)
@@ -358,11 +371,18 @@ func indexRemove(args []string) {
 	if !exists(home, "index.json") {
 		die("%v", &noIndex{fromHere(dir)})
 	}
+	if !ownHome(home) {
+		die("%s isn't a folder that codetrace index made, so nothing there is deleted", home)
+	}
 	unlock, err := owning(home) // whoever makes or changes it comes to the end first
 	must(err)
 	defer unlock()
-	must(os.RemoveAll(home))
-	fmt.Println("deleted", home)
+	kept, err := removeIndex(home)
+	must(err)
+	fmt.Println("deleted the index in", home)
+	if kept != nil {
+		fmt.Println("this isn't from codetrace, so it stays:", oneLine(listed(kept)))
+	}
 }
 
 func find(args []string) {
@@ -435,9 +455,13 @@ func (ix *Index) found(fn, most int) {
 	case unreached:
 		fmt.Print("no test reaches it")
 	default:
-		fmt.Print("unknown")
+		if !r.Apart {
+			fmt.Print("unknown")
+		}
 	}
-	if r.Why != "" {
+	if r.Apart {
+		fmt.Print(oneLine(r.Why))
+	} else if r.Why != "" {
 		fmt.Printf(": %s", oneLine(r.Why))
 	}
 	fmt.Println()
@@ -455,6 +479,9 @@ func (ix *Index) found(fn, most int) {
 			if name = t.ID; t.Result != "passed" && t.Result != "" {
 				s = append(s, t.Result)
 			}
+			if t.Blind { // see plainly
+				s = append(s, "failed at first and "+t.Result+" when it ran again without what the index adds to Go's own library, so it may be flaky")
+			}
 		}
 		if h.Of > 0 {
 			s = append(s, fmt.Sprintf("runs %d of its %s", h.Ran, count(h.Of, "piece", "pieces")))
@@ -464,6 +491,8 @@ func (ix *Index) found(fn, most int) {
 		s = append(s, count(h.Fns, "function", "functions")+" in all")
 		if h.Gone {
 			s = append(s, "only in a recording. By its coverage it doesn't reach it now")
+		} else if h.Undated {
+			s = append(s, "and nobody knows whether something changed since")
 		} else if h.Old {
 			s = append(s, "before a change")
 		}

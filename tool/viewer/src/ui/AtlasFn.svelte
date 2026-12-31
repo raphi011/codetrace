@@ -14,7 +14,7 @@
   // One function: what is known of its tests, who calls it and whom it calls, its recordings and its source.
   let { i }: { i: number } = $props();
   const A = atlas!, D = A.D, f = $derived(D.fns[i]), is = $derived(STATES.find((s) => s.id === f.state)!), why = $derived(A.why(f)), src = $derived(A.source(i));
-  const now = $derived(f.hits.filter((h) => !h.old)), was = $derived(f.hits.filter((h) => h.old)), best = $derived(now.find((h) => h.test >= 0));
+  const now = $derived(f.hits.filter((h) => !h.old)), was = $derived(f.hits.filter((h) => h.old && !h.undated)), undated = $derived(f.hits.filter((h) => h.undated)), best = $derived(now.find((h) => h.test >= 0));
   const ink: Partial<Record<Kind, string>> = { com: 't-com', str: 't-str', raw: 't-str', num: 't-num', key: 't-key', op: 't-op' };
   const place = $derived({ file: f.file, line: f.line, col: 1 }), root = { T: { root: D.root } } as unknown as Model, ed = $derived(editors.pick(viewer.editor)), path = $derived(`${f.file}:${f.line}`);
   function open(e: Editor) { viewer.editor = e.id; viewer.keepUi(); if (e.url) { const a = document.createElement('a'); a.href = link(e, root, place); a.click(); } else void A.copy(command(e, root, place)); }
@@ -37,7 +37,7 @@
 </div>
 
 <section class="mt-4">
-  <p class="flex items-start gap-2 leading-relaxed"><span class="state-{f.state} mt-1.5 size-2.5 shrink-0 rounded-full" aria-hidden="true"></span><span class="min-w-0 wrap-anywhere"><strong class="font-semibold">{f.state === 'reached' ? `Reached by ${byTests(f)}` : f.state === 'unreached' ? 'No test reaches it' : f.state === 'start' ? 'Only runs before or after the tests' : 'Unknown'}</strong>{#if why}: {plain(why)}{:else if f.state !== 'reached'}. {is.says}.{/if}</span></p>
+  <p class="flex items-start gap-2 leading-relaxed"><span class="state-{f.state} mt-1.5 size-2.5 shrink-0 rounded-full" aria-hidden="true"></span><span class="min-w-0 wrap-anywhere"><strong class="font-semibold">{f.state === 'reached' ? `Reached by ${byTests(f)}` : f.state === 'unreached' ? 'No test reaches it' : f.state === 'start' ? 'Only runs before or after the tests' : f.state === 'apart' ? 'No test reaches it in its own process' : 'Unknown'}</strong>{#if f.state === 'apart'}{plain(why).replace(/^no test reaches it in its own process/, '')}.{:else if why}: {plain(why)}{:else if f.state !== 'reached'}. {is.says}.{/if}</span></p>
   {#if f.state === 'reached' && D.unlisted}<p class="mt-1 pl-4.5 text-[13px] text-mut">Files with tests have changed, so there may be more.</p>{/if}
   {#snippet hit(h: (typeof f.hits)[number])}
     <li class="flex flex-wrap items-baseline gap-x-2 border-t py-1.5 leading-snug">
@@ -48,6 +48,7 @@
   {/snippet}
   {#if now.length}<ul class="mt-2">{#each now as h}{@render hit(h)}{/each}</ul>{/if}
   {#if was.length}<p class="mt-3 text-[13px] text-mut">Before something changed, so they don't count:</p><ul class="mt-1 opacity-70">{#each was as h}{@render hit(h)}{/each}</ul>{/if}
+  {#if undated.length}<p class="mt-3 text-[13px] text-mut">Only recordings have it, and nobody knows whether something changed since:</p><ul class="mt-1 opacity-70">{#each undated as h}{@render hit(h)}{/each}</ul>{/if}
   {#if f.more}<p class="mt-1 text-[13px] text-mut">{f.more} more: codetrace find lists them.</p>{/if}
   {#if f.maybe}<p class="mt-1 text-[13px] text-mut">Of {count(f.maybe, 'more test')} nobody can tell.</p>{/if}
 </section>

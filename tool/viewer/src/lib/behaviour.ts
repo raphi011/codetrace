@@ -20,7 +20,7 @@ export interface Witness { title: string; test?: string; date: string; result?: 
 export type State = 'seen' | 'reached' | 'start' | 'unreached' | 'no code' | 'unknown';
 export interface Line { n: number; text: string; is: State }
 export interface Behaviour {
-  name: string; key: string; file: string; line: number; end: number; of?: string; panicked: string; state: State; why?: string; reached: number;
+  name: string; key: string; file: string; line: number; end: number; of?: string; panicked: string; state: State; why?: string; /** Only programs that tests start could run it. */ apart?: boolean; reached: number;
   code: Line[]; never: Place[]; unknown: Place[]; now: Observed | null; older: Observed[] | null; callers: Contact[]; callees: Contact[];
   recordings: Witness[] | null; missing: { test: string; /** It has a recording that says nothing about the code as it is now. */ has?: boolean; why?: string; do: string }[] | null; maybe?: string[]; notes?: string[];
 }
@@ -81,6 +81,7 @@ export function often(o: Observed): string {
 /** What the index says of the tests. */
 export function reach(b: Behaviour): string {
   if (b.state === 'reached' && !b.reached && b.now?.tests.length && !b.now.unnamed) return ''; // only recordings tell, and those have been counted
+  if (b.apart && b.why) return b.why[0].toUpperCase() + b.why.slice(1) + '.';
   const s = b.state === 'reached' ? (b.reached ? `As the code is now, ${count(b.reached, 'test reaches', 'tests reach')} it` : 'A recording has it, of a test that the index can’t tell') : b.state === 'start' ? 'It only runs before or after the tests, not in one' : b.state === 'unreached' ? 'No test reaches it' : 'Which tests reach it is unknown';
   return s + (b.why ? ': ' + b.why : '') + '.';
 }

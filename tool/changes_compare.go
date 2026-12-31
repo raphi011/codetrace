@@ -356,7 +356,7 @@ func sameParams(x, y Fn) (out [][2]int) {
 func weigh(path string, as, bs []string, add func(state, path, a, b string)) {
 	x, y := as[0], bs[0]
 	same := func(a, b string) bool {
-		return a == b || a != gone && b != gone && differ(tidy(a), tidy(b), false, nil) == nil && slices.Equal(typesIn(a), typesIn(b))
+		return a == b || a != gone && b != gone && differ(tidy(a), tidy(b), false, nil) == nil && slices.Equal(typesIn(a), typesIn(b)) && slices.Equal(numbersIn(a), numbersIn(b))
 	}
 	all := func(l []string) bool {
 		return !slices.ContainsFunc(l, func(s string) bool { return !same(l[0], s) })
@@ -519,6 +519,18 @@ func noOpaque(v string) string {
 }
 
 // typesIn are the names of all types in a value.
+// numbersIn gives the numbers of a value as they are written, in order: 1 and 1.0 are two things where a language writes them so.
+func numbersIn(v string) (out []string) {
+	unquoted(v, func(s string) string {
+		out = append(out, written.FindAllString(s, -1)...)
+		return s
+	})
+	slices.Sort(out)
+	return
+}
+
+var written = regexp.MustCompile(`[\pL\pN_.+-]*\d[\pL\pN_.+-]*`)
+
 func typesIn(v string) (out []string) {
 	unquoted(v, func(s string) string {
 		for _, t := range typeName.FindAllStringIndex(s, -1) {
@@ -558,13 +570,16 @@ type seenFn struct {
 	in       map[int]bool    // tests in which calls were compared
 	unlikeIn map[int]bool    // and those in which they differ
 	types    []string        // that only have another name
+	bare     []string        // values that stand where any type can, with nothing in the recording that tells which
+	errs     bool            // there were errors, of which only the text is known
 }
 
 // comparison is what all tests show together.
 type comparison struct {
-	fns   map[string]*seenFn // by the key of the function
-	roots map[int][]Diff     // by test: what the test itself calls
-	types map[string]string  // that only have another name now
+	fns     map[string]*seenFn // by the key of the function
+	roots   map[int][]Diff     // by test: what the test itself calls
+	types   map[string]string  // that only have another name now
+	generic map[string]bool    // types of which a value doesn't tell what they were made for
 }
 
 const diffsKept = 40
@@ -800,6 +815,119 @@ func (s *inRuns) each(of func(t *Trace, i int) string) []string {
 	return out
 }
 
+// loose are the words in the head of a function that let a value be of any type, or of several, where nothing better tells it.
+var loose = map[string]*regexp.Regexp{
+	"go":     regexp.MustCompile(`\b(any|interface|error)\b`),
+	"csharp": regexp.MustCompile(`\b(object|dynamic|I[A-Z]\w+|T[A-Z]\w*|[A-Z])\b`),
+	"jvm":    regexp.MustCompile(`\b(Object|Any|Number|Comparable|Serializable|[A-Z])\b`),
+}
+
+// untyped notes what in a value can be of any type without a sign of it: a recording has the names of types with fields, but not those of
+// numbers, texts, lists and maps, nor what a generic one was made for. Python's texts tell them.
+func (c *comparison) untyped(f *seenFn, r *inRuns, arg bool, k int, name string) {
+	t, n := r.ts[0], r.ts[0].Nodes[r.at[0]]
+	l := n.Out
+	if arg {
+		l = n.In
+	}
+	if k >= len(l) || t.Lang.ID == "python" {
+		return
+	}
+	found := func(path string) {
+		if len(f.bare) < 20 && !slices.Contains(f.bare, path) {
+			f.bare = append(f.bare, path)
+		}
+	}
+	if fl := t.Flow; fl != nil && n.Fn < len(fl.Fns) {
+		of := fl.Fns[n.Fn].Out
+		if arg {
+			of = fl.Fns[n.Fn].In
+		}
+		if k < len(of) {
+			w := walker{fl, c.generic, found, &f.errs}
+			w.at(of[k], l[k], name)
+			return
+		}
+	}
+	is, g := loose[t.Lang.ID], t.Fns[n.Fn]
+	if is == nil {
+		is = loose["jvm"]
+	}
+	if lines := strings.Split(t.Files[g.File], "\n"); g.Line > 0 && g.Line <= len(lines) && !is.MatchString(strings.Join(lines[g.Line-1:min(max(g.Body, g.Line), len(lines))], "\n")) {
+		return
+	}
+	w := walker{&Flow{}, c.generic, found, &f.errs}
+	w.any(l[k], name)
+}
+
+// walker goes through a value beside its type.
+type walker struct {
+	fl      *Flow
+	generic map[string]bool
+	found   func(path string)
+	errs    *bool
+}
+
+func (w walker) at(typ int, v, path string) {
+	if typ < 0 || typ >= len(w.fl.Types) {
+		return
+	}
+	t := w.fl.Types[typ]
+	switch {
+	case t.Any:
+		w.any(v, path)
+	case t.K == "ptr":
+		w.at(t.El, strings.TrimPrefix(strings.TrimSpace(v), "&"), path)
+	case t.K == "list" || t.K == "" && t.El > 0: // or an array
+		n := 0
+		for _, p := range parts(strings.TrimSpace(v)) {
+			x, k := run(p)
+			w.at(t.El, x, fmt.Sprintf("%s[%d]", path, n))
+			n += k
+		}
+	case t.K == "map":
+		m := pairs(parts(strings.TrimSpace(v)))
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			w.at(t.El, m[k], path+"["+k+"]")
+		}
+	case t.K == "struct":
+		_, rest := typeOf(strings.TrimSpace(v))
+		m := pairs(parts(rest))
+		for _, f := range t.F {
+			if x, ok := m[f.N]; ok {
+				w.at(f.T, x, path+"."+f.N)
+			}
+		}
+	}
+}
+
+// any looks at a value that stands where one of any type can.
+func (w walker) any(v, path string) {
+	v = strings.TrimSpace(v)
+	switch {
+	case v == "" || v == gone || v == "nil" || v == "null" || v == "func" || strings.HasPrefix(v, "…") || strings.HasPrefix(strings.TrimLeft(v, "&"), "struct {") || strings.Contains(v, redacted) && !strings.Contains(v, "{"):
+		return // and a redacted or cut one is told as such
+	case strings.HasPrefix(v, `error("`):
+		*w.errs = true
+		return
+	}
+	name, rest := typeOf(v)
+	name = strings.TrimLeft(name, "&")
+	if name == "" || w.generic[name[strings.LastIndex(name, ".")+1:]] {
+		w.found(path)
+		return
+	}
+	m := pairs(parts(rest))
+	for i, t := range w.fl.Types { // the same fields: it is this one, or like it
+		if t.K == "struct" && len(m) > 0 && !slices.ContainsFunc(slices.Collect(maps.Keys(m)), func(k string) bool {
+			return !strings.HasPrefix(k, "…") && !slices.ContainsFunc(t.F, func(f FlowField) bool { return f.N == k })
+		}) {
+			w.at(i, rest, path)
+			return
+		}
+	}
+}
+
 func (c *comparison) values(f *seenFn, x, y *inRuns, add func(Diff)) {
 	p, q := x.fn(), y.fn()
 	one := func(kind, what string, va, vb []string) (found map[string]string) {
@@ -848,6 +976,7 @@ func (c *comparison) values(f *seenFn, x, y *inRuns, add func(Diff)) {
 	for _, s := range sameParams(p, q) {
 		name := cmp.Or(strings.Trim(q.Params[s[1]], "_"), fmt.Sprintf("argument %d", s[1]+1))
 		had := one("argument", name, x.each(nth(in, s[0])), y.each(nth(in, s[1])))
+		c.untyped(f, y, true, s[1], name)
 		if never {
 			continue
 		}
@@ -905,6 +1034,7 @@ func (c *comparison) values(f *seenFn, x, y *inRuns, add func(Diff)) {
 				name = fmt.Sprintf("result %d", k+1)
 			}
 			one("result", name, x.each(nth(out, k)), y.each(nth(out, k)))
+			c.untyped(f, y, false, k, name)
 		}
 		return
 	}

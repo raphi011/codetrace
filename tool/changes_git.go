@@ -104,12 +104,99 @@ func bothEnds(dir, base, head string, own []string) (b, h Side, warn []string, e
 		return
 	}
 	const deeper = "This clone is shallow, so git doesn't know where %s left %s. Get the rest with git fetch --unshallow"
-	several := func(all []string, name string) error {
-		l := []string{}
-		for _, c := range all {
-			l = append(l, c[:10])
+	few := func(l []string) string {
+		if len(l) > 5 {
+			return fmt.Sprintf("%s and %d more", strings.Join(l[:5], ", "), len(l)-5)
 		}
-		return fmt.Errorf("%s and %s were merged into each other, so there are several places where they parted: %s. Name one of them with -base", h.Name, name, strings.Join(l, ", "))
+		return strings.Join(l, ", ")
+	}
+	called := func(c string) string { return strings.TrimSpace(c[:10] + " " + oneLine(cut(subjectOf(dir, c), 60))) }
+	// extra is what a comparison with one of several places tells beside what the head did: what both got through the other places.
+	extra := func(c string, all []string) string {
+		args, l := []string{"rev-list", "--count"}, []string{}
+		for _, o := range all {
+			if o != c {
+				args, l = append(args, o), append(l, called(o))
+			}
+		}
+		n, err := gitOut(dir, append(args, "^"+c, "--")...)
+		k, no := strconv.Atoi(strings.TrimSpace(n))
+		if err != nil || no != nil {
+			return "what both have through " + few(l)
+		}
+		return fmt.Sprintf("%s that both have through %s", count(k, "commit", "commits"), few(l))
+	}
+	several := func(all []string, name string) error {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s and %s were merged into each other, so there are several places where they parted. Name one of them with -base. With each of them some of what both have already is told as if %s had done it:", h.Name, name, h.Name)
+		for i, c := range all {
+			if i == 5 {
+				fmt.Fprintf(&b, "\n  and %d more: git merge-base --all %s %s", len(all)-5, inShell(cmp.Or(head, "HEAD")), inShell(name))
+				break
+			}
+			fmt.Fprintf(&b, "\n  -base %s (%s): %s", c[:10], oneLine(cut(subjectOf(dir, c), 60)), extra(c, all))
+		}
+		return errors.New(b.String())
+	}
+	full := func(ref string) string {
+		s, err := gitOut(dir, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", ref)
+		if err != nil || !strings.HasPrefix(s, "refs/") {
+			return ""
+		}
+		return strings.TrimSpace(s)
+	}
+	here, _ := gitOut(dir, "symbolic-ref", "--quiet", "HEAD")
+	here = strings.TrimSpace(here)
+	mine := here
+	if head != "" && h.Commit != at {
+		mine = "refs/heads/" + head
+	}
+	// same tells that a branch elsewhere is the copy of this one. main compares with that, but develop with main.
+	same := func(r string) bool {
+		n := r[strings.LastIndex(r, "/")+1:]
+		return n != "main" && n != "master" && mine == "refs/heads/"+n
+	}
+	// Branches that the head can have been made from. Of a fork, origin can be far behind.
+	refs := []string{full("refs/remotes/origin/HEAD"), full("refs/remotes/upstream/HEAD")}
+	for _, n := range mainNames {
+		for _, in := range []string{"refs/remotes/origin/", "refs/remotes/upstream/", "refs/heads/"} {
+			if in == "refs/heads/" || !same(in+n) {
+				refs = append(refs, in+n)
+			}
+		}
+	}
+	if r := full(strings.TrimPrefix(mine, "refs/heads/") + "@{upstream}"); slices.Contains(mainNames, r[strings.LastIndex(r, "/")+1:]) && !same(r) { // any other can be the copy of the same branch
+		refs = append(refs, r)
+	}
+	type left struct {
+		name   string
+		n      int // commits since
+		places []string
+	}
+	var mains []left
+	alone := "" // one that has no commit in common with the head
+	for i, r := range refs {
+		if r == "" || slices.Contains(refs[:i], r) || r == mine {
+			continue // it is what is compared
+		}
+		c, err := commitOf(dir, r)
+		if err != nil {
+			continue
+		}
+		short := strings.TrimPrefix(strings.TrimPrefix(r, "refs/heads/"), "refs/remotes/")
+		all := meet(c)
+		if all == nil {
+			alone = cmp.Or(alone, short)
+			continue
+		}
+		s, err := gitOut(dir, "rev-list", "--count", h.Commit, "^"+c, "--")
+		n, no := strconv.Atoi(strings.TrimSpace(s))
+		if n == 0 && i > 1 && !h.Tree && !slices.Contains([]string{"main", "master"}, short[strings.LastIndex(short, "/")+1:]) {
+			continue // all of it is in develop already, so there it would change nothing
+		}
+		if err == nil && no == nil {
+			mains = append(mains, left{short, n, all})
+		}
 	}
 	if base != "" {
 		c, err := commitOf(dir, base)
@@ -128,55 +215,31 @@ func bothEnds(dir, base, head string, own []string) (b, h Side, warn []string, e
 			b.Name, c = "where "+h.Name+" left "+base, all[0]
 		}
 		b.Commit = c
+		for _, m := range mains {
+			if len(m.places) > 1 && slices.Contains(m.places, c) {
+				warn = append(warn, fmt.Sprintf("%s is only one of %d places where %s and %s parted, as they were merged into each other. So it is also told as if %s had done it: %s.", c[:10], len(m.places), h.Name, m.name, h.Name, extra(c, m.places)))
+				break
+			}
+		}
 	} else {
-		full := func(ref string) string {
-			s, err := gitOut(dir, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", ref)
-			if err != nil || !strings.HasPrefix(s, "refs/") {
-				return ""
-			}
-			return strings.TrimSpace(s)
-		}
-		here, _ := gitOut(dir, "symbolic-ref", "--quiet", "HEAD")
-		here = strings.TrimSpace(here)
-		mine := here
-		if head != "" && h.Commit != at {
-			mine = "refs/heads/" + head
-		}
-		refs := []string{full("refs/remotes/origin/HEAD"), "refs/remotes/origin/main", "refs/remotes/origin/master",
-			full("refs/remotes/upstream/HEAD"), "refs/remotes/upstream/main", "refs/remotes/upstream/master", "refs/heads/main", "refs/heads/master"} // of a fork, origin can be far behind
-		if r := full(strings.TrimPrefix(mine, "refs/heads/") + "@{upstream}"); slices.Contains(mainNames, r[strings.LastIndex(r, "/")+1:]) { // any other can be the copy of the same branch
-			refs = append(refs, r)
-		}
-		nearest, name, cut := -1, "", ""
-		var places []string
-		for i, r := range refs {
-			if r == "" || slices.Contains(refs[:i], r) || r == mine {
-				continue // it is what is compared
-			}
-			c, err := commitOf(dir, r)
-			if err != nil {
-				continue
-			}
-			short := strings.TrimPrefix(strings.TrimPrefix(r, "refs/heads/"), "refs/remotes/")
-			all := meet(c)
-			if all == nil {
-				cut = cmp.Or(cut, short)
-				continue
-			}
-			s, err := gitOut(dir, "rev-list", "--count", h.Commit, "^"+c, "--")
-			if n, no := strconv.Atoi(strings.TrimSpace(s)); err == nil && no == nil && (nearest < 0 || n < nearest) {
-				nearest, places, name = n, all, short
+		var near *left
+		for i := range mains {
+			if m := &mains[i]; near == nil || m.n < near.n {
+				near = m
 			}
 		}
 		switch {
-		case len(places) > 1:
-			return b, h, nil, several(places, name)
-		case nearest >= 0:
-			b.Name, b.Commit = "where "+h.Name+" left "+name, places[0]
-		case cut != "" && shallow:
-			return fail(deeper, h.Name, cut)
+		case near != nil && len(near.places) > 1:
+			return b, h, nil, several(near.places, near.name)
+		case near != nil:
+			b.Name, b.Commit = "where "+h.Name+" left "+near.name, near.places[0]
+		case alone != "" && shallow:
+			return fail(deeper, h.Name, alone)
 		case h.Tree:
 			b.Name, b.Commit = "HEAD", at
+			if !slices.Contains(mainNames, strings.TrimPrefix(here, "refs/heads/")) {
+				warn = append(warn, "There is no main branch here to compare with, such as main or develop, so only what isn't committed is told. If this branch has commits of its own, name with -base what it was made from.")
+			}
 		default:
 			return fail("there is no main branch to compare with. Name a commit with -base")
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -82,7 +83,7 @@ func (ix *Index) since(r *Recording, at map[string]int) {
 	}
 
 	// What the test reaches by a coverage of the code as it is now.
-	i := ix.test(r.Test)
+	i := ix.test(cmp.Or(r.Test, r.Of))
 	if i < 0 || !ix.Tests[i].Told || ix.Tests[i].State != fresh || ix.Groups[ix.Tests[i].Group] == nil {
 		return
 	}
@@ -227,6 +228,9 @@ func (ix *Index) age(r Recording) (a Age) {
 	}
 	if more != nil {
 		a.Old, a.Says = true, []string{"since it was recorded, " + oneLine(strings.Join(more, ", and "))}
+	}
+	if i := ix.test(cmp.Or(r.Test, r.Of)); i >= 0 && ix.broken(ix.Tests[i].Group) != "" {
+		a.Says = append(a.Says, "its test can't be built or can't run with the code as it is now, so nobody knows whether it still does this")
 	}
 	switch {
 	case !r.Since.Known:

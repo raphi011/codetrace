@@ -301,6 +301,9 @@ func TestBehaviourIndex(t *testing.T) {
 	}
 	s := pageOf(t, map[string]any{"fn": b, "lang": ix.Lang, "served": true}, nil, "behaviour")
 	has(t, s, "till.Till.Pay: 1,004 calls in 3 recordings of 3 tests. 200 more were only counted", "3 tests reach it", "Panicked at line 9", `amount = 3, note = "a" → 2, nil`, `amount = 3, note = "a" → 2, "too much"`, "never 15", "page ?fn=till%2Ftill.go%7CTill.take")
+	other := *b
+	other.State, other.Apart, other.Why = unknown, true, apartFirst+"1 test starts one"
+	has(t, pageOf(t, map[string]any{"fn": &other, "lang": ix.Lang, "served": true}, nil, "behaviour"), ". No test reaches it in its own process. 1 test starts one.")
 
 	// Serve has the same, and a call leads into its recording.
 	d, _, get := shelfOf(t)

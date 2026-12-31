@@ -92,7 +92,7 @@ export interface Trace {
   /** Files that this machine doesn't have like this. */ disk?: Record<string, 'changed' | 'gone'>;
   /** Calls that took the path of an earlier one, and functions that the notes hide. */ same: number[]; hides: number[];
   said: Verdict;
-  /** Missing if the recording can't tell objects apart. `more` were only seen inside others and never seen to change, `over` aren't in the list only because it is full. `full` had a number when the recorder gave no more, and nobody counts those that came later. */ objects?: { list: Thing[]; more?: number; over?: number; full?: number };
+  /** Missing if the recording can't tell objects apart. `more` were only seen inside others and never seen to change, and in `dim` of these changes can be missing. `over` aren't in the list only because it is full. `full` had a number when the recorder gave no more, and nobody counts those that came later. */ objects?: { list: Thing[]; more?: number; dim?: number; over?: number; full?: number };
   origin: Origins;
 }
 /** Where values came from, see ../../../origin_page.go. */

@@ -291,16 +291,23 @@ var step = regexp.MustCompile(`^(?:\.([\pL\pN_$]+)|\[("(?:[^"\\]|\\.)*"|\d+)\])`
 // field follows .Name, [0] and ["key"] into a tidied value. A field that a base class hides has a name such as Base.id. Of two with one
 // name nobody can tell which is meant, so there is none.
 func field(v, path string) (string, bool) {
+	v, err := fieldOf(v, path)
+	return v, err == nil
+}
+
+var errNoField = errors.New("there is no such field")
+
+func fieldOf(v, path string) (string, error) {
 	for path != "" {
 		m := step.FindStringSubmatch(path)
 		if m == nil {
-			return "", false
+			return "", errNoField
 		}
 		if n, ok := (&reader{s: v}).name(); ok { // map, or what tidy left of a type
 			v = v[n:]
 		}
 		if len(v) < 2 {
-			return "", false
+			return "", errNoField
 		}
 		parts := split(v[1 : len(v)-1])
 		if path[0] == '.' {
@@ -312,7 +319,7 @@ func field(v, path string) (string, bool) {
 				}
 			}
 			if v = x; hits != 1 || v == "" {
-				return "", false
+				return "", errNoField
 			}
 			continue
 		}
@@ -331,35 +338,46 @@ func field(v, path string) (string, bool) {
 				i -= n
 			}
 			if v == "" {
-				return "", false
+				return "", errNoField
 			}
 			continue
 		}
-		want, ok := m[2], false
+		n := 0
 		for _, p := range parts {
-			if k, x, is := pair(p); is && k == want {
-				v, ok = x, true
-				break
+			if k, x, is := pair(p); is && k == m[2] {
+				v = x
+				n++
 			}
 		}
-		if !ok || v == "" {
-			return "", false
+		if n > 1 { // such as 1 and int64(1), or two objects
+			return "", fmt.Errorf("several have the key %s, and nothing tells which one is meant", cut(m[2], 60))
+		}
+		if n == 0 || v == "" {
+			return "", errNoField
 		}
 	}
-	return v, true
+	return v, nil
 }
 
 // within looks a name up among recorded names, following fields when the exact name isn't there.
 func within(names, vals []string, name string) (string, bool) {
-	best, res := -1, ""
+	v, err := withinOf(names, vals, name)
+	return v, err == nil
+}
+
+func withinOf(names, vals []string, name string) (res string, err error) {
+	best := -1
+	err = errNoField
 	for i, n := range names {
 		if i < len(vals) && n != "" && strings.HasPrefix(name, n) && len(n) > best {
-			if v, ok := field(tidy(vals[i]), name[len(n):]); ok {
-				best, res = len(n), v
+			if v, no := fieldOf(tidy(vals[i]), name[len(n):]); no == nil {
+				best, res, err = len(n), v, nil
+			} else if best < 0 && no != errNoField {
+				err = no
 			}
 		}
 	}
-	return res, best >= 0
+	return
 }
 
 // ---- what ran
@@ -1133,6 +1151,14 @@ func (t *Trace) prove(e *Ev) error {
 		return fmt.Errorf(`evidence needs a name and a value. An empty text is "\"\""`)
 	}
 	var got []string
+	var unclear error // which one is meant
+	see := func(v string, err error) {
+		if err == nil {
+			got = append(got, v)
+		} else if err != errNoField {
+			unclear = err
+		}
+	}
 	switch {
 	case e.Name == "return" || strings.HasPrefix(e.Name, "return.") || strings.HasPrefix(e.Name, "return["):
 		nm, k := e.Name, 0
@@ -1146,21 +1172,15 @@ func (t *Trace) prove(e *Ev) error {
 			nm = nm[len("return"):]
 		}
 		if k < len(n.Out) {
-			if v, ok := field(tidy(n.Out[k]), nm); ok {
-				got = append(got, v)
-			}
+			see(fieldOf(tidy(n.Out[k]), nm))
 		}
 		if n.Panic > 0 {
 			return fmt.Errorf("%s %s, so it returned nothing", where, t.Lang.Panicked)
 		}
 	case n.Threw != "" && (e.Name == "threw" || strings.HasPrefix(e.Name, "threw.")):
-		if v, ok := field(tidy(n.Threw), e.Name[len("threw"):]); ok {
-			got = append(got, v)
-		}
+		see(fieldOf(tidy(n.Threw), e.Name[len("threw"):]))
 	case strings.HasPrefix(e.Name, "after "):
-		if v, ok := within(f.Params, n.Post, e.Name[6:]); ok {
-			got = append(got, v)
-		}
+		see(withinOf(f.Params, n.Post, e.Name[6:]))
 	default:
 		if e.Line > 0 {
 			if err := inside(); err != nil {
@@ -1171,19 +1191,20 @@ func (t *Trace) prove(e *Ev) error {
 			return fmt.Errorf("line %d isn't in a loop, so it has no round %d", e.Line, e.Round)
 		}
 		if (e.Line == 0 || e.Line == f.Line) && e.Round == 0 {
-			if v, ok := within(f.Params, n.In, e.Name); ok {
-				got = append(got, v)
-			}
+			see(withinOf(f.Params, n.In, e.Name))
 		}
 		if e.Line > 0 {
 			for _, v := range n.Vals {
 				if v.Line == e.Line {
-					if x, ok := within(v.N, v.V, e.Name); ok && (e.Round == 0 || t.roundOf(e.Call, e.Line, v.Q) == e.Round) {
-						got = append(got, x)
+					if e.Round == 0 || t.roundOf(e.Call, e.Line, v.Q) == e.Round {
+						see(withinOf(v.N, v.V, e.Name))
 					}
 				}
 			}
 		}
+	}
+	if unclear != nil {
+		return fmt.Errorf("%s in %s: %w", e.Name, where, unclear)
 	}
 	if len(got) == 0 {
 		var lines []string

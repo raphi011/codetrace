@@ -100,6 +100,7 @@ type atlasHit struct {
 	Of        int  `json:"of"` // 0 if only a recording tells
 	Fns       int  `json:"fns"`
 	Old       bool `json:"old,omitempty"`
+	Undated   bool `json:"undated,omitempty"` // with Old: nobody knows whether something changed
 	Recording int  `json:"recording"`
 	Call      int  `json:"call"`
 }
@@ -254,7 +255,7 @@ func (ix *Index) cover(n int, not map[string]bool) (out []atlasNext) {
 func (ix *Index) atlas(at string) *atlas {
 	a := &atlas{Title: "Map of " + oneLine(cmp.Or(ix.Module, filepath.Base(ix.Dir))), Module: oneLine(ix.Module), Root: ix.Dir, Lang: ix.Lang, Tool: ix.Tool, Date: ix.Date,
 		Pkgs: []atlasPkg{}, Fns: []atlasFn{}, Whys: []string{}, Edges: []atlasEdge{}, Flows: []atlasFlow{}, Starts: []int{}, Doors: []int{}, Hot: []atlasHot{}, Tests: []atlasTest{}, Recs: []atlasRecording{}, Pages: []atlasPage{},
-		Files: map[string]string{}, Dark: append([]string{}, ix.dark()...), Notes: append([]string{}, ix.notes()...), Unlisted: ix.Unlisted, Known: atlasKnown{States: map[string]int{}}, ix: ix, opt: at}
+		Files: map[string]string{}, Dark: append([]string{}, ix.dark()...), Notes: append(append([]string{}, ix.brokenSays()...), ix.notes()...), Unlisted: ix.Unlisted, Known: atlasKnown{States: map[string]int{}}, ix: ix, opt: at}
 	calmList(oneLine, a.Dark)
 	calmList(calm, a.Notes)
 	a.functions()
@@ -402,13 +403,19 @@ func (ix *Index) within(pkg string) string {
 	return strings.TrimPrefix(pkg, ix.Module+cmp.Or(ix.Lang.PkgSep, "/"))
 }
 
+// apartly is a state that only the map has, as it counts them: see Reach.Apart.
+const apartly = "apart"
+
 func (a *atlas) function(i int) (atlasFn, string) {
 	ix, f, r := a.ix, a.ix.Fns[i], a.ix.reach(i)
 	out := atlasFn{Name: oneLine(ix.fname(i)), Own: oneLine(f.Name), File: oneLine(f.File), Line: f.Line, End: f.End, Lit: f.Lit, In: -1, Old: f.Old, State: r.State, Hits: []atlasHit{}, Maybe: len(r.Maybe), Seen: []atlasSeen{}}
+	if r.Apart {
+		out.State = apartly
+	}
 	out.Tests, out.Others = r.tests(ix)
 	for _, h := range r.Hits {
 		if len(out.Hits) < mostHits {
-			out.Hits = append(out.Hits, atlasHit{h.Test, h.Ran, h.Of, h.Fns, h.Old, h.Recording, h.Call})
+			out.Hits = append(out.Hits, atlasHit{h.Test, h.Ran, h.Of, h.Fns, h.Old, h.Undated, h.Recording, h.Call})
 		} else {
 			out.More++
 		}

@@ -842,9 +842,6 @@ func (r *Review) view(path, out string, quiet bool) {
 		out = strings.TrimSuffix(path, ".json") + ".html"
 	}
 	v := r.page(path)
-	if v.Findings == nil {
-		die("the review has no findings yet")
-	}
 	var all []*Trace
 	for _, f := range v.Findings {
 		all = slices.Concat(all, f.Proof.Before, f.Proof.After)

@@ -262,6 +262,9 @@ func TestHistory(t *testing.T) {
 		{"it may have been behind the cut", []event{in(1, "T#1{a: 1, …}"), val(1, "T#1{a: 1, b: 2}"), out(1, "T#1{b: 2, …}")}, []string{"first in"}},
 		{"a function comes", []event{in(1, "T#1{f: nil}"), out(1, "T#1{f: func}")}, []string{"first in", "changed f nil -> func"}},
 		{"names with blanks and brackets", []event{in(1, "a.pays (an order).Fake#1{n: 1, b: Box<int[]>#2{v: 1}}"), out(1, "a.pays (an order).Fake#1{n: 1, b: Box<int[]>#2{v: 2}}")}, []string{"first in"}},
+		{"a field with the name of a type", []event{in(1, "a.T{T: #1{set: 1}}"), val(1, "a.T{T: #1{set: U#2{n: 1}}}"), val(1, "a.T#1{set: U#2{n: 1}, y: 2}"), out(1, "[a.T{T: #1{set: 3}}]")},
+			[]string{"first in", "changed set 1 -> U #2", "changed y  -> 2", "changed set U #2 -> 3", "changed y 2 -> "}},
+		{"a field with the name of its type", []event{in(1, "a.T#1{T: {set: [1]}}"), out(1, "a.T#1{T: {set: [2]}}")}, []string{"first in", "changed T {set: [1]} -> {set: [2]}"}},
 		{"what can't be read", []event{in(1, "T#1{{a}: 1}"), out(1, "T#1{{a}: 2}")}, []string{"first in"}},
 		{"what is in it is an object, too", []event{in(1, "T#1{s: U#2{n: 1}}"), out(1, "T#1{s: U#2{n: 2}}")}, []string{"first in"}},
 	} {
@@ -323,6 +326,33 @@ func TestHistory(t *testing.T) {
 }
 
 // What is left out is counted by its reason: that an object never changed is only said of those that were compared.
+// An object that was only seen inside others can have changed where its values can't be compared.
+func TestHistoryDim(t *testing.T) {
+	src := `package yard
+
+type Crate struct{ Tags map[any]int }
+
+func Tag(c *Crate) { c.Tags[int64(1)]++ }
+`
+	dir := madeProject(t, map[string]string{"go.mod": "module yard\n\ngo 1.25\n", "yard.go": src, "yard_test.go": `package yard
+
+import "testing"
+
+func TestTag(t *testing.T) { Tag(&Crate{map[any]int{1: 1, int64(1): 1}}) }
+`})
+	tr := recorded(t, "-dir", dir, "-run", "TestTag")
+	if o := tr.Objects; o == nil || o.More != 1 || o.Dim != 1 {
+		t.Fatalf("%+v", o)
+	}
+	const says = "1 more was only seen inside others and never seen to change, so there is no history. In 1 of them changes can be missing."
+	has(t, printed(t, func() { tr.listObjects("", true) }), says)
+	has(t, pageOf(t, tr, nil, "objects"), says)
+	e := Ev{Call: 0, Name: "after c.Tags[1]", Value: text("2")}
+	if err := tr.prove(&e); err == nil || !strings.Contains(err.Error(), "several have the key 1") {
+		t.Errorf("evidence on one of two keys: %v", err)
+	}
+}
+
 func TestHistoryLimits(t *testing.T) {
 	p := kt("fun a(o) {\n  x\n}\n", []Fn{{Name: "a", Line: 1, Body: 1, End: 3, Params: []string{"o"}, Results: []string{""}}}, [][5]int{{0, 1, 11, 3, 1}})
 	p.Objects = true

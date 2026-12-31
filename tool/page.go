@@ -56,7 +56,7 @@ type verdict struct {
 }
 
 func dataOf(data any, edit *Editing) *pageData {
-	d, p := &pageData{}, &pool{}
+	d, p := &pageData{Values: []string{}, Codes: []pageCode{}, Runs: []pageRun{}}, &pool{}
 	add := func(t *Trace) int {
 		w := p.share(t)
 		w.Flow = nil // the page only gets what follows from it

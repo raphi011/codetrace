@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { TriangleAlert } from '@lucide/svelte';
-  import { about, ORDER, RAN, STATES, tally, type When } from '../lib/changes.svelte';
+  import { about, ORDER, RAN, STATES, tally, unseen, type When } from '../lib/changes.svelte';
   import { nav } from '../lib/history.svelte';
   import { licences } from '../lib/licences.svelte';
   import { shelf } from '../lib/shelf.svelte';
@@ -15,7 +15,7 @@
   const BIG = 120, ink = (s: string) => (s === 'differs' ? 'text-accent' : s === 'unrun' || s === 'unknown' || s === 'unrecorded' ? 'text-warn' : 'text-mut');
   const c = $derived(C.count), parts = $derived(([['recorded', c.recorded], ['tested', c.tested], ['start', c.start], ['unrun', c.unrun], ['unknown', c.unknown]] as const).filter(([, n]) => n));
   const bar: Record<string, string> = { recorded: 'bg-accent', tested: 'bg-accent/40', start: 'bg-mut/40', unrun: 'bg-warn', unknown: 'bg-warn/40' }, told: Record<string, string> = { recorded: 'ran in a recorded test', tested: 'ran only in other tests', start: 'ran only before or after the tests', unrun: 'ran in no test', unknown: 'unknown' };
-  const left = $derived(C.fns!.map((f) => ({ f, lines: (f.lines || []).filter((l) => l.ran === 'unrun' || l.ran === 'unknown') })).map((x) => ({ ...x, whys: [...new Set(x.lines.map((l) => l.why).filter(Boolean))] })).filter((x) => x.lines.length));
+  const left = $derived(unseen(C));
   const side = (s: Side) => (s.tree ? `, on ${s.commit.slice(0, 10)}` : ` at ${s.commit.slice(0, 10)}`) + (s.subject ? ` (${s.subject})` : '');
   let box: HTMLElement;
   onMount(() => { box.focus({ preventScroll: true }); return nav.keep('changes', { save: () => box.scrollTop, restore: (y: number) => { box.scrollTop = y; } }); });
@@ -114,12 +114,11 @@
       {/each}
     {/if}
 
-    {#if left.length}
-      <section class="mt-12"><h2 class={h2}>Changed lines that no test ran</h2>
-        <ul class="mt-2">{#each left as { f, lines, whys }}<li class="flex flex-wrap gap-x-4 border-t py-2 {small}"><span class="font-mono font-semibold wrap-anywhere">{f.name}</span><span class="font-mono text-mut wrap-anywhere">{f.file}</span><span class="font-mono wrap-anywhere">{lines.slice(0, 20).map((l) => l.op + l.n + (l.ran === 'unknown' ? '?' : '')).join(' ')}{lines.length > 20 ? ` and ${lines.length - 20} more` : ''}</span>{#each whys as w}<span class="basis-full wrap-anywhere text-mut">{w}</span>{/each}</li>{/each}</ul>
-        {#if left.some((x) => x.lines.some((l) => l.ran === 'unknown'))}<p class="mt-1 text-mut {small}">With a question mark nobody knows whether one did.</p>{/if}
+    {#each left as { head, fns }}
+      <section class="mt-12"><h2 class={h2}>{head}</h2>
+        <ul class="mt-2">{#each fns as { f, lines, whys }}<li class="flex flex-wrap gap-x-4 border-t py-2 {small}"><span class="font-mono font-semibold wrap-anywhere">{f.name}</span><span class="font-mono text-mut wrap-anywhere">{f.file}</span><span class="font-mono wrap-anywhere">{lines.slice(0, 20).map((l) => l.op + l.n).join(' ')}{lines.length > 20 ? ` and ${lines.length - 20} more` : ''}</span>{#each whys as w}<span class="basis-full wrap-anywhere text-mut">{w}</span>{/each}</li>{/each}</ul>
       </section>
-    {/if}
+    {/each}
 
     {#if C.further!.length}
       <section class="mt-12"><h2 class={h2}>Not changed, but different</h2><p class="mt-1 text-mut {small}">The code of these is the same. What they get or use isn't.</p>

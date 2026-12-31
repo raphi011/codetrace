@@ -262,7 +262,7 @@ func TestChanges(t *testing.T) {
 	if after := sum(t, dir); before != after {
 		t.Error("the repository isn't as it was")
 	}
-	if es, err := os.ReadDir(filepath.Join(filepath.Dir(cachePath()), "index")); err == nil && len(es) > 0 {
+	if es, err := os.ReadDir(filepath.Join(filepath.Dir(cachePath()), "codetrace-index")); err == nil && len(es) > 0 {
 		t.Errorf("an index was left: %v", es)
 	}
 	for name, want := range map[string]string{"stand.Buy": unlike, "stand.discount": unlike, "stand.Sum": sameSeen, "stand.add": isNew, "stand.round": isGone, "stand.stamp": varies,
@@ -565,6 +565,8 @@ func TestCompareRuns(t *testing.T) {
 		{"a type that varies", [][]string{{`0 F -> T{N:1}`}, {`0 F -> U{N:1}`}}, [][]string{{`0 F -> U{N:1}`}, {`0 F -> U{N:1}`}}, `varies type the type of result T U`},
 		{"a type that only has another name", [][]string{{`0 F -> [Old{N:1}]`}}, [][]string{{`0 F -> [New{N:1}]`}}, ``},
 		{"a field that nobody looks into", [][]string{{`0 F -> T{N:1}`}}, [][]string{{`0 F -> T{N:1,·mu:sync.Mutex{…}}`}}, ``},
+		{"a number written another way", [][]string{{"0 F -> 1"}}, [][]string{{"0 F -> 1.0"}}, "differs result result 1 1.0"},
+		{"such a number in a list", [][]string{{"0 F -> [1,·2]"}}, [][]string{{"0 F -> [1,·2.0]"}}, "differs result result[1] 2 2.0"},
 		{"one element", [][]string{{`0 F -> [1,·2,·3]`}}, [][]string{{`0 F -> [1,·9,·3]`}}, `differs result result[1] 2 9`},
 		{"a call more", [][]string{{"0 M", "1 F -> 1"}}, [][]string{{"0 M", "1 F -> 1", "1 F -> 1"}}, "differs calls F called 1 time called 2 times"},
 		{"a call that varies", [][]string{{"0 M", "1 F -> 1"}, {"0 M"}}, [][]string{{"0 M", "1 F -> 1"}, {"0 M", "1 F -> 1"}}, "varies calls F called 1 time called 1 time"},
@@ -820,12 +822,13 @@ func TestChangesPage(t *testing.T) {
 	c.before, c.after = []*Trace{a}, []*Trace{b}
 	c.Tests[0].To = []int{0, -1, 1, 2}
 	c.Fns[0].Lines[0].N, c.Fns[0].Lines[0].T = 2, "x()"
+	c.Fns[0].Lines = append(c.Fns[0].Lines, ChangedLine{DiffLine: DiffLine{"+", 3, "x()"}, Ran: unknown}, ChangedLine{DiffLine: DiffLine{"+", 4, "x()"}, Ran: notRun})
 	c.Fns[0].Diffs = []Diff{{State: unlike, Kind: "result", What: "result", A: "4", B: "5", Call: [2]int{2, 1}}, {State: varies, Kind: "argument", What: "a", A: "1", Call: [2]int{1, -1}}}
 	must(os.WriteFile(path, must1(c.pack()), 0o600))
 	c = openChanges(path)
 	has(t, strings.ReplaceAll(pageOf(t, c.page("c.json"), nil), "\u00a0", " "), "all changes, not made here\nBehaves differently: 1\n# F: It differs in . TestF.\n  -2 recorded in colours\n",
 		"  result: 4 -> 5\n    test 1 before, #2 F -t 'c.json#1/before'\n    other side test 1 after, #1 F -t 'c.json#1/after'\n    test 1 after, #1 F -t 'c.json#1/after'\n    other side test 1 before, #2 F -t",
-		"  Varies between runs of the same code: argument a: 1 -> undefined\n    test 1 before, #1 F -t 'c.json#1/before'\n    other side test 1 after, #0 M, no match -t", "    escape all changes\n", "nothing there: all changes\n")
+		"  Varies between runs of the same code: argument a: 1 -> undefined\n    test 1 before, #1 F -t 'c.json#1/before'\n    other side test 1 after, #0 M, no match -t", "    escape all changes\n", "Changed lines that no test ran: F +4\nChanged lines of which nobody knows whether a test runs them: F +3\n", "nothing there: all changes\n")
 	c.Tests[0].To[1] = 7
 	if err := c.fits(); err == nil {
 		t.Error("a call that isn't there is matched")

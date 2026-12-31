@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -20,8 +22,11 @@ type turned struct {
 	missing       int              // tests of which nobody knows what they reach now
 	missingSay    string
 	skippedSay    string
-	open          []string // groups
-	starts        []starting
+	open          []string          // groups
+	broken        map[string]bool   // groups that can't be built or can't run now
+	plain         []string          // tests of which it isn't known what they started
+	blind         []string          // groups of which it isn't known what they read before their tests
+	starts        map[string]string // by package: which tests start programs that could run it
 }
 
 // touching is a test, a group or a recording with a function.
@@ -32,12 +37,10 @@ type touching struct {
 
 // starting is a test or a group that starts other programs.
 type starting struct {
-	say  string
-	pkgs map[string]bool // whose functions these can run, or nil for all
+	who   string
+	group bool // what runs around its tests
+	list  []Start
 }
-
-// itself is how Starts names a copy of the test program.
-const itself = "itself"
 
 func (ix *Index) knows() *turned {
 	ix.asking.Lock()
@@ -46,7 +49,8 @@ func (ix *Index) knows() *turned {
 		return ix.known
 	}
 	n := len(ix.Fns)
-	k := &turned{ran: make([][]touching, n), maybe: make([][]touching, n), was: make([][]int, n), start: make([][]touching, n), unsure: make([][]touching, n), recs: make([][]touching, n), tests: map[string][]int{}}
+	k := &turned{ran: make([][]touching, n), maybe: make([][]touching, n), was: make([][]int, n), start: make([][]touching, n), unsure: make([][]touching, n), recs: make([][]touching, n), tests: map[string][]int{}, broken: map[string]bool{}}
+	var starts []starting
 	put := func(to [][]touching, at int, l []part) {
 		for _, p := range l {
 			to[p[0]] = append(to[p[0]], touching{at: at, part: p})
@@ -67,7 +71,16 @@ func (ix *Index) knows() *turned {
 		} else if t.Result == "skipped" {
 			skipped = append(skipped, t.ID)
 		}
-		k.starting(ix, t.Group, t.ID, t.Starts)
+		if t.Blind {
+			k.plain = append(k.plain, t.ID)
+		}
+		l := slices.Clone(t.Starts)
+		if g := ix.Groups[t.Group]; g != nil { // that is told once, not for each test
+			l = slices.DeleteFunc(l, func(s Start) bool { return slices.ContainsFunc(g.Starts, s.same) })
+		}
+		if len(l) > 0 {
+			starts = append(starts, starting{t.ID, false, l})
+		}
 	}
 	k.missing, k.missingSay, k.skippedSay = len(missing), listed(missing), listed(skipped)
 	for i, name := range slices.Sorted(maps.Keys(ix.Groups)) {
@@ -78,7 +91,21 @@ func (ix *Index) knows() *turned {
 		if g.Open {
 			k.open = append(k.open, name)
 		}
-		k.starting(ix, name, "what runs around the tests of "+name, g.Starts)
+		if ix.broken(name) != "" {
+			k.broken[name] = true
+		}
+		if g.Blind {
+			k.blind = append(k.blind, name)
+		}
+		if len(g.Starts) > 0 {
+			starts = append(starts, starting{name, true, g.Starts})
+		}
+	}
+	k.starts = map[string]string{}
+	for _, f := range ix.Fns {
+		if _, ok := k.starts[f.Pkg]; !ok {
+			k.starts[f.Pkg] = couldRun(starts, f.Pkg)
+		}
 	}
 	for i, r := range ix.Recordings {
 		c := 0
@@ -96,15 +123,44 @@ func (ix *Index) knows() *turned {
 	return k
 }
 
-func (k *turned) starting(ix *Index, group, who string, l []string) {
-	if len(l) == 0 {
-		return
+// couldRun names those that start programs which could run functions of a package, or nothing.
+func couldRun(all []starting, pkg string) (say string) {
+	var tests, around []string
+	for _, s := range all {
+		var l []Start
+		for _, x := range s.list {
+			if x.Pkgs == nil || slices.Contains(x.Pkgs, pkg) {
+				l = append(l, x)
+			}
+		}
+		if who := s.who + " (" + whats(l) + ")"; l == nil {
+		} else if s.group {
+			around = append(around, who)
+		} else {
+			tests = append(tests, who)
+		}
 	}
-	x := starting{say: who + " (" + strings.Join(l, ", ") + ")"}
-	if ix.survey != nil && len(l) == 1 && l[0] == itself { // that has only the packages of the test program
-		x.pkgs = ix.survey.Groups[group].Pkgs
+	if tests != nil {
+		say = count(len(tests), "test starts a program", "tests start programs") + " that could: " + listed(tests)
 	}
-	k.starts = append(k.starts, x)
+	if around != nil {
+		if say += ". "; tests == nil {
+			say = ""
+		}
+		say += "What runs around the tests of " + listed(around) + " starts such programs" + map[bool]string{true: ", too"}[tests != nil]
+	}
+	return say
+}
+
+// apartFirst begins the reason for Reach.Apart, and then the tests follow.
+const apartFirst = "no test reaches it in its own process. "
+
+// apartSays counts the functions that only a program which a test starts could run, as a part of a sentence.
+func apartSays(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d by none in its own process while tests start programs that could, ", n)
 }
 
 // changed says that something of what knows gives is another one now.
@@ -161,6 +217,15 @@ func (ix *Index) notes() []string {
 	if blind != nil {
 		out = append(out, "What the test programs of "+listed(blind)+" read before their tests isn't known, so a change of that goes unnoticed.")
 	}
+	var plain []string
+	for _, t := range ix.Tests {
+		if t.Blind {
+			plain = append(plain, t.ID)
+		}
+	}
+	if plain != nil {
+		out = append(out, "Failed with what the index adds to Go's own library in the test programs, and not without it: "+listed(plain)+". That can be the reason, or they fail now and then anyway. What counts is the run without, in which nobody saw which programs were started.")
+	}
 	return out
 }
 
@@ -203,10 +268,17 @@ func (ix *Index) reachOf(fn int, pieces []int) (r Reach) {
 	ask := map[int]bool{} // the tests that have anything to do with it
 	recorded := map[int]Hit{}
 	loose := 0 // of recordings that nobody can say the test of
+	undated := 0
 	if pieces == nil {
 		for _, p := range k.recs[fn] {
 			x := ix.Recordings[p.at]
-			h := Hit{Test: ix.test(x.Test), Recording: p.at, Call: x.Fns[p.k].First, Fns: k.fns[p.at], Old: x.Age.Old || f.Old}
+			h := Hit{Test: ix.test(cmp.Or(x.Test, x.Of)), Recording: p.at, Call: x.Fns[p.k].First, Fns: k.fns[p.at], Old: x.Age.Old || f.Old}
+			if ix.Tool != "" && !x.Since.Known && !h.Old { // only the coverage can tell that it still is so
+				h.Old, h.Undated = true, true
+			}
+			if h.Test >= 0 && k.broken[ix.Tests[h.Test].Group] {
+				h.Old = true
+			}
 			if h.Test < 0 {
 				r.Hits = append(r.Hits, h)
 				loose++
@@ -247,6 +319,7 @@ func (ix *Index) reachOf(fn int, pieces []int) (r Reach) {
 		}
 		switch {
 		case ran && (t.State == fresh || !ok || h.Old):
+			h.Undated = false
 			h.Old, h.Of, h.Fns, h.Ran = t.State != fresh, len(f.Pieces), len(t.Ran), p.n(len(f.Pieces))
 			r.Hits = append(r.Hits, h)
 			sure = sure || !h.Old
@@ -260,7 +333,7 @@ func (ix *Index) reachOf(fn int, pieces []int) (r Reach) {
 				if !h.Old {
 					odd = "a recording of " + t.ID + " has it, and the coverage of the same test doesn't"
 				}
-				h.Old, h.Gone = true, true
+				h.Old, h.Gone, h.Undated = true, true, false
 			}
 			if r.Hits = append(r.Hits, h); maybe {
 				r.Maybe = append(r.Maybe, i)
@@ -273,24 +346,21 @@ func (ix *Index) reachOf(fn int, pieces []int) (r Reach) {
 	if loose > 0 && !sure && ix.Tool != "" && len(f.Pieces) > 0 && k.missing == 0 && gaps == "" && !ix.Unlisted && r.Maybe == nil {
 		for i := range r.Hits { // it was one of these tests, and none reaches it now
 			if h := &r.Hits[i]; h.Test < 0 {
-				if !h.Old {
+				if !h.Old || h.Undated {
 					odd = "a recording has it, and the coverage of no test does"
 				}
-				h.Old, h.Gone = true, true
+				h.Old, h.Gone, h.Undated = true, true, false
 			}
 		}
 	}
 	slices.SortStableFunc(r.Hits, ix.better)
-	var starts []string
-	for _, s := range k.starts {
-		if s.pkgs == nil || s.pkgs[f.Pkg] {
-			starts = append(starts, s.say)
-		}
-	}
+	starts := k.starts[f.Pkg]
 	start := slices.ContainsFunc(k.start[fn], func(p touching) bool { _, is := in([]touching{p}, p.at); return is })
 	before := 0
 	for _, h := range r.Hits {
-		if h.Old && !h.Gone {
+		if h.Undated {
+			undated++
+		} else if h.Old && !h.Gone {
 			before++
 		}
 	}
@@ -299,6 +369,8 @@ func (ix *Index) reachOf(fn int, pieces []int) (r Reach) {
 		r.State = reached
 	case before > 0:
 		r.State, r.Why = unknown, count(before, "test", "tests")+" reached it before something changed"
+	case undated > 0:
+		r.State, r.Why = unknown, "only "+count(undated, "recording has it, and nobody knows whether something changed since that", "recordings have it, and nobody knows whether something changed since those")
 	case odd != "":
 		r.State, r.Why = unknown, odd+", though nothing is known to have changed"
 	case ix.Files[f.File].Why != "":
@@ -315,8 +387,12 @@ func (ix *Index) reachOf(fn int, pieces []int) (r Reach) {
 		r.State, r.Why = unknown, "no test that is known reaches it, but of "+count(k.missing, "test", "tests")+" it isn't known: "+k.missingSay
 	case gaps != "":
 		r.State, r.Why = unknown, "no test that is known reaches it, but not all are known: "+gaps
-	case starts != nil:
-		r.State, r.Why = unknown, "no test is seen to reach it, but what a program does that a test starts isn't seen: "+listed(starts)
+	case k.blind != nil:
+		r.State, r.Why = unknown, "no test reaches it, but what the test programs of "+listed(k.blind)+" read before their tests isn't known, so a change of that would go unnoticed"
+	case k.plain != nil:
+		r.State, r.Why = unknown, "no test reaches it, but nobody saw which programs "+listed(k.plain)+" started"
+	case starts != "":
+		r.State, r.Why, r.Apart = unknown, apartFirst+starts, true
 	case start:
 		r.State = atStart
 	case k.open != nil:

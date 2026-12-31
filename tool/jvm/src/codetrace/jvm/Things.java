@@ -96,8 +96,8 @@ final class Things {
         String first = l.get(0);
         boolean same = true;
         for (String s : l) if (!s.equals(first)) { same = false; break; }
-        if (same) return first;
-        boolean all = (long) l.size() * first.length() <= TOGETHER;
+        if (same) l = List.of(first);
+        boolean all = (long) l.size() * first.length() <= TOGETHER || same;
         List<List<int[]>> tags = new ArrayList<>();
         for (String s : l) { tags.add(tags(s)); if (!all && tags.size() > 1) break; }
         StringBuilder b = new StringBuilder();
@@ -106,7 +106,7 @@ final class Things {
             int[] t = tags.get(0).get(k);
             b.append(first, from, t[0]).append('#');
             String one = first.substring(t[0] + 1, t[1]);
-            boolean known = all && one.indexOf('/') < 0, differ = false; // the list of a list isn't written
+            boolean known = all && one.indexOf('/') < 0, differ = false; // a list in there would look like that of these
             for (int i = 1; known && !differ && i < l.size(); i++) differ = !one.equals(number(l.get(i), tags.get(i).get(k)));
             if (!known) b.append('0');
             else if (!differ) b.append(one);

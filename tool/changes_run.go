@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -116,7 +117,7 @@ func (w *workshop) news(all [][2]int) (turned map[int]bool) {
 		if t.Why == "" || t.Result == "passed" {
 			return ""
 		}
-		return w.hush(": " + cut(oneLine(t.Why), 300))
+		return w.hush(": " + cut(inOneLine(t.Why), 300))
 	}
 	for n, at := range all {
 		a, b := w.test(0, at), w.test(1, at)
@@ -137,7 +138,11 @@ func (w *workshop) news(all [][2]int) (turned map[int]bool) {
 				is = "fails"
 			}
 			say(is, "%s now, and at the base it %s%s", does[b.Result], does[a.Result], why(say2))
-		case a.Result == "failed":
+		case a.Result != "" && b.Result == "":
+			say("other", "%s at the base, and nobody knows what it does now%s", does[a.Result], why(b))
+		case a.Result == "" && b.Result != "":
+			say("other", "%s now, and nobody knows what it does at the base%s", does[b.Result], why(a))
+		case a.Result == "failed" && b.Result == "failed":
 			say("other", "fails on both sides%s", why(b))
 		case !a.Told && !b.Told:
 			say("other", "left no coverage on either side, so nothing is known of what it reaches%s", why(b))
@@ -153,6 +158,7 @@ type picking struct {
 	covers [3][]map[string]bool // by test: the changed lines that it runs, the functions that name what changed outside of functions, and the changed files that it reads
 	took   []int                // by test in Tests
 	lost   map[int]bool         // those with a side that couldn't be recorded: they show no difference
+	built  map[int]bool         // by test: what it runs is built in another way now, so all of it can differ
 }
 
 // choose finds what each test covers. more then picks them.
@@ -209,6 +215,14 @@ func (w *workshop) choose() error {
 			}
 		}
 	}
+	p.built = map[int]bool{}
+	for n, at := range all {
+		for side := range w.sides {
+			if t := w.test(side, at); t != nil && w.rebuilt[t.Group] {
+				p.built[n] = true
+			}
+		}
+	}
 	for f := range w.data {
 		for n, at := range all {
 			for side, e := range w.sides {
@@ -221,10 +235,15 @@ func (w *workshop) choose() error {
 	return nil
 }
 
+// concerned tells whether a test can have to do with the change.
+func (p *picking) concerned(n int) bool {
+	return p.built[n] || len(p.covers[0][n])+len(p.covers[1][n])+len(p.covers[2][n]) > 0
+}
+
 // able counts the tests that can have to do with the change.
 func (p *picking) able() (n int) {
 	for i := range p.all {
-		if len(p.covers[0][i])+len(p.covers[1][i])+len(p.covers[2][i]) > 0 {
+		if p.concerned(i) {
 			n++
 		}
 	}
@@ -270,16 +289,32 @@ func (w *workshop) more() bool {
 		return
 	}
 	done := [3]map[string]bool{p.covered(0), p.covered(1), p.covered(2)}
-	best, gain := -1, [5]int{}
+	ran := map[int]bool{}
+	for _, n := range p.took {
+		if t := w.test(1, p.all[n]); t != nil {
+			for _, r := range t.Ran {
+				ran[r[0]] = true
+			}
+		}
+	}
+	best, gain := -1, [6]int{}
 	for n, at := range p.all {
 		if slices.Contains(p.took, n) || at[1] < 0 { // a test that is gone can't show what is different
 			continue
 		}
-		g := [5]int{0, 0, uncovered(p.covers[0][n], done[0]), uncovered(p.covers[1][n], done[1]), uncovered(p.covers[2][n], done[2])}
-		if p.turned[n] && len(p.covers[0][n])+len(p.covers[1][n])+len(p.covers[2][n]) > 0 {
+		g := [6]int{0, 0, uncovered(p.covers[0][n], done[0]), uncovered(p.covers[1][n], done[1]), uncovered(p.covers[2][n], done[2])}
+		if p.built[n] { // then the more it runs that none before it ran, the better
+			g[5] = 1
+			for _, r := range w.test(1, at).Ran {
+				if !ran[r[0]] {
+					g[5]++
+				}
+			}
+		}
+		if p.turned[n] && p.concerned(n) {
 			g[0] = 1
 		}
-		if g == ([5]int{}) {
+		if g == ([6]int{}) {
 			continue
 		}
 		if at[0] >= 0 {
@@ -313,6 +348,9 @@ func (w *workshop) more() bool {
 		}
 		why = append(why, "it reads "+map[bool]string{true: "a changed file", false: "changed files"}[len(l) == 1]+": "+listed(l))
 	}
+	if gain[5] > 0 && gain[2]+gain[3]+gain[4] == 0 {
+		why = append(why, w.buildsSay())
+	}
 	p.took = append(p.took, best)
 	t.Why = strings.Join(why, ", and ")
 	t.run[1], t.pkg[1] = w.sides[1].ix.runs(at[1])
@@ -324,6 +362,10 @@ func (w *workshop) more() bool {
 	}
 	w.Tests = append(w.Tests, t)
 	return true
+}
+
+func (w *workshop) buildsSay() string {
+	return allListed(w.builds) + map[bool]string{true: " changed, which decides what is built", false: " changed, which decide what is built"}[len(w.builds) == 1]
 }
 
 // chosen says how the tests were picked and what they leave out.
@@ -340,11 +382,31 @@ func (w *workshop) chosen() {
 			maps.Copy(only, p.covers[0][n])
 		}
 	}
+	switch {
+	case w.builds == nil:
+	case w.lang.ID == "python":
+		w.How = append(w.How, allListed(w.builds)+" changed, but both sides ran with the packages that are installed here. What other versions of them do isn't seen.")
+	case len(w.rebuilt) == 0:
+		w.How = append(w.How, allListed(w.builds)+" changed, but all tests are still built with the same versions of the same modules.")
+	}
 	if able == 0 {
-		w.How = append(w.How, "No test is known that has to do with the change, so none was recorded.")
+		s := "No test is known that has to do with the change, so none was recorded."
+		if slices.ContainsFunc(w.sides[:], func(e *oneEnd) bool {
+			return slices.ContainsFunc(slices.Collect(maps.Keys(e.ix.Groups)), func(g string) bool { return e.ix.broken(g) != "" })
+		}) {
+			s = "Of the tests that can run, none is known that has to do with the change, so none was recorded."
+		}
+		w.How = append(w.How, s)
 		return
 	}
 	w.How = append(w.How, fmt.Sprintf("%s recorded, of %s that can have to do with the change. %s", count(len(w.Tests), "test was", "tests were"), count(able, "test", "tests"), testsSays))
+	if n := len(p.built); n > 0 {
+		s := ". Tests were added for that, first those that run the most functions which none before them ran."
+		if n > len(w.Tests) {
+			s = fmt.Sprintf(", so any test can differ for that, also those that weren't recorded. Up to %d are, and those that were added for this are the ones that run the most functions which none before them ran. -n takes more.", w.Options.Tests)
+		}
+		w.How = append(w.How, w.buildsSay()+s)
+	}
 	done := map[string]bool{}
 	for _, n := range p.took {
 		maps.Copy(done, p.covers[0][n])
@@ -407,6 +469,8 @@ func (s *snapshot) inModule(name string) (string, bool) {
 	return strings.CutPrefix(name, filepath.ToSlash(s.rel)+"/")
 }
 
+var complaint = regexp.MustCompile(`(?m)^\S+\.\w+:\d+(:\d+)?: .+$`)
+
 var errEdited = errors.New("the test changes files of the code, so what ran after that wasn't the code any more")
 
 // once records a test on one side in a fresh copy.
@@ -461,7 +525,11 @@ func (w *workshop) record() (as, bs [][]*Trace, err error) {
 	w.chosen()
 	for side, name := range sideNames {
 		if len(w.Tests) > 0 && !slices.ContainsFunc(w.Tests, func(t ChangedTest) bool { return t.Missing[side] == "" }) {
-			w.Warn = append(w.Warn, fmt.Sprintf("No test could be recorded in the %s, so nothing is compared. Of the first it says: %s", name, w.Tests[0].Missing[side]))
+			if side == 0 && w.measured && w.Tests[0].at[1] >= 0 && !slices.ContainsFunc(w.Tests, func(t ChangedTest) bool { return t.at[0] >= 0 || t.Missing[1] != "" }) {
+				w.How = append(w.How, map[bool]string{true: "The recorded test is new and doesn't", false: "The recorded tests are new and don't"}[len(w.Tests) == 1]+" run with the old code, so there is nothing to compare.")
+				continue
+			}
+			w.Warn = append(w.Warn, fmt.Sprintf("No test could be recorded in the %s, so nothing is compared. Of the first it says: %s", name, inOneLine(w.Tests[0].Missing[side])))
 		}
 	}
 	return
@@ -494,12 +562,19 @@ func (w *workshop) repeat(t *ChangedTest, times int, runs *[2][]*Trace) error {
 				s, lay = base, over
 			}
 			r, err := w.once(side, t, s, lay)
+			if no := w.still(); no != nil {
+				return no
+			}
 			switch {
 			case err != nil && w.Options.Redact != "":
 				t.Missing[side] = "it can't be recorded. What it said can have values that are to be redacted"
 			case err != nil:
-				t.Missing[side] = cut(strings.TrimSpace(ends(err.Error())), 600)
+				said := strings.TrimSpace(ends(err.Error()))
+				t.Missing[side] = cut(said, 600)
 				if side == 0 && t.at[0] < 0 && w.measured {
+					if m := complaint.FindString(said); m != "" { // what a compiler says first tells enough
+						t.Missing[side] = cut(strings.TrimSpace(m), 300)
+					}
 					t.Missing[side] = "the new test can't run with the old code: " + t.Missing[side]
 				}
 			case len(r.Nodes) == 0:
@@ -581,7 +656,7 @@ func (w *workshop) confirm(as, bs [][]*Trace) error {
 }
 
 func (w *workshop) comparison() *comparison {
-	return &comparison{fns: map[string]*seenFn{}, roots: map[int][]Diff{}, types: renamedTypes(w.sides[0].code, w.sides[1].code)}
+	return &comparison{fns: map[string]*seenFn{}, roots: map[int][]Diff{}, types: renamedTypes(w.sides[0].code, w.sides[1].code), generic: w.sides[1].code.generics()}
 }
 
 // lines gives for a pair of functions the lines that both have.
@@ -671,6 +746,15 @@ func (w *workshop) judge(as, bs [][]*Trace) {
 			out.pathless += f.pathless
 			for side := range 2 {
 				out.rest[side] += f.rest[side]
+			}
+			out.errs = out.errs || f.errs
+			for _, p := range f.bare {
+				if m != n {
+					p = w.named(w.pairs[m].last()) + ": " + p
+				}
+				if !slices.Contains(out.bare, p) {
+					out.bare = append(out.bare, p)
+				}
 			}
 			for _, t := range f.types {
 				if !slices.Contains(out.types, t) {
@@ -839,7 +923,9 @@ func (w *workshop) doubt(side int, r Reach) string {
 		return "there may be new tests"
 	case k.missing > 0:
 		return "of " + count(k.missing, "test", "tests") + " it isn't known: " + k.missingSay
-	case slices.ContainsFunc(k.starts, func(s starting) bool { return s.pkgs == nil || s.pkgs[f.Pkg] }):
+	case k.blind != nil:
+		return "what the tests of " + listed(k.blind) + " read before they begin isn't known"
+	case k.starts[f.Pkg] != "":
 		return "what a program does that a test starts isn't seen"
 	}
 	return ""
@@ -1008,6 +1094,12 @@ func (w *workshop) state(f *ChangedFn, s *seenFn) {
 	if s.lost == nil && s.compared > 0 && s.alone != [2]int{} {
 		f.More = append(f.More, fmt.Sprintf("of its calls, %d are only there before the change and %d only after it", s.alone[0], s.alone[1]))
 	}
+	if f.State != unlike && s.bare != nil {
+		f.More = append(f.More, fmt.Sprintf("the recording doesn't tell the whole type of %s, so it can be of another type now with the same text", listed(s.bare)))
+	}
+	if f.State != unlike && s.errs {
+		f.More = append(f.More, "only the text of errors is compared, so they can be of another type now, or wrap others")
+	}
 	if s.cut {
 		f.More = append(f.More, "some values are cut where the recording cuts them, so nobody can tell whether the rest is the same")
 	}
@@ -1083,6 +1175,9 @@ func (w *workshop) others() {
 		}
 		if f.Kind == "other" && buildFile().MatchString(name) {
 			f.Why = "it decides what is built, so any function can do something else for that"
+			if w.lang.ID == "go" && w.measured && len(w.rebuilt) == 0 && slices.Contains(w.builds, f.File) {
+				f.Why = "it decides what is built, but no test is built with anything else for that"
+			}
 		}
 		w.Files = append(w.Files, f)
 	}

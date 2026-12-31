@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 )
 
 type Box struct {
@@ -289,7 +288,6 @@ func Started(a, b int) int {
 	}
 	go run()
 	<-done
-	time.Sleep(20 * time.Millisecond) // so the other one ends first, and each recording is the same
 	return p.N
 }
 

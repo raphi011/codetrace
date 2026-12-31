@@ -1,6 +1,8 @@
 trace.json
 trace.html
 atlas.html
+changes.json
+changes.html
 *.trace.json
 *.trace.html
 review.json

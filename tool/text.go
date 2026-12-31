@@ -31,6 +31,17 @@ func calmed(s string, bad func(rune) bool) string {
 	return b.String()
 }
 
+// inOneLine puts what a program said over several lines into one.
+func inOneLine(s string) string {
+	l := []string{}
+	for _, x := range strings.Split(s, "\n") {
+		if x = strings.TrimSpace(x); x != "" {
+			l = append(l, x)
+		}
+	}
+	return oneLine(strings.Join(l, "; "))
+}
+
 // oneLine is a text that can't start a line of its own. calm is one that can, such as source.
 func oneLine(s string) string { return calmed(s, sly) }
 func calm(s string) string    { return calmed(s, slyInText) }

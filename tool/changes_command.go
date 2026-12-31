@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -109,6 +110,7 @@ func changesCommand(args []string) {
 		if out == "" {
 			out = strings.TrimSuffix(*path, ".json") + ".html"
 		}
+		must(mayWrite(out, ourPage, "-o"))
 		writePage(c.Title, c.page(*path), editing(here(), c.traces()...), out, quiet)
 	case "clean":
 		root := ""
@@ -119,12 +121,7 @@ func changesCommand(args []string) {
 		}
 		home, err := changesHome(root)
 		must(err)
-		if _, err := os.Stat(home); os.IsNotExist(err) {
-			fmt.Println("nothing is kept")
-			return
-		}
-		must(wipe(home))
-		fmt.Print(row("removed %s", home))
+		must(cleanChanges(home, all))
 	case "annotate":
 		unlock, err := lock(*path)
 		must(err)
@@ -143,6 +140,44 @@ func changesCommand(args []string) {
 			os.Exit(1)
 		}
 	}
+}
+
+// cleanChanges removes what was measured for one project, or for all. home is the folder of that. What isn't ours stays, and so does what
+// is in use: a run without its files would see things that aren't so.
+func cleanChanges(home string, all bool) error {
+	ours, others := []string{home}, []string(nil)
+	if all {
+		if _, err := os.Lstat(home); err == nil && !realFolder(home) {
+			return fmt.Errorf("%s is no folder, or a link to one, so nothing was removed", home)
+		}
+		ours, others = changesKept(home)
+	} else if _, err := os.Lstat(home); err != nil {
+		ours = nil
+	} else if !realFolder(filepath.Dir(home)) || !marked(home) {
+		return fmt.Errorf("%s isn't a folder that codetrace changes made, so nothing was removed", home)
+	}
+	if ours == nil && others == nil {
+		fmt.Println("nothing is kept")
+	}
+	var no error
+	for _, p := range ours {
+		switch err := unkeep(p, func() bool { return true }); {
+		case errors.Is(err, fs.ErrNotExist): // another one was faster
+		case errors.Is(err, errInUse):
+			no = errors.Join(no, fmt.Errorf("%s stays, as another codetrace uses it now", oneLine(p)))
+		case err != nil:
+			no = errors.Join(no, err)
+		default:
+			fmt.Print(row("removed %s", p))
+		}
+	}
+	for _, p := range others {
+		fmt.Print(row("%s stays, as codetrace changes didn't make it", p))
+	}
+	if all && realFolder(home) {
+		os.Remove(home) // only if it's empty
+	}
+	return no
 }
 
 func note(err error) {
@@ -169,12 +204,16 @@ func makeChanges(path, dir, lang, base, head string, o ChangeOptions, yes, said 
 	at, err := filepath.EvalSymlinks(filepath.Dir(absolute(path)))
 	must(err)
 	at = filepath.Join(at, filepath.Base(path))
+	must(mayWrite(at, ourChanges, "-t"))
 	if !said || o.Redact != "" {
 		for _, s := range o.keepHidden(root, at) {
 			fmt.Println(oneLine(s))
 		}
 	}
-	own := []string{at, at + ".tmp", strings.TrimSuffix(at, ".json") + ".html"}
+	own := []string{at} // what codetrace made is no part of the head, but what somebody else did is
+	if page := strings.TrimSuffix(at, ".json") + ".html"; mayWrite(page, ourPage, "-o") == nil {
+		own = append(own, page)
+	}
 	b, h, warn, err := bothEnds(root, base, head, own)
 	must(err)
 	a, err := pick(lang, root)
@@ -218,6 +257,7 @@ func makeChanges(path, dir, lang, base, head string, o ChangeOptions, yes, said 
 	unlock, err := lock(path)
 	must(err)
 	defer unlock()
+	must(mayWrite(at, ourChanges, "-t")) // a test, or somebody else, can have made one since
 	must(replaceFile(path, string(js)))
 	note(keepRan(changesMark(js)))
 	fmt.Println()
@@ -771,9 +811,9 @@ func (c *Changes) print(path string, lines bool) {
 		for side, name := range []string{"before", "after"} {
 			switch {
 			case t.Missing[side] != "":
-				say("     %s: no recording: %s", name, t.Missing[side])
+				say("     %s: no recording: %s", name, inOneLine(t.Missing[side]))
 			case t.Failed[side] != "":
-				say("     %s: %s, %s calls, %s: %s", name, t.Said[side], strconv.Itoa(t.Calls[side]), t.Checks[side], t.Failed[side])
+				say("     %s: %s, %s, %s: %s", name, t.Said[side], count(t.Calls[side], "call", "calls"), t.Checks[side], inOneLine(t.Failed[side]))
 			default:
 				say("     %s: %s, %s, %s", name, t.Said[side], count(t.Calls[side], "call", "calls"), t.Checks[side])
 			}

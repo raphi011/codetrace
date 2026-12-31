@@ -199,6 +199,7 @@ func matchFns(a, b *codeSide, moved map[string]string) []fnPair {
 		}
 		return m
 	}
+	types := renamedTypes(a, b)
 	// One of each on both sides.
 	single := func(lit bool, says func(x, y IndexFn) string, key func(c *codeSide) func(int, IndexFn) string) {
 		x, y := group(a, to, lit, key(a)), group(b, from, lit, key(b))
@@ -242,6 +243,24 @@ func matchFns(a, b *codeSide, moved map[string]string) []fnPair {
 	})
 	single(false, place, func(c *codeSide) func(int, IndexFn) string {
 		return func(_ int, f IndexFn) string { return file(c, f.File) + "|" + f.Name }
+	})
+	single(false, place, func(c *codeSide) func(int, IndexFn) string { // methods of a type that only has another name
+		return func(_ int, f IndexFn) string {
+			on, name, ok := cutLast(f.Name)
+			if !ok {
+				return ""
+			}
+			pkg := ""
+			if c.lang.ID == "go" {
+				pkg = c.clause(f.File)
+			}
+			if c == a {
+				on = typeWord.ReplaceAllStringFunc(on, func(t string) string {
+					return strings.TrimPrefix(cmp.Or(types[pkg+t], t), pkg)
+				})
+			}
+			return f.Pkg + "|" + on + "." + name
+		}
 	})
 	single(false, body, func(c *codeSide) func(int, IndexFn) string {
 		return func(i int, f IndexFn) string {
@@ -520,6 +539,44 @@ func renamedTypes(a, b *codeSide) map[string]string {
 	for _, l := range like {
 		if len(l[0]) == 1 && len(l[1]) == 1 {
 			out[l[0][0]] = l[1][0]
+		}
+	}
+	return out
+}
+
+var typeWord = regexp.MustCompile(`[\pL_$][\pL\pN_$]*`)
+
+func cutLast(name string) (on, last string, ok bool) {
+	i := strings.LastIndex(name, ".")
+	if i < 0 {
+		return "", name, false
+	}
+	return name[:i], name[i+1:], true
+}
+
+// clause is the name of a Go file's package with a dot, as values have it.
+func (c *codeSide) clause(file string) string {
+	for _, l := range c.bare(file) {
+		if s, ok := strings.CutPrefix(l, "package "); ok {
+			return strings.TrimSpace(s) + "."
+		}
+	}
+	return ""
+}
+
+var genericType = regexp.MustCompile(`^\s*(?:type\s+)?([\pL_][\pL\pN_]*)\[[\pL_][\pL\pN_]*(?:\s*,\s*[\pL_][\pL\pN_]*)*\s+[^\]]+`)
+
+// generics are the types of which a value's name doesn't tell what they were made for.
+func (c *codeSide) generics() map[string]bool {
+	out := map[string]bool{}
+	if c.lang.ID != "go" {
+		return out
+	}
+	for f := range c.text {
+		for _, l := range c.bare(f) {
+			if m := genericType.FindStringSubmatch(l); m != nil {
+				out[m[1]] = true
+			}
 		}
 	}
 	return out

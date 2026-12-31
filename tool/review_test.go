@@ -516,8 +516,15 @@ func TestReviewExternal(t *testing.T) {
 	t.Setenv("CODETRACE_CACHE", filepath.Join(t.TempDir(), "functions.json"))
 	f := filepath.Join(t.TempDir(), "review.json")
 	review([]string{"start", "-t", f, "-dir", "testdata/toy/project"})
+	if s := pageOf(t, openReview(f).page(f), nil); strings.TrimSpace(s) != "closed true" {
+		t.Errorf("without findings the page says %s", s)
+	}
 	review([]string{"run", "fails", "-t", f, "-lang", "toy", "-run", "main", "-times", "1"})
 	r := openReview(f)
+	if s := pageOf(t, r.page(f), nil); !strings.HasPrefix(s, "closed true\nNOT PROVEN fails: ") {
+		t.Errorf("before anything is claimed the page says %s", s)
+	}
+	review([]string{"view", "-t", f, "-no-open"})
 	x := r.find("fails")
 	x.Claims = Claims{ID: "fails", Kind: "bug", Severity: "low", Title: "It throws", Claim: "The call threw.", Actual: &Ev{Call: 5, Check: "panicked"},
 		Story: []Step{{Title: "Throw", Text: "It throws.", Show: []Show{{Call: 5, From: 20, To: 22}}}}}

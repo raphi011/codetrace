@@ -18,6 +18,7 @@ import (
 type Objects struct {
 	List []Object `json:"list"`
 	More int      `json:"more,omitempty"` // that were only seen inside others, and never seen to change
+	Dim  int      `json:"dim,omitempty"`  // of More: in these changes can be missing, as they have fields that can't be compared
 	Over int      `json:"over,omitempty"` // that aren't in the list only because it is full
 	Full int      `json:"full,omitempty"` // so many had a number when the recorder gave no more. Nobody counts those that came later
 }
@@ -93,6 +94,8 @@ type fieldPart struct {
 
 // tagged is the number at the end of a type's name. Equal neighbours in a list are written once, with the numbers of all.
 var tagged = regexp.MustCompile(`#(\d+(?:/\d+)*)$`)
+
+var inner = regexp.MustCompile(`^#(\d+)\{`)
 
 // tags finds the numbers in a value: where each # is, and the { after it. The text in strings is the user's.
 func tags(v string) (at [][2]int) {
@@ -268,10 +271,18 @@ func (r *reader) fields(n int, path string, deep int) (valueAt, bool) {
 	name := r.take(n)
 	o := found{path: path, deep: deep}
 	some := false // it is an object, but nobody knows which one
+	wrapped := false
 	if m := tagged.FindStringSubmatchIndex(name); m != nil {
 		o.id, _ = strconv.Atoi(name[m[2]:m[3]]) // 0 for those of several
 		some = o.id == 0
 		name = name[:m[0]]
+	} else if in := "{" + name[strings.LastIndexByte(name, '.')+1:] + ": "; r.at(in + "#") {
+		// X{X: #5{set: 1}} is an X with a field set. As X{set: 1} it would look like a set.
+		if m := inner.FindStringSubmatch(r.s[r.i+len(in):]); m != nil {
+			r.i += len(in) + len(m[0]) - 1
+			o.id, _ = strconv.Atoi(m[1])
+			some, wrapped = o.id == 0, true
+		}
 	}
 	if o.typ = strings.TrimLeft(name, "&*"); o.id > 0 {
 		r.objs = append(r.objs, o)
@@ -300,6 +311,9 @@ func (r *reader) fields(n int, path string, deep int) (valueAt, bool) {
 		r.i = min(r.i+1, len(r.s))
 		o.fields, o.vague, o.cut, o.short = nil, nil, true, o.typ+"{…}"
 		r.objs = append(r.objs, o)
+	}
+	if wrapped && r.at("}") {
+		r.i++
 	}
 	if o.id > 0 {
 		r.objs[had] = o
@@ -606,7 +620,9 @@ func (t *Trace) follow() {
 		if x.Type == "" { // a line set a field of it, and no value ever showed it
 			x.Type = "unknown"
 		} else if !x.direct && !slices.ContainsFunc(x.Entries, Entry.tells) {
-			t.Objects.More++
+			if t.Objects.More++; len(x.blind) > 0 {
+				t.Objects.Dim++
+			}
 			continue
 		}
 		if len(t.Objects.List) == maxObjects {
@@ -1114,6 +1130,9 @@ func (t *Trace) checkObjects(n map[string]int) error {
 	if t.Objects.Full < 0 {
 		return fmt.Errorf("objects.full is %d", t.Objects.Full)
 	}
+	if o := t.Objects; o.Dim < 0 || o.Dim > o.More {
+		return fmt.Errorf("objects.dim is %d, of %d", o.Dim, o.More)
+	}
 	seen := map[int]bool{}
 	for i, o := range t.Objects.List {
 		if o.More < 0 || o.Left < 0 {
@@ -1285,14 +1304,10 @@ func (t *Trace) listObjects(kind string, all bool) {
 		fmt.Println("No such object was seen to change.")
 	}
 	if still > 0 {
-		less := ""
-		if doubt > 0 {
-			less = fmt.Sprintf(" In %d of them changes can be missing.", doubt)
-		}
-		fmt.Printf("%s without a change that was seen.%s List them with history -all.\n", count(still, "object", "objects"), less)
+		fmt.Printf("%s without a change that was seen.%s List them with history -all.\n", count(still, "object", "objects"), inDoubt(doubt))
 	}
 	if n := t.Objects.More; n > 0 {
-		fmt.Printf("%s only seen inside others and never seen to change, so there is no history.\n", count(n, "more was", "more were"))
+		fmt.Printf("%s only seen inside others and never seen to change, so there is no history.%s\n", count(n, "more was", "more were"), inDoubt(t.Objects.Dim))
 	}
 	if n := t.Objects.Over; n > 0 {
 		fmt.Printf("%s left out, whatever their type, because a recording keeps the histories of %d objects. Nothing here tells whether they changed.\n", count(n, "more object was", "more objects were"), maxObjects)
@@ -1300,6 +1315,13 @@ func (t *Trace) listObjects(kind string, all bool) {
 	if n := t.Objects.Full; n > 0 {
 		fmt.Printf("The recorder stopped numbering objects after %d. Those that came later have no history, and nothing counts them: one that isn't listed can have been there, and changed.\n", n)
 	}
+}
+
+func inDoubt(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" In %d of them changes can be missing.", n)
 }
 
 // printHistory says what is known of an object, and only that.

@@ -360,8 +360,10 @@ final class Dump {
     static String short_(String n) {
         String[] p = n.split("\\.");
         String s = p[p.length - 1].replace('$', '.').replaceAll("\\.(\\d)", ".anonymous$1");
-        if (s.indexOf(' ') >= 0 || s.indexOf('{') >= 0 || s.indexOf('}') >= 0 || s.indexOf('"') >= 0) // Kotlin lets a name have what a value is made of
-            s = s.replace(", ", " ").replace('{', '(').replace('}', ')').replace('"', '\'');
+        for (int i = 0; i < s.length(); i++) if (!Character.isLetterOrDigit(s.charAt(i)) && "_$.".indexOf(s.charAt(i)) < 0) { // Kotlin lets a name have what a value is made of
+            s = s.replaceAll("[^\\p{L}\\p{N}_$.]+", "_");
+            break;
+        }
         return (p.length > 1 ? p[p.length - 2] : "main") + "." + s;
     }
 

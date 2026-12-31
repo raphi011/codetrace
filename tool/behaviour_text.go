@@ -47,7 +47,9 @@ func (b *Behaviour) print(k telling) {
 		if b.State == reached && b.Reached == 0 {
 			s = "a recording has it, of a test that the index can't tell"
 		}
-		if b.Why != "" {
+		if b.Apart {
+			s = b.Why
+		} else if b.Why != "" {
 			s += ": " + b.Why
 		}
 		fmt.Println(strings.ToUpper(s[:1]) + s[1:] + ".")

@@ -26,7 +26,7 @@
     <li class="border-b"><button class="flex w-full items-center gap-2.5 px-2.5 py-1.5 -outline-offset-2 {A.fn === i ? 'bg-accent/12' : 'hover:bg-surface'}" onclick={() => A.show(i)}>
       <span class="state-{f.state} size-2.5 shrink-0 rounded-full" title={STATES.find((s) => s.id === f.state)!.name}></span>
       <span class="min-w-0 flex-1 font-mono text-[13px] leading-5 wrap-anywhere {f.lit ? 'pl-4 text-mut' : ''}">{plain(found ? f.name : f.own)}{#if !grouped}<span class="ml-2 text-xs text-mut">{plain(f.file)}:{f.line}</span>{/if}</span>
-      <span class="shrink-0 text-right text-xs text-mut tabular-nums">{f.state === 'reached' ? byTests(f) : f.state === 'unreached' ? 'no test' : f.state === 'start' ? 'around tests' : 'unknown'}</span>
+      <span class="shrink-0 text-right text-xs text-mut tabular-nums">{f.state === 'reached' ? byTests(f) : f.state === 'unreached' ? 'no test' : f.state === 'start' ? 'around tests' : f.state === 'apart' ? 'perhaps by a program' : 'unknown'}</span>
       <span class="w-18 shrink-0 text-right text-xs text-mut tabular-nums max-sm:hidden">{f.calls ? count(f.calls, 'call') : ''}</span>
     </button></li>
   {:else}<li class="border-b px-2.5 py-6 text-center text-mut">None</li>{/each}

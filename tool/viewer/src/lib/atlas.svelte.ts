@@ -7,10 +7,10 @@ import type { Lang } from './types';
 // The map of a project, as atlas.go puts it together. Go says what is known, and this only which part of it is shown and where.
 
 export interface Pkg { path: string; name: string; doc?: string; fns: number[] }
-export interface Hit { test: number; ran: number; of: number; fns: number; old?: boolean; recording: number; call: number }
+export interface Hit { test: number; ran: number; of: number; fns: number; old?: boolean; /** With `old`: only a recording has it, and nobody knows whether something changed. */ undated?: boolean; recording: number; call: number }
 /** How many tests are known to reach a function. A recording needn't tell of which test it is. */
 export const byTests = (f: { tests: number; others: number }) => f.tests ? count(f.tests, 'test') : f.others ? 'an unknown test' : 'no test';
-export type State = 'reached' | 'start' | 'unreached' | 'unknown';
+export type State = 'reached' | 'start' | 'unreached' | 'apart' | 'unknown';
 export interface AFn {
   key: string; name: string; own: string; pkg: number; file: string; line: number; end: number; lit?: boolean; in: number; old?: boolean; state: State; why: number;
   tests: number; /** Recordings that don't tell of which test they are. */ others: number; hits: Hit[]; more: number; maybe: number; calls: number; callers: number; /** `old` says why it isn't what the function does now. */ seen: { recording: number; call: number; calls: number; old?: string }[]; fewer: number;
@@ -39,7 +39,7 @@ export interface Layout { boxes: Box[]; at: Map<string, Box>; h: number; /** Whe
 
 export const STATES: { id: State; name: string; says: string }[] = [
   { id: 'reached', name: 'Reached', says: 'A test that is up to date runs it' }, { id: 'start', name: 'Around tests', says: 'It only runs before or after the tests, such as init' },
-  { id: 'unreached', name: 'Not reached', says: 'All tests are known and up to date, and none runs it' }, { id: 'unknown', name: 'Unknown', says: 'Nobody can tell, and it says why' },
+  { id: 'unreached', name: 'Not reached', says: 'All tests are known and up to date, and none runs it' }, { id: 'apart', name: 'Not by a test itself', says: 'No test runs it in its own process, while tests start programs that could, and nobody sees what those do' }, { id: 'unknown', name: 'Unknown', says: 'Nobody can tell, and it says why' },
 ];
 /** More boxes than this are put together by their folder, and more lines than this are only shown for the box that is pointed at. */
 export const MOST_BOXES = 24, MOST_LINES = 60;
@@ -133,7 +133,7 @@ export class Atlas {
     const [a, b] = this.pair.split('_').map((k) => this.units.get(k)); if (!a || !b) return null; const to = new Set(b.fns);
     return { from: a, to: b, edges: a.fns.flatMap((f) => this.out[f].filter((e) => to.has(e.to))) };
   });
-  states(fns: number[]) { const n: Record<State, number> = { reached: 0, start: 0, unreached: 0, unknown: 0 }; for (const f of fns) n[this.D.fns[f].state]++; return n; }
+  states(fns: number[]) { const n: Record<State, number> = { reached: 0, start: 0, unreached: 0, apart: 0, unknown: 0 }; for (const f of fns) n[this.D.fns[f].state]++; return n; }
   /** The way down to a part. */
   way(id: string): Unit[] { const l: Unit[] = []; for (let u = this.units.get(id); u; u = this.units.get(u.up)) l.unshift(u); return l; }
   why(f: AFn) { return f.why < 0 ? '' : this.D.whys[f.why]; }

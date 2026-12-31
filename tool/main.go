@@ -418,7 +418,7 @@ For who adds a language:
   codetrace adapter test DIR   record a project and compare it with what its comments say
 
 The build file tells the language, -lang names another one.
-All but record take -t FILE (default trace.json). Add -h to any command for its options.
+What reads a recording takes -t FILE (default trace.json), and what is about a project -dir DIR. Add -h to any command for its options.
 `
 
 func main() {

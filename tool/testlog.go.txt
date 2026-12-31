@@ -56,7 +56,7 @@ func SetLogger(impl Interface) {
 		for i := 0; i < len(wait); i++ {
 			n = n*10 + int(wait[i]-'0')
 		}
-		busy := runtime.NumGoroutine() > 1
+		busy := runtime.NumGoroutine() > 1 || time.CodetraceTimers.Load()
 		time.Sleep(time.Duration(n))
 		before.mu.Lock()
 		text := before.text
